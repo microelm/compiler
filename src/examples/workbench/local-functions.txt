@@ -1,0 +1,21 @@
+module Demo.LocalFunctions exposing (adjust)
+
+-- Try adjust(10, 11) and adjust(10, -11).
+-- The helpers are private; they capture base and positive from this call.
+adjust : Int -> Int -> Int
+adjust base value =
+    let
+        answer = twice value
+
+        twice amount =
+            addOffset amount + addOffset amount
+
+        addOffset part =
+            if positive then
+                part + base
+            else
+                part - base
+
+        positive = value >= 0
+    in
+    answer

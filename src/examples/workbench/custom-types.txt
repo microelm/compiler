@@ -1,0 +1,23 @@
+module Demo.CustomTypes exposing (adjust)
+
+type Adjustment
+    = Add Int
+    | Subtract Int
+
+
+-- Try adjust(1, 40, 2) and adjust(-1, 40, 2).
+adjust : Int -> Int -> Int -> Int
+adjust direction balance amount =
+    let
+        adjustment =
+            if direction >= 0 then
+                Add amount
+            else
+                Subtract amount
+    in
+    case adjustment of
+        Add delta ->
+            balance + delta
+
+        Subtract delta ->
+            balance - delta

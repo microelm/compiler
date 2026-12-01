@@ -1,0 +1,7 @@
+module Demo.Exports exposing (adjust)
+
+-- The helper is compiled but not visible to the Wasm host.
+privateOffset = -5
+
+adjust : Int -> Int
+adjust input = input + privateOffset

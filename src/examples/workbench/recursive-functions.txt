@@ -1,0 +1,14 @@
+module Demo.RecursiveFunctions exposing (repeatAdd)
+
+-- Try repeatAdd(7, 6). The private helper captures step on each call.
+repeatAdd : Int -> Int -> Int
+repeatAdd step count =
+    let
+        go : Int -> Int -> Int
+        go remaining total =
+            if remaining <= 0 then
+                total
+            else
+                go (remaining - 1) (total + step)
+    in
+    go count 0

@@ -1,0 +1,9 @@
+module Demo.Calls exposing (add, doubleThenAdd)
+
+doubleThenAdd : Int -> Int -> Int
+doubleThenAdd x y =
+    add (2 * x) y
+
+-- Calls can refer to definitions that appear later in the file.
+add : Int -> Int -> Int
+add x y = x + y

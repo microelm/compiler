@@ -1,6 +1,6 @@
 module Peg exposing
-    ( parse, fromString
-    , Grammar, Actions, Predicate, Error
+    ( parse, fromString, parseLocated
+    , Grammar, Actions, Predicate, Error, LocatedActions, LocatedPredicate
     )
 
 {-|
@@ -8,12 +8,12 @@ module Peg exposing
 
 ## Functions
 
-@docs parse, fromString
+@docs parse, fromString, parseLocated
 
 
 ## Types
 
-@docs Grammar, Actions, Predicate, Error
+@docs Grammar, Actions, Predicate, Error, LocatedActions, LocatedPredicate
 
 -}
 
@@ -166,6 +166,26 @@ Returns a `Result` that is either `Ok` with the parsed result or `Err` with an e
 parse : Grammar -> state -> Actions state -> Predicate state -> String -> Result Error state
 parse grammar initialState actions predicates input =
     Peg.Parse.parse grammar initialState actions predicates input
+        |> stripError
+
+
+{-| Like `Actions`, but also receives the current UTF-16 offset in the input.
+-}
+type alias LocatedActions state =
+    String -> String -> Int -> state -> Result String state
+
+
+{-| Like `Predicate`, but also receives the current UTF-16 offset in the input.
+-}
+type alias LocatedPredicate state =
+    String -> String -> Int -> state -> ( Bool, state )
+
+
+{-| Parse with actions and predicates that can inspect the current input offset.
+-}
+parseLocated : Grammar -> state -> LocatedActions state -> LocatedPredicate state -> String -> Result Error state
+parseLocated grammar initialState actions predicates input =
+    Peg.Parse.parseLocated grammar initialState actions predicates input
         |> stripError
 
 

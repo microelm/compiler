@@ -17,12 +17,24 @@ type alias Predicate state =
     String -> String -> state -> ( Bool, state )
 
 
+type alias LocatedActions state =
+    String -> String -> Int -> state -> Result String state
 
---Dict String (state -> Bool)
+
+type alias LocatedPredicate state =
+    String -> String -> Int -> state -> ( Bool, state )
 
 
 parse : Grammar -> state -> Actions state -> Predicate state -> String -> Result Error state
-parse grammar initialState actions predicates input =
+parse grammar initialState actions predicates =
+    parseLocated grammar
+        initialState
+        (\name text _ -> actions name text)
+        (\name text _ -> predicates name text)
+
+
+parseLocated : Grammar -> state -> LocatedActions state -> LocatedPredicate state -> String -> Result Error state
+parseLocated grammar initialState actions predicates input =
     let
         initialParserState : ParserState state
         initialParserState =
@@ -64,8 +76,8 @@ type alias Error =
 type alias ParserState state =
     { state : state
     , grammar : Dict String Rule
-    , actions : Actions state
-    , predicates : Predicate state
+    , actions : LocatedActions state
+    , predicates : LocatedPredicate state
     , input : String
     , position : Int
     , accumulate : String
@@ -107,7 +119,7 @@ parseRule parserState rule =
             else
                 Err
                     { position = parserState.position
-                    , message = "ConditionalPredicate not fully implemented"
+                    , message = "Predicate did not match: " ++ expr
                     , code = NotMatch
                     }
 
@@ -154,25 +166,37 @@ parseSequence parserState rules =
 -}
 parseOrderedChoice : ParserState state -> List Rule -> Result Error (ParserState state)
 parseOrderedChoice parserState rules =
-    case rules of
-        [] ->
-            Err
-                { position = parserState.position
-                , message = "No rules matched"
-                , code = NotMatch
-                }
+    let
+        choose best remaining =
+            case remaining of
+                [] ->
+                    Err (Maybe.withDefault { position = parserState.position, message = "No rules matched", code = NotMatch } best)
 
-        rule :: remainingRules ->
-            case parseRule parserState rule of
-                Ok updatedState ->
-                    Ok updatedState
+                rule :: rest ->
+                    case parseRule parserState rule of
+                        Ok updatedState ->
+                            Ok updatedState
 
-                Err error ->
-                    if error.code == Critical then
-                        Err error
+                        Err error ->
+                            if error.code == Critical then
+                                Err error
+
+                            else
+                                choose (Just (farther error best)) rest
+
+        farther error best =
+            case best of
+                Just previous ->
+                    if error.position > previous.position then
+                        error
 
                     else
-                        parseOrderedChoice parserState remainingRules
+                        previous
+
+                Nothing ->
+                    error
+    in
+    choose Nothing rules
 
 
 {-| parseZeroOrMore parses zero or more repetitions of a rule in a PEG grammar.
@@ -183,7 +207,11 @@ parseZeroOrMore parserState rule =
         parseMore updatedState =
             case parseRule updatedState rule of
                 Ok nextState ->
-                    parseMore nextState
+                    if nextState.position == updatedState.position then
+                        Err { position = nextState.position, message = "Repeated rule matched without consuming input", code = Critical }
+
+                    else
+                        parseMore nextState
 
                 Err err ->
                     if err.code == Critical then
@@ -201,7 +229,11 @@ parseOneOrMore : ParserState state -> Rule -> Result Error (ParserState state)
 parseOneOrMore parserState rule =
     case parseRule parserState rule of
         Ok updatedState ->
-            parseZeroOrMore updatedState rule
+            if updatedState.position == parserState.position then
+                Err { position = updatedState.position, message = "Repeated rule matched without consuming input", code = Critical }
+
+            else
+                parseZeroOrMore updatedState rule
 
         Err error ->
             Err error
@@ -215,8 +247,12 @@ parseOptional parserState rule =
         Ok updatedState ->
             Ok updatedState
 
-        Err _ ->
-            Ok parserState
+        Err error ->
+            if error.code == Critical then
+                Err error
+
+            else
+                Ok parserState
 
 
 {-| parseAndPredicate parses a predicate in a PEG grammar that must be matched for the overall match to succeed but not consumed from the input and remains available for subsequent matching.
@@ -224,8 +260,8 @@ parseOptional parserState rule =
 parseAndPredicate : ParserState state -> Rule -> Result Error (ParserState state)
 parseAndPredicate parserState rule =
     case parseRule parserState rule of
-        Ok updatedState ->
-            Ok updatedState
+        Ok _ ->
+            Ok parserState
 
         Err error ->
             Err error
@@ -256,7 +292,7 @@ where the associated expression is evaluated and used to determine the success o
 -}
 parsePredicate : ParserState state -> String -> ( Bool, ParserState state )
 parsePredicate parserState name =
-    parserState.predicates name parserState.accumulate parserState.state
+    parserState.predicates name parserState.accumulate parserState.position parserState.state
         |> Tuple.mapSecond (\state -> { parserState | state = state })
 
 
@@ -264,14 +300,14 @@ parsePredicate parserState name =
 -}
 parseAction : ParserState state -> String -> Result Error (ParserState state)
 parseAction parserState action =
-    case parserState.actions action parserState.accumulate parserState.state of
+    case parserState.actions action parserState.accumulate parserState.position parserState.state of
         Ok state ->
             Ok { parserState | state = state }
 
         Err err ->
             Err
                 { position = .position parserState
-                , message = "Fail Action(" ++ action ++ "): " ++ err
+                , message = err
                 , code = Critical
                 }
 
@@ -326,17 +362,14 @@ parseMatchNot parserState character =
 
         char =
             String.slice position (position + 1) input
-                |> String.toList
-                |> List.head
-                |> Maybe.withDefault ' '
     in
-    if char /= character then
+    if not (String.isEmpty char) && char /= String.fromChar character then
         let
             updatedParserState =
                 { parserState | position = position + 1 }
         in
         if collect then
-            Ok { updatedParserState | accumulate = accumulate ++ String.fromChar char }
+            Ok { updatedParserState | accumulate = accumulate ++ char }
 
         else
             Ok updatedParserState
@@ -344,7 +377,7 @@ parseMatchNot parserState character =
     else
         Err
             { position = position
-            , message = "parseMatchNot: Unexpected end of input"
+            , message = "Expected a character other than " ++ String.fromChar character
             , code = NotMatch
             }
 
@@ -371,7 +404,7 @@ parseMatchLiteral parserState string =
     else
         Err
             { position = position
-            , message = "parseMatchLiteral: Match failed"
+            , message = "Expected " ++ string
             , code = NotMatch
             }
 

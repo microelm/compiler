@@ -1,0 +1,9 @@
+module Demo.Conditionals exposing (maxInt)
+
+-- Try (7, 3) and (3, 7) to exercise both branches.
+maxInt : Int -> Int -> Int
+maxInt a b =
+    if a > b then
+        a
+    else
+        b

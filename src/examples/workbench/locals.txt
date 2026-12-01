@@ -1,0 +1,22 @@
+module Demo.Locals exposing (score)
+
+-- Try score(7) and score(-7). Each binding can refer to later bindings.
+score : Int -> Int
+score value =
+    let
+        adjusted =
+            if nonNegative then
+                doubled + bonus
+            else
+                doubled - bonus
+
+        doubled =
+            value * 2
+
+        nonNegative =
+            value >= 0
+
+        bonus =
+            4
+    in
+    adjusted

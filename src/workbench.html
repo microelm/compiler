@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MicroElm Workbench</title>
+    <link rel="stylesheet" href="script/playground/workbench.css">
+    <script defer src="MicroElm/Workbench.js"></script>
+    <script type="module" src="script/playground/workbench.js"></script>
+</head>
+<body>
+    <main class="workbench">
+        <header class="top">
+            <div>
+                <p class="eyebrow">ELM TO WEBASSEMBLY</p>
+                <h1>MicroElm Workbench</h1>
+                <p class="muted">Write a small Elm module, compile it, then call its exported functions.</p>
+            </div>
+            <a href="playground.html">Legacy PEG playground ↗</a>
+        </header>
+
+        <div class="workspace">
+            <section class="panel" aria-labelledby="source-title">
+                <h2 id="source-title"><label for="source">1. Elm source</label></h2>
+                <div class="controls">
+                    <label for="example">Example</label>
+                    <select id="example" disabled>
+                        <option value="answer">A constant export</option>
+                        <option value="calls">Parameters and calls</option>
+                        <option value="exports">Public and private functions</option>
+                        <option value="conditionals">Conditionals and comparisons</option>
+                        <option value="locals">Local values with let</option>
+                        <option value="local-functions">Local functions and captures</option>
+                        <option value="recursive-functions">Recursive local helper</option>
+                        <option value="custom-types">Custom types and case</option>
+                        <option value="">Custom source</option>
+                    </select>
+                </div>
+                <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea>
+                <div class="controls">
+                    <button id="compile" type="button" disabled>Compile to Wasm</button>
+                    <span class="muted shortcut">Ctrl / ⌘ + Enter</span>
+                </div>
+                <details>
+                    <summary>Supported Elm subset</summary>
+                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, first-order functions, fully applied calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Local helpers with an <code>Int</code> signature can call themselves. Custom constructors can carry one <code>Int</code> and are matched with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
+                </details>
+            </section>
+
+            <section class="panel results" aria-labelledby="results-title">
+                <h2 id="results-title">2. Compile and call</h2>
+                <p class="status" id="status" role="status">Loading the Elm compiler…</p>
+                <pre id="diagnostic" hidden></pre>
+                <button id="show-source" type="button" hidden>Go to source</button>
+                <a id="download" download="microelm.wasm" hidden>Download .wasm</a>
+                <div id="exports"></div>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

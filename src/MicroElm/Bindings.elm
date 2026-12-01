@@ -1,0 +1,168 @@
+module MicroElm.Bindings exposing (free, localFunctionOffsets, order)
+
+import Dict exposing (Dict)
+import MicroElm.Parser exposing (Binding, Expr, Expression(..), Name, PatternField(..))
+import Set exposing (Set)
+
+
+type alias Order =
+    { done : Set String, reversed : List Binding }
+
+
+{-| Order local declarations so every dependency is available before its users.
+On a cycle, return the reference that closes it.
+-}
+order : Dict String Binding -> List Binding -> Result Name (List Binding)
+order bindings sourceOrder =
+    let
+        visit active reference state =
+            if Set.member reference.text active then
+                Err reference
+
+            else if Set.member reference.text state.done then
+                Ok state
+
+            else
+                case Dict.get reference.text bindings of
+                    Nothing ->
+                        Ok state
+
+                    Just binding ->
+                        let
+                            next =
+                                Set.insert reference.text active
+                        in
+                        walk next (dependencies binding) state
+                            |> Result.map
+                                (\ordered ->
+                                    { done = Set.insert reference.text ordered.done
+                                    , reversed = binding :: ordered.reversed
+                                    }
+                                )
+
+        walk : Set String -> List Name -> Order -> Result Name Order
+        walk active pending state =
+            case pending of
+                [] ->
+                    Ok state
+
+                reference :: rest ->
+                    case visit active reference state of
+                        Ok updated ->
+                            walk active rest updated
+
+                        Err cyclic ->
+                            Err cyclic
+    in
+    walk Set.empty (List.map .name sourceOrder) { done = Set.empty, reversed = [] }
+        |> Result.map (.reversed >> List.reverse)
+
+
+dependencies : Binding -> List Name
+dependencies binding =
+    let
+        names =
+            free binding.params binding.value
+    in
+    if List.isEmpty binding.params then
+        names
+
+    else
+        -- Function bodies are not evaluated when the declaration is initialized.
+        -- The compiler checks the signature and resolves direct self-calls later.
+        List.filter (\name -> name.text /= binding.name.text) names
+
+
+free : List Name -> Expr -> List Name
+free parameters expr =
+    references (bindNames parameters Set.empty) expr [] |> List.reverse
+
+
+bindNames : List Name -> Set String -> Set String
+bindNames names bound =
+    List.foldl (\name -> Set.insert name.text) bound names
+
+
+references : Set String -> Expr -> List Name -> List Name
+references bound expr found =
+    case expr.node of
+        IntLiteral _ ->
+            found
+
+        BoolLiteral _ ->
+            found
+
+        Apply name args ->
+            List.foldl (references bound)
+                (if Set.member name.text bound then
+                    found
+
+                 else
+                    name :: found
+                )
+                args
+
+        Binary _ left right ->
+            references bound right (references bound left found)
+
+        If condition yes no ->
+            references bound no (references bound yes (references bound condition found))
+
+        Let _ locals body ->
+            let
+                nested =
+                    bindNames (List.map .name locals) bound
+
+                inBindings =
+                    List.foldl (\binding -> references (bindNames binding.params nested) binding.value) found locals
+            in
+            references nested body inBindings
+
+        Case subject arms ->
+            let
+                visit arm names =
+                    case arm.field of
+                        BindField name ->
+                            references (Set.insert name.text bound) arm.body names
+
+                        _ ->
+                            references bound arm.body names
+            in
+            List.foldl visit (references bound subject found) arms
+
+
+{-| Source offsets are unique per declaration and give lifted functions stable IDs.
+-}
+localFunctionOffsets : Expr -> List Int -> List Int
+localFunctionOffsets expr found =
+    case expr.node of
+        IntLiteral _ ->
+            found
+
+        BoolLiteral _ ->
+            found
+
+        Apply _ args ->
+            List.foldl localFunctionOffsets found args
+
+        Binary _ left right ->
+            localFunctionOffsets right (localFunctionOffsets left found)
+
+        If condition yes no ->
+            localFunctionOffsets no (localFunctionOffsets yes (localFunctionOffsets condition found))
+
+        Let _ locals body ->
+            let
+                gather binding offsets =
+                    localFunctionOffsets binding.value
+                        (if List.isEmpty binding.params then
+                            offsets
+
+                         else
+                            binding.name.span.start :: offsets
+                        )
+            in
+            localFunctionOffsets body (List.foldl gather found locals)
+
+        Case subject arms ->
+            List.foldl (\arm -> localFunctionOffsets arm.body) (localFunctionOffsets subject found) arms

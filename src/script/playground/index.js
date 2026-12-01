@@ -30,11 +30,11 @@ const LIST_OF_EXAMPLE = [{
 
 const LIST_OF_PARSER = [{
     k: "Compiler v1.0.1",
-    v: "/examples/parser/v001.txt",
+    v: "/examples/parser/V001.txt",
     c: "/MicroElm/V001.elm",
 }, {
     k: "Compiler v1.0.2",
-    v: "/examples/parser/v002.txt",
+    v: "/examples/parser/V002.txt",
     c: "/MicroElm/V001.elm",
 }, {
     k: "Compiler v1.0.3",
@@ -62,7 +62,7 @@ const newLineSTR = `
 `
 
 export async function init(node) {
-    const example = await fetchJson("/examples/step1.json")
+    const example = await fetchJson("examples/step1.json")
 
     const editorCode = addEditor((v) => {
         console.log("saving editorCode")
@@ -110,14 +110,15 @@ export async function init(node) {
     // })
 
     const selectExample = Select(LIST_OF_EXAMPLE.map(({ k }) => k), async (index) => {
-        editorCode.value = await fetch(LIST_OF_EXAMPLE[index].v).then(res => res.text())
-        editorRuntime.value =
-            await fetch(LIST_OF_EXAMPLE[index].v.replace("/code/", "/runtime/")).then(res => res.text())
+        const codePath = LIST_OF_EXAMPLE[index].v.slice(1)
+        const runtimePath = codePath.replace("/code/", "/runtime/").replace(/\/V00([1-6])\.txt$/, "/v00$1.txt")
+        editorCode.value = await fetch(codePath).then(res => res.text())
+        editorRuntime.value = await fetch(runtimePath).then(res => res.text())
     })
 
     const selectParser = Select(LIST_OF_PARSER.map(({ k }) => k), async (index) => {
         localStorage.compilerSelected = LIST_OF_PARSER[index].c
-        editorParser.value = await fetch(LIST_OF_PARSER[index].v).then(res => res.text())
+        editorParser.value = await fetch(LIST_OF_PARSER[index].v.slice(1)).then(res => res.text())
         compiler = await initCompiler(LIST_OF_PARSER[index].c, compilerSuccess, compilerFail)
     })
     SelectCustom(selectParser, "code")
@@ -152,7 +153,7 @@ function SelectCustom(selectElm, key) {
 }
 
 async function initCompiler(url, success, fail) {
-    const Package = await getPackage(url)
+    const Package = await getPackage(url.replace(/^\//, ""))
     const packageName = url.match(/\/([^\/]*)\.elm$/)[1]
     const app = Package[packageName].init()
     app.ports.sendError.subscribe(fail)

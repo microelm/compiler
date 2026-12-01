@@ -1,0 +1,6 @@
+module Demo.Answer exposing (answer)
+
+-- A top-level integer becomes a zero-argument Wasm export.
+answer : Int
+answer =
+    6 * 7
