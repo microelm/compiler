@@ -35,11 +35,17 @@ $(BUILD_DIR)/MicroElm/%.html: $(SRC)/MicroElm/%.elm
 	$(ELM) make $< --output=$@
 
 
+test-wasm:
+	@tmp=$$(mktemp -d)
+	trap 'rm -rf "$$tmp"' EXIT
+	$(ELM) make tests/wasm/Smoke.elm --optimize --output="$$tmp/smoke.js"
+	node tests/wasm/smoke.cjs "$$tmp/smoke.js"
+
 clean:
 	@rm -rf elm-stuff
 	rm -rf $(BUILD_DIR)
 
-.PHONY: clean, run, build
+.PHONY: clean run build test-wasm
 
 MKDIR_P ?= mkdir -p
 CP ?= cp -f
