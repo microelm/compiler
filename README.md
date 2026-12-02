@@ -22,9 +22,11 @@ Custom types can be recursive and take type parameters, such as `type Chain a = 
 
 Pairs and triples work in expressions, type signatures, and `case` patterns, including when nested in a custom value. Try **Tuples: return a value and offset** in the workbench. Tuples stay private to Wasm; tuple patterns in `let` bindings and function parameters are not supported yet.
 
+Lists support `List a` in signatures, literals (`[]` and `[x, y]`), right-associative `::`, and both forms in `case` patterns. Elements must agree on one type. Try **Lists: sum with head and tail** in the workbench. List values are private to Wasm; the `List` library is not implemented yet.
+
 ## Path toward self-hosting
 
-- Add list and record syntax so the compiler can represent its own collections and state.
+- Add record literals, named fields, and updates so the compiler can represent its own state.
 - Add inferred polymorphism and higher-order functions.
 - Expand the integer operators and multiline expression support, with execution tests for each new construct.
 - Extend the scope analysis to support mutually recursive groups and functions as values.

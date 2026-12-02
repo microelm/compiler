@@ -499,6 +499,64 @@ test('tuple diagnostics preserve type, field order, and export boundaries', asyn
     }
 });
 
+test('lists construct and match with literals and right-associative cons', async () => {
+    const { exports } = await instantiate(read('workbench/lists.txt'));
+    assert.deepEqual(Object.keys(exports), ['sumThree']);
+    assert.equal(exports.sumThree(12, 14, 16), 42);
+    assert.equal(exports.sumThree(-12, 12, 0), 0);
+
+    const result = await instantiate(`module Demo exposing (fromEmpty, inspect, nested, lengths)
+type Item = Item Int
+
+fromEmpty n = classify [] + n
+inspect n = classify (n + 1 :: n * 2 :: [])
+lengths n = count [n, n] + count [True]
+
+nested n =
+    case [ [], [ (Item n, True) ] ] of
+        [ [], [ (Item value, flag) ] ] -> if flag then value else 0
+        _ -> 0
+
+classify : List Int -> Int
+classify items =
+    case items of
+        [] -> 0
+        [only] -> only
+        [first, second] -> first * 10 + second
+        head :: _ -> head
+
+count : List a -> Int
+count items =
+    case items of
+        [] -> 0
+        _ :: rest -> 1 + count rest
+`);
+    assert.equal(result.exports.fromEmpty(7), 7);
+    assert.equal(result.exports.inspect(3), 46);
+    assert.equal(result.exports.nested(42), 42);
+    assert.equal(result.exports.lengths(42), 3);
+});
+
+test('list diagnostics reject mixed elements, invalid tails, and missing patterns', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, stage, message] of [
+        ['answer =\n    let\n        items = [1, True]\n    in\n    0', 'Compile', 'Expected List Int, got List Bool'],
+        ['answer = 1 :: 2', 'Compile', 'Expected List Int, got Int'],
+        ['answer =\n    case [1] of\n        [] -> 0', 'Compile', 'Missing case branches: ::'],
+        ['answer =\n    case [1] of\n        [] -> 0\n        [first] -> first', 'Compile', 'nested patterns do not cover every value'],
+        ['answer =\n    case [1] of\n        [] -> 0\n        head :: _ -> head\n        [first] -> first', 'Compile', 'unreachable pattern'],
+        ['answer = [1, ]', 'Parse', 'Expected a list expression'],
+        ['answer = 1 ::', 'Parse', 'Expected a list expression'],
+        ['answer =\n    case [1] of\n        head :: -> head', 'Parse', 'Expected a list pattern'],
+        ['answer : List Int\nanswer = []', 'Compile', 'Export answer must take and return only Int'],
+    ]) {
+        const { error, bytes } = await compile(header + body);
+        assert.equal(error?.stage, stage, body);
+        assert.ok(error.message.includes(message), error.message);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('the private custom-value arena grows within a call and resets between calls', async () => {
     const { exports } = await instantiate(`module Demo exposing (allocateMany)
 type Item = Item Int Int Int

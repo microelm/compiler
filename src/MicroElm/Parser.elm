@@ -20,6 +20,7 @@ type alias Source =
     , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
     , tuples : List ( Name, Int )
+    , usesLists : Bool
     }
 
 
@@ -113,10 +114,13 @@ Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{b
 Expr          <- Case / If / Let / Comparison
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
-Pattern       <- <ConstructorName> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / <ConstructorName> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+Pattern       <- ConstructorPattern (H '::' H (Pattern / {expectedListPattern}) {patternCons})?
+ConstructorPattern <- <ConstructorName> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / <ConstructorName> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
-PatternHead   <- ConstructorName / Name / '_' / '('
+ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
+ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
+PatternHead   <- ConstructorName / Name / '_' / '(' / '['
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &Name (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -128,16 +132,19 @@ TypeAtom      <- '(' Gap TypeExpr Gap TypeTuple? ')' / <(Upper / Name)> {simpleT
 TypeTuple     <- ',' Gap (TypeExpr / {expectedTupleType}) Gap (',' Gap (TypeExpr / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
 LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam})* H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 InKeyword     <- 'in' !IdentTail
-Comparison    <- Sum (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
-Compared      <- Sum / {expectedOperand}
+Comparison    <- Cons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
+Compared      <- Cons / {expectedOperand}
+Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
 Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
 Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Application   <- (<(Name / ConstructorName)> / <('(+)' / '(-)' / '(*)')>) {callStart} (H1 Atom {callArg})* {callEnd}
-Atom          <- Group / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName)> {reference}
+Atom          <- Group / ListExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName)> {reference}
 Group         <- <'('> {groupStart} Gap Expr Gap ExprTuple? ')' {groupEnd}
 ExprTuple     <- ',' Gap (Expr / {expectedTupleExpr}) Gap (',' Gap (Expr / {expectedTupleExpr}) Gap {exprTriple} / {exprPair}) TupleEnd
 TupleEnd      <- (&',' {tupleTooWide}) / !','
+ListExpr      <- <'['> {groupStart} Gap (ListExprItems / {exprListEnd}) ']' {groupEnd}
+ListExprItems <- Expr Gap (',' Gap (ListExprItems / {expectedListExpr}) / {exprListEnd}) {exprCons}
 Name          <- !Keyword [a-z] IdentTail*
 Keyword       <- ('if' / 'then' / 'else' / 'let' / 'in' / 'case' / 'of' / 'module' / 'import' / 'exposing' / 'type' / 'port' / 'as') !IdentTail
 Upper         <- [A-Z] IdentTail*
@@ -208,6 +215,7 @@ type alias State =
     , typeFrames : List ( TypeRef, List TypeRef )
     , customTypes : List CustomType
     , tuples : List ( Name, Int )
+    , usesLists : Bool
     , bodyStart : Int
     }
 
@@ -234,6 +242,7 @@ initial =
     , typeFrames = []
     , customTypes = []
     , tuples = []
+    , usesLists = False
     , bodyStart = 0
     }
 
@@ -263,6 +272,7 @@ parse source =
                 , signatures = List.reverse state.signatures
                 , customTypes = List.reverse state.customTypes
                 , tuples = List.reverse state.tuples
+                , usesLists = state.usesLists
                 }
             )
 
@@ -444,7 +454,7 @@ action source lines event value offset state =
             Ok { state | params = name :: state.params }
 
         "simpleType" ->
-            Ok { state | types = TypeRef name [] :: state.types }
+            Ok { state | types = TypeRef name [] :: state.types, usesLists = state.usesLists || value == "List" }
 
         "typeRefStart" ->
             popType (\ref -> Ok { state | typeFrames = ( ref, [] ) :: state.typeFrames })
@@ -558,6 +568,25 @@ action source lines event value offset state =
 
         "groupStart" ->
             Ok { state | groups = token.start :: state.groups }
+
+        "exprListEnd" ->
+            let
+                span =
+                    { start = offset, end = offset }
+            in
+            push span (Apply { text = "[]", span = span } []) { state | usesLists = True }
+
+        "exprCons" ->
+            case state.expressions of
+                tail :: head :: rest ->
+                    let
+                        span =
+                            { start = head.span.start, end = tail.span.end }
+                    in
+                    push span (Apply { text = "::", span = span } [ head, tail ]) { state | expressions = rest, usesLists = True }
+
+                _ ->
+                    Err "Missing list elements"
 
         "exprPair" ->
             finishExprTuple 2 offset state
@@ -699,6 +728,24 @@ action source lines event value offset state =
 
                 [] ->
                     Err "Missing constructor pattern"
+
+        "emptyPatternList" ->
+            Ok { state | patterns = Match { text = "[]", span = token } [] :: state.patterns, usesLists = True }
+
+        "patternListEnd" ->
+            Ok { state | patterns = Match { text = "[]", span = { start = offset, end = offset } } [] :: state.patterns, usesLists = True }
+
+        "patternCons" ->
+            case state.patterns of
+                tail :: head :: rest ->
+                    let
+                        consName =
+                            { text = "::", span = { start = (patternSpan head).start, end = offset } }
+                    in
+                    Ok { state | patterns = Match consName [ head, tail ] :: rest, usesLists = True }
+
+                _ ->
+                    Err "Missing list field patterns"
 
         "patternPair" ->
             finishPatternTuple 2 offset state
@@ -867,6 +914,12 @@ action source lines event value offset state =
 
         "tupleTooWide" ->
             Err "Tuples can have only two or three elements"
+
+        "expectedListExpr" ->
+            Err "Expected a list expression after ',' or '::'"
+
+        "expectedListPattern" ->
+            Err "Expected a list pattern"
 
         "expectedLineEnd" ->
             Err "Unexpected token; expected the end of the declaration"

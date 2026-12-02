@@ -38,6 +38,7 @@
                         <option value="polymorphic-functions">Polymorphic functions: one length helper</option>
                         <option value="nested-patterns">Nested patterns: fold two literals</option>
                         <option value="tuples">Tuples: return a value and offset</option>
+                        <option value="lists">Lists: sum with head and tail</option>
                         <option value="">Custom source</option>
                     </select>
                 </div>
@@ -51,7 +52,7 @@
                 </div>
                 <details>
                     <summary>Supported Elm subset</summary>
-                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, first-order functions, fully applied calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Annotated local helpers can call themselves. Custom types can have type parameters and recursive fields. Private top-level functions can use type variables in explicit signatures. Match constructors, pairs, and triples with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
+                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, first-order functions, fully applied calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Annotated local helpers can call themselves. Custom types can have type parameters and recursive fields. Private top-level functions can use type variables in explicit signatures. Match constructors, tuples, and lists with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
                 </details>
             </section>
 

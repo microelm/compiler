@@ -126,7 +126,7 @@ lower source =
         unique "definition" indexed
             |> Result.andThen
                 (\definitions ->
-                    collectDataContext (topCount + Dict.size liftIndices) (source.customTypes ++ List.map builtinTuple source.tuples)
+                    collectDataContext (topCount + Dict.size liftIndices) (source.customTypes ++ List.map builtinTuple source.tuples) source.usesLists
                         |> Result.andThen
                             (\dataContext ->
                                 validateSignatures "signature"
@@ -166,9 +166,37 @@ builtinTuple ( name, arity ) =
     { name = name, params = params, variants = [ { name = name, fields = List.map (\param -> TypeRef param []) params } ] }
 
 
-collectDataContext : Int -> List CustomType -> Result Error DataContext
-collectDataContext allocatorIndex types =
+builtinList : CustomType
+builtinList =
     let
+        name text =
+            { text = text, span = { start = 0, end = 0 } }
+
+        element =
+            name "element"
+
+        list =
+            name "List"
+    in
+    { name = list
+    , params = [ element ]
+    , variants =
+        [ { name = name "[]", fields = [] }
+        , { name = name "::", fields = [ TypeRef element [], TypeRef list [ TypeRef element [] ] ] }
+        ]
+    }
+
+
+collectDataContext : Int -> List CustomType -> Bool -> Result Error DataContext
+collectDataContext allocatorIndex declarations usesLists =
+    let
+        types =
+            if usesLists then
+                declarations ++ [ builtinList ]
+
+            else
+                declarations
+
         variants =
             List.map (\decl -> ( decl.name.text, { arity = List.length decl.params, constructors = List.map (.name >> .text) decl.variants } )) types |> Dict.fromList
 
@@ -185,14 +213,14 @@ collectDataContext allocatorIndex types =
                 |> Result.andThen (\_ -> traverse identity (List.indexedMap variant decl.variants))
 
         checkType decl =
-            if List.member decl.name.text [ "Int", "Bool" ] then
+            if List.member decl.name.text [ "Int", "Bool", "List" ] then
                 Err (at decl.name.span ("Cannot redefine built-in type: " ++ decl.name.text))
 
             else
                 Ok ()
     in
-    unique "custom type" (List.map (\decl -> ( decl.name, decl )) types)
-        |> Result.andThen (\_ -> traverse checkType types)
+    traverse checkType declarations
+        |> Result.andThen (\_ -> unique "custom type" (List.map (\decl -> ( decl.name, decl )) types))
         |> Result.andThen (\_ -> traverse collect types)
         |> Result.andThen (List.concat >> unique "constructor")
         |> Result.map

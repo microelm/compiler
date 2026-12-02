@@ -1,0 +1,16 @@
+module Demo.Lists exposing (sumThree)
+
+-- Try sumThree(12, 14, 16): prepend one number and sum the resulting list.
+sumThree : Int -> Int -> Int -> Int
+sumThree first second third =
+    sum (first :: [ second, third ])
+
+
+sum : List Int -> Int
+sum values =
+    case values of
+        [] ->
+            0
+
+        head :: tail ->
+            head + sum tail
