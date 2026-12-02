@@ -958,16 +958,45 @@ action source lines event value offset state =
                     Err "Expected one function body"
 
         "integer" ->
-            case String.toInt value of
-                Just number ->
-                    if number >= -2147483648 && number <= 2147483647 then
-                        push token (IntLiteral number) state
+            let
+                limit =
+                    9007199254740991
+
+                negative =
+                    String.startsWith "-" value
+
+                digits =
+                    if negative then
+                        String.dropLeft 1 value
 
                     else
-                        Err "Integer literals must fit in a signed 32-bit Int"
+                        value
 
-                Nothing ->
-                    Err "Invalid integer literal"
+                -- The grammar guarantees decimal digits. Stop accumulating once out of range.
+                step digit total =
+                    if total > limit then
+                        total
+
+                    else
+                        10 * total + (Char.toCode digit - 48)
+
+                magnitude =
+                    String.foldl step 0 digits
+            in
+            if magnitude > limit then
+                Err "Integer literals must be within the exact range ±9007199254740991"
+
+            else
+                push token
+                    (IntLiteral
+                        (if negative then
+                            0 - magnitude
+
+                         else
+                            magnitude
+                        )
+                    )
+                    state
 
         "boolean" ->
             push token (BoolLiteral (value == "True")) state

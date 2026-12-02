@@ -1,11 +1,13 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, loadField, loadTag, storeField, storeTag, stringLiteral)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, int, loadField, loadTag, storeField, storeTag, stringLiteral, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
-32-bit fields. Records leave the tag slot unused; closures store their table index there.
+64-bit fields. Records leave the tag slot unused; closures store their table index there.
+Internal values use the same i64 lane, including i32 memory pointers and table indices.
 The arena is shared by internal calls but reset at every host entry point.
 No pointer crosses the exported Int-only ABI.
 -}
 
+import Bitwise
 import Wasm.Core as Core exposing (External(..))
 import Wasm.Core.Immediate exposing (MemArg)
 import Wasm.Core.Instruction exposing (Instruction(..))
@@ -16,34 +18,57 @@ type alias Entry =
     { name : String, function : Int, arity : Int }
 
 
-attach : Int -> List { tag : Int, arity : Int } -> List Entry -> Core.Module -> Core.Module
-attach allocatorIndex constructors entries mod =
+attach : Bool -> Int -> List { tag : Int, arity : Int } -> List Entry -> Core.Module -> Core.Module
+attach usesArena allocatorIndex constructors entries mod =
     let
         constructorFunctions =
             List.indexedMap (\offset -> construct allocatorIndex (allocatorIndex + 1 + offset)) constructors
 
+        runtime =
+            if usesArena then
+                { mod
+                    | types = mod.types ++ [ valueSignature 1 ] ++ List.map (.arity >> valueSignature) constructors
+                    , functions = mod.functions ++ [ allocator allocatorIndex ] ++ constructorFunctions
+                    , memories = [ Type.Limits32 { minimum = 1, maximum = Just 256 } ]
+                    , globals = [ { globalType = { value = Type.I32, mutable = True }, initializer = [ I32Const 0 ] } ]
+                }
+
+            else
+                mod
+
         wrappers =
-            List.indexedMap (\offset -> wrap (allocatorIndex + 1 + List.length constructors + offset)) entries
+            List.indexedMap (\offset -> wrap usesArena (List.length runtime.functions + offset)) entries
     in
-    { mod
-        | types = mod.types ++ [ signature 1 ] ++ List.map (.arity >> signature) constructors ++ List.map (.arity >> signature) entries
-        , functions = mod.functions ++ [ allocator allocatorIndex ] ++ constructorFunctions ++ List.map Tuple.first wrappers
+    { runtime
+        | types = runtime.types ++ List.map (.arity >> signature Type.I32) entries
+        , functions = runtime.functions ++ List.map Tuple.first wrappers
         , exports = List.map Tuple.second wrappers
-        , memories = [ Type.Limits32 { minimum = 1, maximum = Just 256 } ]
-        , globals = [ { globalType = { value = Type.I32, mutable = True }, initializer = [ I32Const 0 ] } ]
     }
 
 
-signature : Int -> List Type.Subtype
-signature arity =
-    [ { final = True, supertype = Nothing, composite = Type.FunctionType (List.repeat arity Type.I32) [ Type.I32 ] } ]
+signature : Type.ValueType -> Int -> List Type.Subtype
+signature lane arity =
+    [ { final = True, supertype = Nothing, composite = Type.FunctionType (List.repeat arity lane) [ lane ] } ]
 
 
-wrap : Int -> Entry -> ( Core.Function, Core.Export )
-wrap index entry =
+valueSignature : Int -> List Type.Subtype
+valueSignature =
+    signature Type.I64
+
+
+wrap : Bool -> Int -> Entry -> ( Core.Function, Core.Export )
+wrap usesArena index entry =
+    let
+        reset =
+            if usesArena then
+                [ I32Const 0, GlobalSet 0 ]
+
+            else
+                []
+    in
     ( { typeIndex = index
       , locals = []
-      , body = [ I32Const 0, GlobalSet 0 ] ++ List.map LocalGet (List.range 0 (entry.arity - 1)) ++ [ Call entry.function ]
+      , body = reset ++ List.concatMap (\slot -> [ LocalGet slot, I64ExtendI32S ]) (List.range 0 (entry.arity - 1)) ++ [ Call entry.function, I32WrapI64 ]
       }
     , { name = entry.name, description = FunctionRef index }
     )
@@ -53,18 +78,18 @@ construct : Int -> Int -> { tag : Int, arity : Int } -> Core.Function
 construct allocatorIndex index { tag, arity } =
     let
         store slot =
-            [ LocalGet arity, LocalGet slot, storeField slot ]
+            [ LocalGet arity, I32WrapI64, LocalGet slot, storeField slot ]
     in
     { typeIndex = index
-    , locals = [ Type.I32 ]
+    , locals = [ Type.I64 ]
     , body =
-        [ I32Const (4 * (arity + 1)), Call allocatorIndex, LocalTee arity, I32Const tag, storeTag ]
+        [ int (8 * (arity + 1)), Call allocatorIndex, LocalTee arity, I32WrapI64, int tag, storeTag ]
             ++ List.concatMap store (List.range 0 (arity - 1))
             ++ [ LocalGet arity ]
     }
 
 
-{-| A string stores its UTF-16 length followed by the code units in i32 slots.
+{-| A string stores its UTF-16 length followed by the code units in value slots.
 -}
 stringLiteral : Int -> Int -> String -> List Instruction
 stringLiteral allocatorIndex slot value =
@@ -91,9 +116,9 @@ stringLiteral allocatorIndex slot value =
             List.length words
 
         store index unit =
-            [ LocalGet slot, I32Const unit, storeField index ]
+            [ LocalGet slot, I32WrapI64, int unit, storeField index ]
     in
-    [ I32Const (4 * (length + 1)), Call allocatorIndex, LocalTee slot, I32Const length, storeTag ]
+    [ int (8 * (length + 1)), Call allocatorIndex, LocalTee slot, I32WrapI64, int length, storeTag ]
         ++ List.concat (List.indexedMap store words)
         ++ [ LocalGet slot ]
 
@@ -119,28 +144,28 @@ appendStrings allocatorIndex slot =
             slot + 4
 
         payload pointer =
-            [ LocalGet pointer, I32Const 4, I32Add ]
+            [ LocalGet pointer, I32WrapI64, I32Const 8, I32Add ]
 
         byteLength pointer length =
-            [ LocalGet pointer, loadTag, I32Const 2, I32Shl, LocalSet length ]
+            [ LocalGet pointer ] ++ loadTag ++ [ int 3, I64Shl, LocalSet length ]
 
         totalBytes =
-            [ LocalGet leftBytes, LocalGet rightBytes, I32Add ]
+            [ LocalGet leftBytes, LocalGet rightBytes, I64Add ]
     in
     [ LocalSet right, LocalSet left ]
         ++ byteLength left leftBytes
         ++ byteLength right rightBytes
         ++ totalBytes
-        ++ [ I32Const 4, I32Add, Call allocatorIndex, LocalTee result ]
+        ++ [ int 8, I64Add, Call allocatorIndex, LocalTee result, I32WrapI64 ]
         ++ totalBytes
-        ++ [ I32Const 2, I32ShrU, storeTag ]
+        ++ [ int 3, I64ShrU, storeTag ]
         ++ payload result
         ++ payload left
-        ++ [ LocalGet leftBytes, MemoryCopy 0 0 ]
+        ++ [ LocalGet leftBytes, I32WrapI64, MemoryCopy 0 0 ]
         ++ payload result
-        ++ [ LocalGet leftBytes, I32Add ]
+        ++ [ LocalGet leftBytes, I32WrapI64, I32Add ]
         ++ payload right
-        ++ [ LocalGet rightBytes, MemoryCopy 0 0, LocalGet result ]
+        ++ [ LocalGet rightBytes, I32WrapI64, MemoryCopy 0 0, LocalGet result ]
 
 
 allocator : Int -> Core.Function
@@ -151,6 +176,7 @@ allocator index =
         [ GlobalGet 0
         , LocalTee 1
         , LocalGet 0
+        , I32WrapI64
         , I32Add
         , LocalTee 2
         , I32Const (256 * 65536)
@@ -170,30 +196,45 @@ allocator index =
         , LocalGet 2
         , GlobalSet 0
         , LocalGet 1
+        , I64ExtendI32U
         ]
     }
 
 
+{-| Split a literal exactly within Elm's safe integer range, without an i32 coercion of the low word.
+-}
+int : Int -> Instruction
+int value =
+    let
+        base =
+            4294967296
+
+        low =
+            modBy base value
+    in
+    I64Const { high = Bitwise.shiftRightZfBy 0 ((value - low) // base), low = low }
+
+
 field : Int -> MemArg
 field offset =
-    { memory = 0, alignment = 2, offset = { high = 0, low = offset } }
+    { memory = 0, alignment = 3, offset = { high = 0, low = offset } }
 
 
-loadTag : Instruction
+loadTag : List Instruction
 loadTag =
-    I32Load (field 0)
+    [ I32WrapI64, I64Load (field 0) ]
 
 
 storeTag : Instruction
 storeTag =
-    I32Store (field 0)
+    I64Store (field 0)
 
 
 storeField : Int -> Instruction
 storeField index =
-    I32Store (field (4 * (index + 1)))
+    I64Store (field (8 * (index + 1)))
 
 
-loadField : Int -> Instruction
+loadField : Int -> List Instruction
 loadField index =
-    I32Load (field (4 * (index + 1)))
+    [ I32WrapI64, I64Load (field (8 * (index + 1))) ]

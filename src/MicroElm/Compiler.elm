@@ -8,7 +8,7 @@ import MicroElm.Kind as Kind exposing (Kind(..))
 import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Source, Span, TypeAlias, TypeExposure, TypeRef(..))
 import MicroElm.Patterns as Patterns exposing (Pattern(..))
 import Set exposing (Set)
-import Wasm.Core as Core exposing (External(..))
+import Wasm.Core as Core
 import Wasm.Core.Instruction as Wasm exposing (Instruction)
 import Wasm.Core.Type as Type
 
@@ -117,7 +117,7 @@ type alias CallTarget =
 
 
 type Invocation
-    = Direct Instruction
+    = Direct (List Instruction)
     | Indirect
 
 
@@ -284,21 +284,24 @@ readBitwise source =
                 |> List.filter (\word -> word /= "(" && word /= ")")
                 |> List.sort
 
-        binary name instruction =
-            { name = name, arity = 2, body = [ Wasm.LocalGet 0, Wasm.LocalGet 1, instruction ] }
+        loadWord slot =
+            [ Wasm.LocalGet slot, Wasm.I32WrapI64 ]
 
-        shift name instruction =
+        binary name instruction =
+            { name = name, arity = 2, body = loadWord 0 ++ loadWord 1 ++ [ instruction, Wasm.I64ExtendI32S ] }
+
+        shift name instruction extend =
             -- Elm takes the shift count first; Wasm takes the value first.
-            { name = name, arity = 2, body = [ Wasm.LocalGet 1, Wasm.LocalGet 0, instruction ] }
+            { name = name, arity = 2, body = loadWord 1 ++ loadWord 0 ++ [ instruction, extend ] }
 
         functions =
             [ binary "and" Wasm.I32And
             , binary "or" Wasm.I32Or
             , binary "xor" Wasm.I32Xor
-            , { name = "complement", arity = 1, body = [ Wasm.LocalGet 0, Wasm.I32Const -1, Wasm.I32Xor ] }
-            , shift "shiftLeftBy" Wasm.I32Shl
-            , shift "shiftRightBy" Wasm.I32ShrS
-            , shift "shiftRightZfBy" Wasm.I32ShrU
+            , { name = "complement", arity = 1, body = loadWord 0 ++ [ Wasm.I32Const -1, Wasm.I32Xor, Wasm.I64ExtendI32S ] }
+            , shift "shiftLeftBy" Wasm.I32Shl Wasm.I64ExtendI32S
+            , shift "shiftRightBy" Wasm.I32ShrS Wasm.I64ExtendI32S
+            , shift "shiftRightZfBy" Wasm.I32ShrU Wasm.I64ExtendI32U
             ]
 
         check function =
@@ -1257,25 +1260,23 @@ assemble usesRecords dataContext groups exports =
 
         compiled =
             { mod
-                | types = List.map (.arity >> wasmSignature) functions
+                | types = List.map (.arity >> CustomRuntime.valueSignature) functions
                 , functions = List.map .function functions
-                , exports = List.map (\( index, info ) -> { name = info.name, description = FunctionRef index }) exports
             }
 
         entry ( index, info ) =
             { name = info.name, function = index, arity = List.length info.parameters }
 
-        withArena =
-            if not usesRecords && List.isEmpty generated && Dict.isEmpty dataContext.catalog && not (List.any (.body >> needsArena dataContext.allocatorIndex) compiled.functions) then
-                compiled
+        usesArena =
+            usesRecords || not (List.isEmpty generated) || not (Dict.isEmpty dataContext.catalog) || List.any (.body >> needsArena dataContext.allocatorIndex) compiled.functions
 
-            else
-                CustomRuntime.attach dataContext.allocatorIndex
-                    (Dict.values dataContext.catalog |> List.concat |> List.map Tuple.second |> List.sortBy .index |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
-                    (List.map entry exports)
-                    compiled
+        wrapped =
+            CustomRuntime.attach usesArena dataContext.allocatorIndex
+                (Dict.values dataContext.catalog |> List.concat |> List.map Tuple.second |> List.sortBy .index |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
+                (List.map entry exports)
+                compiled
     in
-    ( linkFunctionTable (Dict.fromList generated) withArena, List.map Tuple.second exports )
+    ( linkFunctionTable (Dict.fromList generated) wrapped, List.map Tuple.second exports )
 
 
 needsArena : Int -> List Instruction -> Bool
@@ -1286,7 +1287,7 @@ needsArena allocatorIndex =
                 Wasm.Call index ->
                     index == allocatorIndex
 
-                Wasm.I32Load _ ->
+                Wasm.I64Load _ ->
                     True
 
                 Wasm.If _ yes no ->
@@ -1295,11 +1296,6 @@ needsArena allocatorIndex =
                 _ ->
                     False
         )
-
-
-wasmSignature : Int -> List Type.Subtype
-wasmSignature arity =
-    [ { final = True, supertype = Nothing, composite = Type.FunctionType (List.repeat arity Type.I32) [ Type.I32 ] } ]
 
 
 linkFunctionTable : Dict Int { arity : Int, function : Core.Function } -> Core.Module -> Core.Module
@@ -1316,7 +1312,7 @@ linkFunctionTable generated mod =
             List.map (\( key, index, _ ) -> ( key, index )) helpers |> Dict.fromList
 
         helperTypes =
-            List.map (\( _, _, entry ) -> wasmSignature entry.arity) helpers
+            List.map (\( _, _, entry ) -> CustomRuntime.valueSignature entry.arity) helpers
 
         functions =
             mod.functions ++ List.map (\( _, index, entry ) -> (\function -> { function | typeIndex = index }) entry.function) helpers
@@ -1345,7 +1341,7 @@ linkFunctionTable generated mod =
 
     else
         { mod
-            | types = mod.types ++ helperTypes ++ (Dict.toList signatureIndices |> List.sortBy Tuple.second |> List.map (Tuple.first >> wasmSignature))
+            | types = mod.types ++ helperTypes ++ (Dict.toList signatureIndices |> List.sortBy Tuple.second |> List.map (Tuple.first >> CustomRuntime.valueSignature))
             , functions = List.reverse reversedFunctions
             , tables = [ { tableType = { element = funcref, limits = Type.Limits32 { minimum = functionCount, maximum = Just functionCount } }, initializer = Nothing } ]
             , elements =
@@ -1378,7 +1374,7 @@ linkCallbackInstructions base helperIndices instructions indices =
                             ( Wasm.CallIndirect index table :: reversed, Dict.insert arity index known )
 
                 Wasm.RefFunc key ->
-                    ( (Dict.get key helperIndices |> Maybe.map Wasm.I32Const |> Maybe.withDefault instruction) :: reversed, known )
+                    ( (Dict.get key helperIndices |> Maybe.map CustomRuntime.int |> Maybe.withDefault instruction) :: reversed, known )
 
                 Wasm.Call key ->
                     ( (Dict.get key helperIndices |> Maybe.map Wasm.Call |> Maybe.withDefault instruction) :: reversed, known )
@@ -1473,7 +1469,7 @@ indexedFunction : Int -> Int -> Typed -> IndexedFunction
 indexedFunction index paramCount body =
     ( index
     , { arity = paramCount
-      , function = { typeIndex = index, locals = List.repeat (body.localLimit - paramCount) Type.I32, body = body.code }
+      , function = { typeIndex = index, locals = List.repeat (body.localLimit - paramCount) Type.I64, body = body.code }
       }
     )
 
@@ -1513,12 +1509,12 @@ lowerWithExpected expected functions scope expr =
     in
     case expr.node of
         IntLiteral number ->
-            Ok (emit Integer [ Wasm.I32Const number ])
+            Ok (emit Integer [ CustomRuntime.int number ])
 
         BoolLiteral value ->
             Ok
                 (emit Boolean
-                    [ Wasm.I32Const
+                    [ CustomRuntime.int
                         (if value then
                             1
 
@@ -1532,7 +1528,7 @@ lowerWithExpected expected functions scope expr =
             Ok { kind = Text, code = CustomRuntime.stringLiteral scope.dataContext.allocatorIndex scope.nextSlot value, localLimit = scope.nextSlot + 1, lifted = [] }
 
         CharLiteral value ->
-            Ok (emit Character [ Wasm.I32Const (Char.toCode value) ])
+            Ok (emit Character [ CustomRuntime.int (Char.toCode value) ])
 
         Apply name args ->
             if String.startsWith "." name.text then
@@ -1606,7 +1602,7 @@ lowerWithExpected expected functions scope expr =
                                         |> Result.map
                                             (\otherwise ->
                                                 { kind = otherwise.kind
-                                                , code = test.code ++ [ Wasm.If (Type.ResultBlock Type.I32) branch.code otherwise.code ]
+                                                , code = test.code ++ [ Wasm.I32WrapI64, Wasm.If (Type.ResultBlock Type.I64) branch.code otherwise.code ]
                                                 , localLimit = max test.localLimit (max branch.localLimit otherwise.localLimit)
                                                 , lifted = test.lifted ++ branch.lifted ++ otherwise.lifted
                                                 }
@@ -1674,10 +1670,10 @@ lowerComposition expected functions scope forward left right =
             { scope | nextSlot = scope.nextSlot + 1 }
 
         readAdapterField index =
-            [ Wasm.LocalGet 0, CustomRuntime.loadField index ]
+            Wasm.LocalGet 0 :: CustomRuntime.loadField index
 
         callUnary field =
-            readAdapterField field ++ [ CustomRuntime.loadTag, Wasm.CallIndirect 2 0 ]
+            readAdapterField field ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect 2 0 ]
 
         body =
             readAdapterField secondField
@@ -1760,11 +1756,11 @@ lowerCall expected functions scope name args target =
 callSuffix : CallTarget -> List (List Instruction) -> List Instruction
 callSuffix target environment =
     case target.invocation of
-        Direct instruction ->
-            [ instruction ]
+        Direct instructions ->
+            instructions
 
         Indirect ->
-            List.concat environment ++ [ CustomRuntime.loadTag, Wasm.CallIndirect (1 + List.length target.params) 0 ]
+            List.concat environment ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect (1 + List.length target.params) 0 ]
 
 
 lowerPartial : Kind -> Functions -> Scope -> Name -> List Expr -> CallTarget -> List Kind -> Result Error Typed
@@ -1778,7 +1774,7 @@ lowerPartial expected functions scope name args target remaining =
             List.length target.environment
 
         captured index =
-            [ Wasm.LocalGet 0, CustomRuntime.loadField index ]
+            Wasm.LocalGet 0 :: CustomRuntime.loadField index
 
         savedEnvironment =
             List.indexedMap (\index _ -> captured index) target.environment
@@ -1899,7 +1895,7 @@ lowerAccessorCallback scope expected field =
                                 -(4 * index + 1)
                         in
                         generatedCallback scope key (Function [ Record fields ] kind) 2 []
-                            { kind = kind, code = [ Wasm.LocalGet 1, CustomRuntime.loadField index ], localLimit = 2, lifted = [] }
+                            { kind = kind, code = Wasm.LocalGet 1 :: CustomRuntime.loadField index, localLimit = 2, lifted = [] }
                     )
 
         _ ->
@@ -1960,11 +1956,11 @@ generatedCallback scope key kind arity captures body =
             scope.nextSlot
 
         store index code =
-            [ Wasm.LocalGet slot ] ++ code ++ [ CustomRuntime.storeField index ]
+            [ Wasm.LocalGet slot, Wasm.I32WrapI64 ] ++ code ++ [ CustomRuntime.storeField index ]
     in
     { kind = kind
     , code =
-        [ Wasm.I32Const (4 * (1 + List.length captures)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalTee slot, Wasm.RefFunc key, CustomRuntime.storeTag ]
+        [ CustomRuntime.int (8 * (1 + List.length captures)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalTee slot, Wasm.I32WrapI64, Wasm.RefFunc key, CustomRuntime.storeTag ]
             ++ List.concat (List.indexedMap store captures)
             ++ [ Wasm.LocalGet slot ]
     , localLimit = slot + 1
@@ -2008,7 +2004,7 @@ lowerField functions scope base field =
                                             index =
                                                 fieldIndex field.text fields
                                         in
-                                        { value | kind = kind, code = value.code ++ [ CustomRuntime.loadField index ] }
+                                        { value | kind = kind, code = value.code ++ CustomRuntime.loadField index }
                                     )
                         )
             )
@@ -2045,7 +2041,7 @@ lowerRecord functions scope base fields =
                                                 Nothing
 
                                             else
-                                                Just ( field, { kind = kind, code = [ Wasm.LocalGet slot, CustomRuntime.loadField index ], localLimit = slot + 2, lifted = [] } )
+                                                Just ( field, { kind = kind, code = Wasm.LocalGet slot :: CustomRuntime.loadField index, localLimit = slot + 2, lifted = [] } )
 
                                         finish changed =
                                             let
@@ -2097,8 +2093,8 @@ lowerRecordConstructor expected functions scope name args alias_ =
             target =
                 { params = params
                 , kind = Record (Dict.fromList fields)
-                , environment = [ [ Wasm.I32Const 0 ] ]
-                , invocation = Direct (Wasm.Call key)
+                , environment = [ [ CustomRuntime.int 0 ] ]
+                , invocation = Direct [ Wasm.Call key ]
                 }
         in
         lowerPartial expected functions scope name args target remaining
@@ -2123,7 +2119,7 @@ emitRecord scope items =
             scope.nextSlot
 
         store ( index, value ) =
-            [ Wasm.LocalGet slot ] ++ value.code ++ [ CustomRuntime.storeField index ]
+            [ Wasm.LocalGet slot, Wasm.I32WrapI64 ] ++ value.code ++ [ CustomRuntime.storeField index ]
 
         -- Assign canonical offsets, but evaluate the field expressions in source order.
         stores =
@@ -2136,7 +2132,7 @@ emitRecord scope items =
     in
     { kind = Record (Dict.fromList (List.map (Tuple.mapSecond .kind) items))
     , code =
-        [ Wasm.I32Const (4 * (List.length items + 1)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
+        [ CustomRuntime.int (8 * (List.length items + 1)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
             ++ stores
             ++ [ Wasm.LocalGet slot ]
     , localLimit = List.foldl (Tuple.second >> .localLimit >> max) (slot + 1) items
@@ -2365,10 +2361,10 @@ planPattern access pattern plan =
         Match tag fields ->
             let
                 children =
-                    List.indexedMap (\index field -> planPattern (access ++ [ CustomRuntime.loadField index ]) field) fields
+                    List.indexedMap (\index field -> planPattern (access ++ CustomRuntime.loadField index) field) fields
                         |> List.foldr (<|) plan
             in
-            { children | checks = (access ++ [ CustomRuntime.loadTag, Wasm.I32Const tag, Wasm.I32Eq ]) :: children.checks }
+            { children | checks = (access ++ CustomRuntime.loadTag ++ [ CustomRuntime.int tag, Wasm.I64Eq ]) :: children.checks }
 
 
 lowerArm : Functions -> Scope -> Int -> ( Pattern, Expr ) -> Result Error LoweredArm
@@ -2423,7 +2419,7 @@ dispatchCase branches =
             last.result.code
 
         first :: rest ->
-            testPattern first.checks ++ [ Wasm.If (Type.ResultBlock Type.I32) first.result.code (dispatchCase rest) ]
+            testPattern first.checks ++ [ Wasm.If (Type.ResultBlock Type.I64) first.result.code (dispatchCase rest) ]
 
 
 testPattern : List (List Instruction) -> List Instruction
@@ -2764,7 +2760,7 @@ resolve functions scope name argumentCount =
         Just local ->
             case ( argumentCount, local.kind ) of
                 ( 0, _ ) ->
-                    Ok { params = [], kind = local.kind, invocation = Direct (Wasm.LocalGet local.index), environment = [] }
+                    Ok { params = [], kind = local.kind, invocation = Direct [ Wasm.LocalGet local.index ], environment = [] }
 
                 ( _, Function params result ) ->
                     Ok
@@ -2785,7 +2781,7 @@ resolve functions scope name argumentCount =
                             (\captures ->
                                 { params = local.params
                                 , kind = local.kind
-                                , invocation = Direct (Wasm.Call local.index)
+                                , invocation = Direct [ Wasm.Call local.index ]
                                 , environment = List.map (.index >> Wasm.LocalGet >> List.singleton) captures
                                 }
                             )
@@ -2835,7 +2831,7 @@ functionValue scope name index params result captures =
                 1 + List.length params
 
             code =
-                List.concatMap (\slot -> [ Wasm.LocalGet 0, CustomRuntime.loadField slot ]) (List.range 0 (List.length captures - 1))
+                List.concatMap (\slot -> Wasm.LocalGet 0 :: CustomRuntime.loadField slot) (List.range 0 (List.length captures - 1))
                     ++ List.map Wasm.LocalGet (List.range 1 (arity - 1))
                     ++ [ Wasm.Call index ]
         in
@@ -2849,12 +2845,12 @@ resolveGlobal : Functions -> DataContext -> Name -> Result Error CallTarget
 resolveGlobal functions dataContext name =
     case prefixOperator name.text of
         Just instruction ->
-            Ok { params = [ Integer, Integer ], kind = Integer, invocation = Direct instruction, environment = [] }
+            Ok { params = [ Integer, Integer ], kind = Integer, invocation = Direct [ instruction ], environment = [] }
 
         Nothing ->
             case Dict.get name.text functions of
                 Just function ->
-                    Ok { params = function.signature.params, kind = function.signature.result, environment = [], invocation = Direct (Wasm.Call function.index) }
+                    Ok { params = function.signature.params, kind = function.signature.result, environment = [], invocation = Direct [ Wasm.Call function.index ] }
 
                 Nothing ->
                     case Dict.get name.text dataContext.constructors of
@@ -2863,7 +2859,7 @@ resolveGlobal functions dataContext name =
                                 { params = constructor.fields
                                 , kind = Custom constructor.owner (List.map Parameter constructor.params)
                                 , environment = []
-                                , invocation = Direct (Wasm.Call constructor.index)
+                                , invocation = Direct [ Wasm.Call constructor.index ]
                                 }
 
                         Nothing ->
@@ -2894,7 +2890,7 @@ textPrimitive imported name =
             primitive "String" Text CustomRuntime.loadTag
 
         "Char.toCode" ->
-            primitive "Char" Character Wasm.Nop
+            primitive "Char" Character []
 
         _ ->
             Nothing
@@ -2904,13 +2900,13 @@ prefixOperator : String -> Maybe Instruction
 prefixOperator name =
     case name of
         "(+)" ->
-            Just Wasm.I32Add
+            Just Wasm.I64Add
 
         "(-)" ->
-            Just Wasm.I32Sub
+            Just Wasm.I64Sub
 
         "(*)" ->
-            Just Wasm.I32Mul
+            Just Wasm.I64Mul
 
         _ ->
             Nothing
@@ -2926,8 +2922,8 @@ lowerBinary functions scope span operator left right =
             , lifted = a.lifted ++ b.lifted
             }
 
-        integer kind instruction =
-            Result.map2 (combine kind (\a b -> a ++ b ++ [ instruction ]))
+        integer kind instructions =
+            Result.map2 (combine kind (\a b -> a ++ b ++ instructions))
                 (lowerAs Integer functions scope left)
                 (lowerAs Integer functions scope right)
 
@@ -2959,11 +2955,12 @@ lowerBinary functions scope span operator left right =
             let
                 code a b =
                     a
-                        ++ [ if shortValue then
-                                Wasm.If (Type.ResultBlock Type.I32) [ Wasm.I32Const 1 ] b
+                        ++ [ Wasm.I32WrapI64
+                           , if shortValue then
+                                Wasm.If (Type.ResultBlock Type.I64) [ CustomRuntime.int 1 ] b
 
                              else
-                                Wasm.If (Type.ResultBlock Type.I32) b [ Wasm.I32Const 0 ]
+                                Wasm.If (Type.ResultBlock Type.I64) b [ CustomRuntime.int 0 ]
                            ]
             in
             Result.map2 (combine Boolean code)
@@ -2986,16 +2983,17 @@ lowerBinary functions scope span operator left right =
                         ++ [ Wasm.LocalSet numerator ]
                         ++ b
                         ++ [ Wasm.LocalTee denominator
-                           , Wasm.If (Type.ResultBlock Type.I32)
-                                -- Widen before division so MIN_INT / -1 wraps instead of trapping.
-                                [ Wasm.LocalGet numerator
-                                , Wasm.I64ExtendI32S
-                                , Wasm.LocalGet denominator
-                                , Wasm.I64ExtendI32S
-                                , Wasm.I64DivS
-                                , Wasm.I32WrapI64
+                           , Wasm.I64Eqz
+                           , Wasm.If (Type.ResultBlock Type.I64)
+                                [ CustomRuntime.int 0 ]
+                                [ Wasm.LocalGet denominator
+                                , CustomRuntime.int -1
+                                , Wasm.I64Eq
+                                , Wasm.If (Type.ResultBlock Type.I64)
+                                    -- Negate directly so minimum i64 divided by -1 wraps rather than trapping.
+                                    [ CustomRuntime.int 0, Wasm.LocalGet numerator, Wasm.I64Sub ]
+                                    [ Wasm.LocalGet numerator, Wasm.LocalGet denominator, Wasm.I64DivS ]
                                 ]
-                                [ Wasm.I32Const 0 ]
                            ]
             in
             Result.map2 (combine Integer code)
@@ -3004,13 +3002,13 @@ lowerBinary functions scope span operator left right =
     in
     case operator of
         Add ->
-            integer Integer Wasm.I32Add
+            integer Integer [ Wasm.I64Add ]
 
         Subtract ->
-            integer Integer Wasm.I32Sub
+            integer Integer [ Wasm.I64Sub ]
 
         Multiply ->
-            integer Integer Wasm.I32Mul
+            integer Integer [ Wasm.I64Mul ]
 
         Divide ->
             fromBasics "//" divide
@@ -3025,22 +3023,22 @@ lowerBinary functions scope span operator left right =
             fromBasics "||" (logical True)
 
         Equal ->
-            integer Boolean Wasm.I32Eq
+            integer Boolean [ Wasm.I64Eq, Wasm.I64ExtendI32U ]
 
         NotEqual ->
-            integer Boolean Wasm.I32Ne
+            integer Boolean [ Wasm.I64Ne, Wasm.I64ExtendI32U ]
 
         Less ->
-            integer Boolean Wasm.I32LtS
+            integer Boolean [ Wasm.I64LtS, Wasm.I64ExtendI32U ]
 
         LessOrEqual ->
-            integer Boolean Wasm.I32LeS
+            integer Boolean [ Wasm.I64LeS, Wasm.I64ExtendI32U ]
 
         Greater ->
-            integer Boolean Wasm.I32GtS
+            integer Boolean [ Wasm.I64GtS, Wasm.I64ExtendI32U ]
 
         GreaterOrEqual ->
-            integer Boolean Wasm.I32GeS
+            integer Boolean [ Wasm.I64GeS, Wasm.I64ExtendI32U ]
 
 
 checkArity : Name -> Int -> Int -> Result Error ()

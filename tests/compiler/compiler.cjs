@@ -631,6 +631,39 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('wide Int values survive calls, captures, and storage without widening the host ABI', async () => {
+    const { exports } = await instantiate(`module Demo exposing (inspect, limits, wrapped, signedInput)
+import Bitwise
+
+type Word = Word Int
+
+apply : (Int -> Int) -> Int -> Int
+apply callback n = callback n
+
+inspect n =
+    let
+        unsigned = Bitwise.shiftRightZfBy 0 n
+        unpack : Word -> Int
+        unpack (Word value) =
+            apply (\\delta ->
+                if value == 4294967295 && value > 2147483647 && Bitwise.or 0 value == -1 then
+                    (value + delta) // 4294967296
+                else
+                    -1
+            ) 1
+    in
+    unpack (Word unsigned)
+
+limits = ((9007199254740991 - 9007199254740990) + (-9007199254740990 - -9007199254740991)) * 21
+wrapped = 4294967295
+signedInput n = if n < 0 then 1 else 0
+`);
+    assert.deepEqual([-1, 0, -2147483648].map(exports.inspect), [1, -1, -1]);
+    assert.equal(exports.limits(), 42);
+    assert.equal(exports.wrapped(), -1);
+    assert.equal(exports.signedInput(-1), 1);
+});
+
 test('Bitwise loads on explicit import, including from a dependency, and validates its kernel bindings', async () => {
     const entry = 'module Demo exposing (answer)\nimport Math\nanswer = Math.byte 42';
     const math = { name: 'Math', source: 'module Math exposing (byte)\nimport Bitwise\nbyte n = Bitwise.and 255 n' };
@@ -2080,7 +2113,8 @@ test('reports parse errors with an offset and resolution errors by name', async 
     const header = 'module Demo exposing (..)\n';
     for (const [line, stage, message] of [
         ['answer = 2 +', 'Parse', 'expression after the operator'],
-        ['answer = 2147483648', 'Parse', 'signed 32-bit Int'],
+        ['answer = 9007199254740992', 'Parse', 'exact range'],
+        ['answer = -9007199254740992', 'Parse', 'exact range'],
         ['answer : Float\nanswer = 42', 'Compile', 'Unknown type: Float'],
         ['answer = missing 1', 'Compile', 'Unknown name: missing'],
         ['f x = x\nanswer = f 1 2', 'Compile', 'f expects 1 argument(s), got 2'],
