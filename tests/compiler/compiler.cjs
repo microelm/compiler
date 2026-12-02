@@ -706,6 +706,77 @@ answer =
     assert.equal(instance.exports.answer(), 42);
 });
 
+test('bare record accessor callbacks use the receiver shape and infer a generic result', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+readSmall : ({ flag : Bool } -> Bool) -> Bool -> Bool
+readSmall get flag = get { flag = flag }
+
+readWide : ({ flag : Bool, after : Int, before : Int } -> a) -> Bool -> a
+readWide get flag = get { flag = flag, before = 1, after = 0 }
+
+apply : (a -> b) -> a -> b
+apply get value = get value
+
+answer n =
+    (if readSmall .flag (n > 0) then 40 else 0) + (if readWide .flag (n < 10) then apply .value { value = 2 } else 0)
+`);
+    assert.deepEqual([-3, 5, 10].map(exports.answer), [2, 42, 40]);
+});
+
+test('alias constructor callbacks use declaration order and specialize generic aliases', async () => {
+    const example = await instantiate(read('workbench/record-callbacks.txt'));
+    assert.equal(example.exports.score(40), 42);
+
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type alias Coordinates = { y : Int, x : Int }
+type alias Box a = { item : a }
+type alias Empty = {}
+
+place : (Int -> Int -> Coordinates) -> Int -> Int
+place make n =
+    let
+        point = make n 2
+    in
+    point.y * 10 + point.x
+
+unwrap : (Int -> Box Int) -> Int -> Int
+unwrap make n = (make n).item
+
+choose : (Bool -> Box Bool) -> Empty -> Bool -> Bool
+choose make empty flag = (make flag).item
+
+answer n =
+    if choose Box Empty (n > 0) then place Coordinates (unwrap Box n) else 0
+`);
+    assert.deepEqual([-4, 4, 7].map(exports.answer), [0, 42, 72]);
+});
+
+test('record callback diagnostics reject incompatible accessor and alias constructor types', async () => {
+    for (const [signature, callback] of [
+        ['Int -> Int', '.value'],
+        ['{ other : Int } -> Int', '.value'],
+        ['{ value : Bool } -> Int', '.value'],
+        ['Int -> Pair Int', 'Pair'],
+        ['Int -> Bool -> Pair Int', 'Pair'],
+        ['Int -> Int -> { first : Int }', 'Pair'],
+        ['Int -> Empty', 'Empty'],
+    ]) {
+        const source = `module Demo exposing (answer)
+type alias Pair a = { second : a, first : a }
+type alias Empty = {}
+
+ignore : (${signature}) -> Int
+ignore callback = 42
+
+answer = ignore ${callback}
+`;
+        const { error, bytes } = await compile(source);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ signature, callback, error }));
+        assert.equal(source.slice(error.offset, error.endOffset), callback, error.message);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('record diagnostics reject invalid fields, updates, alias uses and exports', async () => {
     const header = 'module Demo exposing (answer)\n';
     for (const [body, message, token] of [

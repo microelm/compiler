@@ -480,9 +480,12 @@ assemble usesRecords dataContext groups exports =
         mod =
             Core.empty
 
+        ( generated, ordinary ) =
+            List.partition (\( index, _ ) -> index < 0) (List.concat groups)
+
         -- Each function uses a type with the same index, including private lifts.
         functions =
-            List.concat groups |> List.sortBy Tuple.first |> List.map Tuple.second
+            List.sortBy Tuple.first ordinary |> List.map Tuple.second
 
         compiled =
             { mod
@@ -504,7 +507,7 @@ assemble usesRecords dataContext groups exports =
                     (List.map entry exports)
                     compiled
     in
-    ( linkFunctionTable dataContext.allocatorIndex withArena, List.map Tuple.second exports )
+    ( linkFunctionTable (Dict.fromList generated) withArena, List.map Tuple.second exports )
 
 
 wasmSignature : Int -> List Type.Subtype
@@ -512,31 +515,50 @@ wasmSignature arity =
     [ { final = True, supertype = Nothing, composite = Type.FunctionType (List.repeat arity Type.I32) [ Type.I32 ] } ]
 
 
-linkFunctionTable : Int -> Core.Module -> Core.Module
-linkFunctionTable functionCount mod =
+linkFunctionTable : Dict Int { arity : Int, function : Core.Function } -> Core.Module -> Core.Module
+linkFunctionTable generated mod =
     let
+        firstHelper =
+            List.length mod.functions
+
+        helpers =
+            Dict.toList generated
+                |> List.indexedMap (\offset ( key, entry ) -> ( key, firstHelper + offset, entry ))
+
+        helperIndices =
+            List.map (\( key, index, _ ) -> ( key, index )) helpers |> Dict.fromList
+
+        helperTypes =
+            List.map (\( _, _, entry ) -> wasmSignature entry.arity) helpers
+
+        functions =
+            mod.functions ++ List.map (\( _, index, entry ) -> (\function -> { function | typeIndex = index }) entry.function) helpers
+
         base =
-            List.length mod.types
+            List.length mod.types + List.length helpers
+
+        functionCount =
+            List.length functions
 
         linkFunction function ( reversed, indices ) =
             let
                 ( body, updated ) =
-                    linkIndirectCalls base function.body indices
+                    linkCallbackInstructions base helperIndices function.body indices
             in
             ( { function | body = body } :: reversed, updated )
 
         ( reversedFunctions, signatureIndices ) =
-            List.foldl linkFunction ( [], Dict.empty ) mod.functions
+            List.foldl linkFunction ( [], Dict.empty ) functions
 
         funcref =
             { nullable = True, heap = Type.FuncHeap }
     in
-    if Dict.isEmpty signatureIndices then
+    if Dict.isEmpty signatureIndices && Dict.isEmpty generated then
         mod
 
     else
         { mod
-            | types = mod.types ++ (Dict.toList signatureIndices |> List.sortBy Tuple.second |> List.map (Tuple.first >> wasmSignature))
+            | types = mod.types ++ helperTypes ++ (Dict.toList signatureIndices |> List.sortBy Tuple.second |> List.map (Tuple.first >> wasmSignature))
             , functions = List.reverse reversedFunctions
             , tables = [ { tableType = { element = funcref, limits = Type.Limits32 { minimum = functionCount, maximum = Just functionCount } }, initializer = Nothing } ]
             , elements =
@@ -548,11 +570,11 @@ linkFunctionTable functionCount mod =
         }
 
 
-{-| Lowering keys indirect calls by arity. Link each arity to one Wasm type
-index after the ordinary functions, arena helpers and export wrappers.
+{-| Lowering keys indirect calls by arity. Generated callback references carry
+negative helper keys, resolved to table slots once all functions are known.
 -}
-linkIndirectCalls : Int -> List Instruction -> Dict Int Int -> ( List Instruction, Dict Int Int )
-linkIndirectCalls base instructions indices =
+linkCallbackInstructions : Int -> Dict Int Int -> List Instruction -> Dict Int Int -> ( List Instruction, Dict Int Int )
+linkCallbackInstructions base helperIndices instructions indices =
     let
         link instruction ( reversed, known ) =
             case instruction of
@@ -568,13 +590,16 @@ linkIndirectCalls base instructions indices =
                             in
                             ( Wasm.CallIndirect index table :: reversed, Dict.insert arity index known )
 
+                Wasm.RefFunc key ->
+                    ( (Dict.get key helperIndices |> Maybe.map Wasm.I32Const |> Maybe.withDefault instruction) :: reversed, known )
+
                 Wasm.If block yes no ->
                     let
                         ( left, afterLeft ) =
-                            linkIndirectCalls base yes known
+                            linkCallbackInstructions base helperIndices yes known
 
                         ( right, afterRight ) =
-                            linkIndirectCalls base no afterLeft
+                            linkCallbackInstructions base helperIndices no afterLeft
                     in
                     ( Wasm.If block left right :: reversed, afterRight )
 
@@ -664,7 +689,7 @@ indexedFunction index paramCount body =
 
 lowerAs : Kind -> Functions -> Scope -> Expr -> Result Error Typed
 lowerAs expected functions scope expr =
-    lowerExpr functions scope expr
+    lowerWithExpected expected functions scope expr
         |> Result.andThen (expectKind expected expr.span)
 
 
@@ -685,7 +710,12 @@ typeMismatch span expected actual =
 
 
 lowerExpr : Functions -> Scope -> Expr -> Result Error Typed
-lowerExpr functions scope expr =
+lowerExpr =
+    lowerWithExpected Unresolved
+
+
+lowerWithExpected : Kind -> Functions -> Scope -> Expr -> Result Error Typed
+lowerWithExpected expected functions scope expr =
     let
         integer =
             lowerAs Integer functions scope
@@ -712,9 +742,16 @@ lowerExpr functions scope expr =
 
         Apply name args ->
             if String.startsWith "." name.text then
+                let
+                    field =
+                        { name | text = String.dropLeft 1 name.text }
+                in
                 case args of
+                    [] ->
+                        lowerAccessorCallback scope expected field
+
                     [ base ] ->
-                        lowerField functions scope base { name | text = String.dropLeft 1 name.text }
+                        lowerField functions scope base field
 
                     _ ->
                         Err (arityError name 1 (List.length args))
@@ -722,7 +759,11 @@ lowerExpr functions scope expr =
             else
                 case Dict.get name.text scope.dataContext.types.aliases of
                     Just alias_ ->
-                        lowerRecordConstructor functions scope name args alias_
+                        if List.isEmpty args && not (List.isEmpty alias_.fields) then
+                            lowerAliasCallback scope expected name alias_
+
+                        else
+                            lowerRecordConstructor functions scope name args alias_
 
                     Nothing ->
                         resolve functions scope name (List.length args)
@@ -748,7 +789,7 @@ lowerExpr functions scope expr =
             lowerAs Boolean functions scope condition
                 |> Result.andThen
                     (\test ->
-                        lowerExpr functions scope yes
+                        lowerWithExpected expected functions scope yes
                             |> Result.andThen
                                 (\branch ->
                                     lowerAs branch.kind functions scope no
@@ -791,22 +832,113 @@ lowerCall functions scope name args target =
 checkArguments : Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
 checkArguments functions scope name params args =
     let
-        check ( template, arg ) ( substitutions, reversed ) =
-            lowerExpr functions scope arg
+        check ( index, ( template, arg ) ) ( substitutions, checked ) =
+            lowerWithExpected (Kind.instantiate substitutions template) functions scope arg
                 |> Result.andThen
                     (\value ->
                         Kind.constrain template value.kind substitutions
                             |> Result.fromMaybe (typeMismatch arg.span (Kind.instantiate substitutions template) value.kind)
-                            |> Result.map (\updated -> ( updated, value :: reversed ))
+                            |> Result.map (\updated -> ( updated, ( index, value ) :: checked ))
                     )
+
+        needsContext ( _, ( _, arg ) ) =
+            case arg.node of
+                Apply callee [] ->
+                    String.startsWith "." callee.text
+                        || (Dict.get callee.text scope.dataContext.types.aliases |> Maybe.map (.params >> List.isEmpty >> not) |> Maybe.withDefault False)
+
+                _ ->
+                    False
     in
     checkArity name (List.length params) (List.length args)
         |> Result.andThen
             (\_ ->
-                List.map2 Tuple.pair params args
-                    |> List.foldl (\field -> Result.andThen (check field)) (Ok ( Dict.empty, [] ))
+                let
+                    ( contextual, ordinary ) =
+                        List.map2 Tuple.pair params args |> List.indexedMap Tuple.pair |> List.partition needsContext
+                in
+                -- Resolve other arguments first, then restore source evaluation order.
+                List.foldl (\field -> Result.andThen (check field)) (Ok ( Dict.empty, [] )) (ordinary ++ contextual)
             )
-        |> Result.map (Tuple.mapSecond List.reverse)
+        |> Result.map (Tuple.mapSecond (List.sortBy Tuple.first >> List.map Tuple.second))
+
+
+lowerAccessorCallback : Scope -> Kind -> Name -> Result Error Typed
+lowerAccessorCallback scope expected field =
+    case expected of
+        Function [ Record fields ] _ ->
+            lookupField field fields
+                |> Result.map
+                    (\kind ->
+                        let
+                            index =
+                                fieldIndex field.text fields
+
+                            -- Accessor code depends only on the canonical field offset.
+                            key =
+                                -(2 * index + 1)
+                        in
+                        generatedCallback scope key (Function [ Record fields ] kind) 1
+                            { kind = kind, code = [ Wasm.LocalGet 0, CustomRuntime.loadField index ], localLimit = 1, lifted = [] }
+                    )
+
+        _ ->
+            -- shortcut: an accessor callback needs a known closed record; infer its shape when row types are supported.
+            Err (at field.span ("Accessor ." ++ field.text ++ " needs a callback type with a known record argument"))
+
+
+lowerAliasCallback : Scope -> Kind -> Name -> RecordAlias -> Result Error Typed
+lowerAliasCallback scope expected name alias_ =
+    recordConstructorFields scope.dataContext.types alias_
+        |> Result.andThen
+            (\fields ->
+                let
+                    signature =
+                        Function (List.map Tuple.second fields) (Record (Dict.fromList fields))
+                in
+                Kind.constrain signature expected Dict.empty
+                    |> Result.fromMaybe (typeMismatch name.span expected signature)
+                    |> Result.andThen
+                        (\substitutions ->
+                            let
+                                specialized =
+                                    Kind.instantiate substitutions signature
+                            in
+                            if Kind.isResolved specialized then
+                                let
+                                    arity =
+                                        List.length fields
+
+                                    -- Alias helpers use even keys, disjoint from field offset helpers.
+                                    key =
+                                        -2 * (1 + List.length (List.filter (\aliasName -> aliasName < name.text) (Dict.keys scope.dataContext.types.aliases)))
+
+                                    load index ( field, kind ) =
+                                        ( field, { kind = kind, code = [ Wasm.LocalGet index ], localLimit = arity, lifted = [] } )
+
+                                    body =
+                                        emitRecord { scope | nextSlot = arity } (List.indexedMap load fields)
+                                in
+                                Ok (generatedCallback scope key specialized arity body)
+
+                            else
+                                Err (at name.span ("Record constructor " ++ name.text ++ " needs a concrete callback type"))
+                        )
+            )
+
+
+generatedCallback : Scope -> Int -> Kind -> Int -> Typed -> Typed
+generatedCallback scope key kind arity body =
+    { kind = kind
+    , code = [ Wasm.RefFunc key ]
+    , localLimit = scope.nextSlot
+    , lifted = [ indexedFunction key arity body ]
+    }
+
+
+fieldIndex : String -> Dict String Kind -> Int
+fieldIndex field fields =
+    List.length (List.filter (\key -> key < field) (Dict.keys fields))
 
 
 recordFields : Span -> Kind -> Result Error (Dict String Kind)
@@ -838,7 +970,7 @@ lowerField functions scope base field =
                                     (\kind ->
                                         let
                                             index =
-                                                List.length (List.filter (\key -> key < field.text) (Dict.keys fields))
+                                                fieldIndex field.text fields
                                         in
                                         { value | kind = kind, code = value.code ++ [ CustomRuntime.loadField index ] }
                                     )

@@ -1,0 +1,17 @@
+module Demo exposing (score)
+
+type alias Totals a =
+    { total : a
+    , bonus : a
+    }
+
+withBonus : (Int -> Int -> Totals Int) -> Int -> Totals Int
+withBonus makeTotals points =
+    makeTotals (points + 2) 2
+
+readField : (Totals Int -> Int) -> Totals Int -> Int
+readField get totals =
+    get totals
+
+score points =
+    readField .total (withBonus Totals points)
