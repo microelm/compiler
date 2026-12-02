@@ -1660,7 +1660,7 @@ lowerWithExpected expected functions scope expr =
                                     |> Result.andThen (lowerCall expected functions scope name args)
                         in
                         if List.isEmpty args then
-                            case namedCallback functions scope name of
+                            case namedCallback expected functions scope name of
                                 Just callback ->
                                     callback
 
@@ -1854,8 +1854,12 @@ lowerCall expected functions scope name args target =
             arity =
                 List.length target.params
 
-            invoke applied =
-                checkArguments functions scope name target.params applied
+            invoke resultContext applied =
+                let
+                    specialize solutions =
+                        Kind.constrain target.kind resultContext solutions |> Maybe.withDefault solutions
+                in
+                checkArgumentsWith Dict.empty specialize functions scope name target.params applied
                     |> Result.map
                         (\( substitutions, values ) ->
                             let
@@ -1874,12 +1878,12 @@ lowerCall expected functions scope name args target =
                         )
         in
         if count <= arity then
-            invoke args
+            invoke expected args
 
         else
             case target.kind of
                 Function _ _ ->
-                    invoke (List.take arity args)
+                    invoke Unresolved (List.take arity args)
                         |> Result.andThen (applyReturned expected functions scope name (List.drop arity args))
 
                 _ ->
@@ -1992,13 +1996,13 @@ lowerPartial expected functions scope name args target remaining =
             )
 
 
-checkArguments : Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
-checkArguments =
-    checkArgumentsFrom Dict.empty
-
-
 checkArgumentsFrom : Dict String Kind -> Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
-checkArgumentsFrom initial functions scope name params args =
+checkArgumentsFrom initial =
+    checkArgumentsWith initial identity
+
+
+checkArgumentsWith : Dict String Kind -> (Dict String Kind -> Dict String Kind) -> Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
+checkArgumentsWith initial specialize functions scope name params args =
     let
         check ( index, ( template, arg ) ) ( substitutions, checked ) =
             lowerWithExpected (Kind.instantiate substitutions template) functions scope arg
@@ -2019,6 +2023,10 @@ checkArgumentsFrom initial functions scope name params args =
 
                 Apply callee [] ->
                     String.startsWith "." callee.text
+                        || (Dict.get callee.text functions
+                                |> Maybe.map (.signature >> (\target -> not (List.isEmpty target.params) && not (Kind.isResolved (Function target.params target.result))))
+                                |> Maybe.withDefault False
+                           )
                         || (Dict.get callee.text scope.dataContext.types.aliases
                                 |> Maybe.map (\alias_ -> alias_.constructor /= Nothing && not (List.isEmpty alias_.params))
                                 |> Maybe.withDefault False
@@ -2034,8 +2042,10 @@ checkArgumentsFrom initial functions scope name params args =
                     ( contextual, ordinary ) =
                         List.map2 Tuple.pair params args |> List.indexedMap Tuple.pair |> List.partition needsContext
                 in
-                -- Resolve other arguments first, then restore source evaluation order.
-                List.foldl (\field -> Result.andThen (check field)) (Ok ( initial, [] )) (ordinary ++ contextual)
+                -- Let ordinary arguments establish their types before using result context.
+                List.foldl (\field -> Result.andThen (check field)) (Ok ( initial, [] )) ordinary
+                    |> Result.map (Tuple.mapFirst specialize)
+                    |> (\checked -> List.foldl (\field -> Result.andThen (check field)) checked contextual)
             )
         |> Result.map (Tuple.mapSecond (List.sortBy Tuple.first >> List.map Tuple.second))
 
@@ -2262,7 +2272,7 @@ lowerRecordConstructor expected functions scope name args alias_ =
             |> Result.map (\partial -> { partial | lifted = indexedFunction key (1 + List.length fields) (aliasHelperBody scope fields) :: partial.lifted })
 
     else
-        checkArguments functions { scope | nextSlot = scope.nextSlot + 1 } name params args
+        checkArgumentsFrom Dict.empty functions { scope | nextSlot = scope.nextSlot + 1 } name params args
             |> Result.map
                 (\( substitutions, values ) ->
                     List.map2
@@ -2992,8 +3002,8 @@ resolve functions scope name argumentCount =
                     resolveGlobal functions scope.dataContext name
 
 
-namedCallback : Functions -> Scope -> Name -> Maybe (Result Error Typed)
-namedCallback functions scope name =
+namedCallback : Kind -> Functions -> Scope -> Name -> Maybe (Result Error Typed)
+namedCallback expected functions scope name =
     if Dict.member name.text scope.locals then
         Nothing
 
@@ -3010,23 +3020,31 @@ namedCallback functions scope name =
                                 Nothing
 
                             else
-                                Just (functionValue scope name function.index function.signature.params function.signature.result [])
+                                Just (functionValue expected scope name function.index function.signature.params function.signature.result [])
                         )
 
 
 localCallback : Scope -> Name -> LocalFunction -> Result Error Typed
 localCallback scope name local =
     traverse (lookupCapture scope name) local.captures
-        |> Result.andThen (functionValue scope name local.index local.params local.kind)
+        |> Result.andThen (functionValue Unresolved scope name local.index local.params local.kind)
 
 
-functionValue : Scope -> Name -> Int -> List Kind -> Kind -> List Local -> Result Error Typed
-functionValue scope name index params result captures =
+functionValue : Kind -> Scope -> Name -> Int -> List Kind -> Kind -> List Local -> Result Error Typed
+functionValue expected scope name index params result captures =
     let
-        kind =
+        template =
             Function params result
+
+        kind =
+            if Kind.isResolved template then
+                template
+
+            else
+                Kind.constrain template expected Dict.empty
+                    |> Maybe.map (\substitutions -> Kind.instantiate substitutions template)
+                    |> Maybe.withDefault template
     in
-    -- shortcut: instantiate polymorphic function references when calls can check them bidirectionally.
     if Kind.isResolved kind then
         let
             arity =

@@ -1303,6 +1303,34 @@ answer input =
     assert.equal(exports.answer(-1), 1);
 });
 
+test('call results constrain polymorphic callbacks and lambdas passed to folds', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+fold : (a -> b -> b) -> b -> List a -> b
+fold step state items =
+    case items of
+        [] -> state
+        item :: rest -> fold step (step item state) rest
+
+push : a -> List a -> List a
+push a items = a :: items
+
+reverse : List a -> List a
+reverse items = fold push [] items
+
+mapped : (a -> b) -> List a -> List b
+mapped transform items = fold (\\item acc -> transform item :: acc) [] items
+
+double n = n * 2
+
+answer n =
+    case mapped double (reverse [ n, 2 ]) of
+        [ a, b ] -> a * 10 + b
+        _ -> 0
+`);
+    assert.equal(exports.answer(2), 44);
+    assert.equal(exports.answer(3), 64);
+});
+
 test('polymorphic consumers check a concrete callback type before the indirect call', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 apply : (a -> b) -> a -> b
@@ -1499,7 +1527,7 @@ test('callback diagnostics reject type mismatches, bad arity and unsupported ref
         ['apply : (Int -> Int) -> Int -> Int\napply f x = f x\nnegate : Bool -> Bool\nnegate b = if b then False else True\nanswer = apply negate 1', 'Expected (Int -> Int), got (Bool -> Bool)', 'negate'],
         ['apply : (Int -> Int -> Int) -> Int\napply f = f 1\nanswer = 0', 'Expected Int, got (Int -> Int)', 'f 1'],
         ['keep : a -> b -> a\nkeep x y = x\nanswer = let partial = keep 1 in 42', 'Partial application needs a known remaining function type', 'keep'],
-        ['apply : (Int -> Int) -> Int\napply f = f 1\nidentity x = x\nanswer = apply identity', 'A callback needs a concrete signature: identity', 'identity'],
+        ['identity x = x\nanswer = let callback = identity in 0', 'A callback needs a concrete signature: identity', 'identity'],
         ['answer : (Int -> Int) -> Int\nanswer f = f 1', 'Export answer must take and return only Int', 'answer'],
     ]) {
         const input = source + body;
