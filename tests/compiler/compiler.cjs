@@ -511,23 +511,71 @@ inspect rule =
     assert.deepEqual([0, 1, 0].map(instance.exports.score), [5, 65, 5]);
 });
 
-test('the unchanged Wasm.Core.Bytes encoder emits a byte in Wasm', async () => {
+test('the unchanged Wasm.Core.Bytes encoder emits exact Wasm wire bytes', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../src/Wasm/Core/Bytes.elm'), 'utf8');
-    const artifact = await compile(`module Demo exposing (answer)
+    const name = 'a'.repeat(128) + 'é😀';
+    const artifact = await compile(`module Demo exposing (readByte)
+import Bitwise
 import Wasm.Core.Bytes as Bytes
 
-answer input =
-    case Bytes.finish addByte 0 (Bytes.byte input) of
-        Ok sum -> sum
-        Err _ -> -1
+readByte fixture input index =
+    case Bytes.finish prepend [] (encode fixture input) of
+        Ok reversed ->
+            if index < 0 then List.length reversed else at index (List.reverse reversed)
+        Err _ -> -2
 
-addByte : Int -> Int -> Int
-addByte n sum = n + sum
+prepend : Int -> List Int -> List Int
+prepend byte bytes = byte :: bytes
+
+at : Int -> List Int -> Int
+at index bytes =
+    case bytes of
+        byte :: rest -> if index == 0 then byte else at (index - 1) rest
+        [] -> -1
+
+encode : Int -> Int -> Bytes.Encoding
+encode fixture input =
+    if fixture == 0 then
+        Bytes.byte input
+    else if fixture == 1 then
+        Bytes.uint32 (Bitwise.shiftRightZfBy 0 input)
+    else if fixture == 2 then
+        Bytes.signed (-2147483648) 2147483647 input
+    else if fixture == 3 then
+        Bytes.unsigned64 { high = 4294967295, low = 4294967295 }
+    else if fixture == 4 then
+        Bytes.signed64 { high = 2147483648, low = 0 }
+    else if fixture == 5 then
+        Bytes.little64 { high = 19088743, low = 2309737967 }
+    else if fixture == 6 then
+        Bytes.sized (Bytes.together [ Bytes.bytes [ 1, 2 ], Bytes.vector Bytes.byte [ 0, input ], Bytes.empty ])
+    else
+        Bytes.name "${name}"
 `, listCore, preludeCore, coreData, [{ name: 'Wasm.Core.Bytes', source }]);
     assert.equal(artifact.error, null, JSON.stringify(artifact.error));
     const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
-    assert.equal(instance.exports.answer(42), 42);
-    assert.equal(instance.exports.answer(256), -1);
+    const { readByte } = instance.exports;
+    for (const [fixture, input, hex] of [
+        [0, 42, '2a'],
+        [1, 0, '00'],
+        [1, 128, '8001'],
+        [1, -1, 'ffffffff0f'],
+        [2, -1, '7f'],
+        [2, -65, 'bf7f'],
+        [2, -2147483648, '8080808078'],
+        [3, 0, 'ffffffffffffffffff01'],
+        [4, 0, '8080808080808080807f'],
+        [5, 0, 'efcdab8967452301'],
+        [6, 255, '0501020200ff'],
+        [7, 0, '8601' + Buffer.from(name).toString('hex')],
+    ]) {
+        const expected = Buffer.from(hex, 'hex');
+        assert.equal(readByte(fixture, input, -1), expected.length);
+        assert.deepEqual(Array.from(expected, (_, index) => readByte(fixture, input, index)), [...expected]);
+        assert.equal(readByte(fixture, input, expected.length), -1);
+    }
+    assert.equal(readByte(0, 256, -1), -2);
+    assert.equal(readByte(6, 256, -1), -2);
 });
 
 test('text literal and type errors are reported without widening the host ABI', async () => {
