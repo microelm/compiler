@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Import, Name, Operator(..), Pattern(..), RecordAlias, Source, Span, TypeExposure, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Import, Name, Operator(..), Pattern(..), Source, Span, TypeAlias, TypeExposure, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -22,7 +22,7 @@ type alias Source =
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
-    , recordAliases : List RecordAlias
+    , aliases : List TypeAlias
     , usesRecords : Bool
     , tuples : List ( Name, Int )
     , usesLists : Bool
@@ -46,8 +46,8 @@ type alias Variant =
     { name : Name, fields : List TypeRef }
 
 
-type alias RecordAlias =
-    { name : Name, params : List Name, fields : List ( Name, TypeRef ) }
+type alias TypeAlias =
+    { name : Name, params : List Name, body : TypeRef }
 
 
 type TypeRef
@@ -138,10 +138,10 @@ Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {impo
 ImportedItem  <- <Name> {importValue} / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export} / <Upper> {exportType} (AllConstructors {exportConstructors})?
-Declaration   <- &{topLevel} (RecordAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
+Declaration   <- &{topLevel} (TypeAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
 CoreInfix     <- &{trusted} 'infix' H1 'right' H1 '5' H1 '(::)' H '=' H <Name> {consOperator}
 CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) (H1 <Name> {typeParam})* Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
-RecordAlias   <- 'type' H1 'alias' H1 <Upper> {typeName} (H1 <Name> {typeParam})* Gap '=' Gap RecordType {recordAliasEnd}
+TypeAlias     <- 'type' H1 'alias' H1 <Upper> {typeName} (H1 <Name> {typeParam})* Gap '=' Gap (ArrowType / {expectedAliasType}) {aliasEnd}
 Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeAtom {variantField})* {variantEnd}
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
@@ -267,7 +267,7 @@ type alias State =
     , typeDecl : Maybe TypeDecl
     , types : List TypeRef
     , typeFrames : List ( TypeRef, List TypeRef )
-    , recordAliases : List RecordAlias
+    , aliases : List TypeAlias
     , usesRecords : Bool
     , recordTypes : List (RecordFrame TypeRef)
     , records : List (RecordFrame Expr)
@@ -305,7 +305,7 @@ initial =
     , typeDecl = Nothing
     , types = []
     , typeFrames = []
-    , recordAliases = []
+    , aliases = []
     , usesRecords = False
     , recordTypes = []
     , records = []
@@ -436,7 +436,7 @@ parseWithTrust trusted source =
                 , signatures = List.reverse state.signatures
                 , customTypes = List.reverse state.customTypes
                 , tuples = List.reverse state.tuples
-                , recordAliases = List.reverse state.recordAliases
+                , aliases = List.reverse state.aliases
                 , usesRecords = state.usesRecords
                 , usesLists = state.usesLists
                 , consOperator = state.consOperator
@@ -769,13 +769,16 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing record type"
 
-        "recordAliasEnd" ->
+        "aliasEnd" ->
             case ( state.typeDecl, state.types ) of
-                ( Just decl, RecordType _ fields :: rest ) ->
-                    Ok { state | typeDecl = Nothing, types = rest, recordAliases = { name = decl.name, params = List.reverse decl.params, fields = fields } :: state.recordAliases }
+                ( Just decl, body :: rest ) ->
+                    Ok { state | typeDecl = Nothing, types = rest, aliases = { name = decl.name, params = List.reverse decl.params, body = body } :: state.aliases }
 
                 _ ->
-                    Err "Expected a record alias"
+                    Err "Missing type alias body"
+
+        "expectedAliasType" ->
+            Err "Expected a type after '=' in the alias"
 
         "typePair" ->
             finishTypeTuple 2 offset state

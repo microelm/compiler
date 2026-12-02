@@ -282,6 +282,71 @@ test('record alias diagnostics respect module privacy and defining-module types'
     }
 });
 
+const aliasModules = [
+    { name: 'Support', source: `module Support exposing (Action, Outcome, Number, Copy)
+
+type alias Action a = Int -> Outcome a
+type alias Outcome a = Result Int a
+type alias Number = Int
+type alias Private = { value : Int }
+type alias Copy = Private
+` },
+    { name: 'Math', source: `module Math exposing (advance)
+import Support exposing (Action)
+
+advance : Action Int
+advance n = Ok (n + 2)
+` },
+];
+
+test('general aliases expand through imports, callback annotations, and private aliases', async () => {
+    const artifact = await compile(`module Demo exposing (answer)
+import Math
+import Support as S exposing (Outcome)
+
+read : Outcome Int -> S.Number
+read result =
+    case result of
+        Ok n -> n
+        Err reason -> reason
+
+run : S.Action Int -> S.Action Int
+run action n = action n
+
+answer offset =
+    let
+        copy : S.Copy
+        copy = { value = offset }
+        step : S.Action Int
+        step n = run Math.advance n
+    in
+    read (step copy.value)
+`, listCore, preludeCore, coreData, aliasModules);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual([40, 0].map(instance.exports.answer), [42, 2]);
+});
+
+test('general aliases check arity and cycles but do not generate value constructors', async () => {
+    for (const [body, message, token] of [
+        ['import Support as S\nanswer = S.Number 1', 'Unknown or unexposed name: S.Number', 'S.Number'],
+        ['import Support as S\nanswer = S.Outcome 1', 'Unknown or unexposed name: S.Outcome', 'S.Outcome'],
+        ['import Support as S\nanswer = S.Action 1', 'Unknown or unexposed name: S.Action', 'S.Action'],
+        ['import Support as S\nanswer = (S.Copy 1).value', 'Unknown or unexposed name: S.Copy', 'S.Copy'],
+        ['import Support as S\nhelper : S.Action -> Int\nhelper value = 0\nanswer = 0', 'S.Action expects 1 type argument(s), got 0', 'S.Action'],
+        ['type alias Loop = Int -> Loop\nanswer = 0', 'Recursive type alias: Loop', 'Loop'],
+        ['type alias First = Second\ntype alias Second = First\nanswer = 0', 'Recursive type alias: First', 'First'],
+    ]) {
+        const source = 'module Demo exposing (answer)\n' + body;
+        const { error, bytes } = await compile(source, listCore, preludeCore, coreData, aliasModules);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('libraries keep separate closure indices, private definitions and source offsets', async () => {
     const library = (name, operator) => ({ name, source: `module ${name} exposing (run)
 run n =
@@ -1223,7 +1288,7 @@ test('record diagnostics reject invalid fields, updates, alias uses and exports'
         ['type alias Point = { x : Int, y : Int }\nanswer = (Point 1 2 3).x', 'Point expects 2 argument(s), got 3', 'Point'],
         ['type alias Pair a = { a1 : a, a2 : a }\nanswer = (Pair 1 True).a1', 'Expected Int, got Bool', 'True'],
         ['answer = get { y = 42 }\nget : { x : Int } -> Int\nget = .x', 'Expected { x : Int }, got { y : Int }', '{ y = 42 }'],
-        ['type alias Bad = { bad : Bad }\nanswer = 0', 'Recursive record alias: Bad', 'Bad'],
+        ['type alias Bad = { bad : Bad }\nanswer = 0', 'Recursive type alias: Bad', 'Bad'],
         ['type alias Bad = { x : Int, x : Int }\nanswer = 0', 'Duplicate record field: x', 'x'],
         ['answer : { value : Int }\nanswer = { value = 42 }', 'Export answer must take and return only Int', 'answer'],
     ]) {
