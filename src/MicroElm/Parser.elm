@@ -30,7 +30,7 @@ type alias Source =
 
 
 type alias Import =
-    { name : Name, qualifier : Name }
+    { name : Name, qualifier : Name, exposed : List Name }
 
 
 type alias CustomType =
@@ -129,7 +129,8 @@ CoreData      <- Gap 'module' Gap1 <Upper> {coreName} Gap1 'exposing' Gap '(' Ga
 Header        <- 'module' Gap1 <ModuleName> {moduleName} Gap1 'exposing' Gap '(' Gap Exports Gap ')'
 ModuleHeader  <- 'module' Gap1 ModuleName Gap1 'exposing' Gap
 ModuleName    <- Upper ('.' Upper)*
-Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
+Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ImportedValue (Gap ',' Gap ImportedValue)* Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
+ImportedValue <- <Name> {importValue} / {expectedImportedValue}
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export}
 Declaration   <- &{topLevel} (RecordAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
@@ -619,7 +620,7 @@ action source lines event value offset state =
             Ok { state | moduleName = name }
 
         "importName" ->
-            Ok { state | imports = { name = name, qualifier = name } :: state.imports }
+            Ok { state | imports = { name = name, qualifier = name, exposed = [] } :: state.imports }
 
         "importAlias" ->
             case state.imports of
@@ -629,8 +630,19 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing import module name"
 
+        "importValue" ->
+            case state.imports of
+                entry :: rest ->
+                    Ok { state | imports = { entry | exposed = name :: entry.exposed } :: rest }
+
+                [] ->
+                    Err "Missing import module name"
+
+        "expectedImportedValue" ->
+            Err "Expected a value name; import exposing lists support only selected values"
+
         "expectedImportEnd" ->
-            Err "Expected the end of the import; only qualified imports are supported"
+            Err "Expected the end of the import"
 
         "exportAll" ->
             Ok { state | all = True }

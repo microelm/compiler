@@ -306,7 +306,7 @@ lower source libraries core importedTypes =
                                                             (List.reverse reversedPlans)
                                                             |> Result.andThen
                                                                 (\( public, libraryGroups ) ->
-                                                                    lowerApplication True dataContext (Dict.union operators (qualifiedImports public source)) source entryLifts functions
+                                                                    lowerApplication True dataContext operators public source entryLifts functions
                                                                         |> Result.map (\( _, groups ) -> assemble usesRecords dataContext (groups ++ libraryGroups ++ coreGroups) exports)
                                                                 )
                                                     )
@@ -331,17 +331,31 @@ restrictTypes allowed context =
     }
 
 
-qualifiedImports : Dict String Functions -> Source -> Functions
-qualifiedImports modules source =
-    source.imports
-        |> List.concatMap
-            (\item ->
-                Dict.get item.name.text modules
-                    |> Maybe.withDefault Dict.empty
-                    |> Dict.toList
-                    |> List.map (Tuple.mapFirst (\name -> item.qualifier.text ++ "." ++ name))
-            )
-        |> Dict.fromList
+importedFunctions : Dict String Functions -> Source -> Result Error Functions
+importedFunctions modules source =
+    let
+        add item names =
+            let
+                public =
+                    Dict.get item.name.text modules |> Maybe.withDefault Dict.empty
+
+                qualified =
+                    Dict.toList public
+                        |> List.map (Tuple.mapFirst (\name -> item.qualifier.text ++ "." ++ name))
+                        |> Dict.fromList
+
+                expose name imported =
+                    if Dict.member name.text imported then
+                        Err (at name.span ("Ambiguous imported value: " ++ name.text))
+
+                    else
+                        Dict.get name.text public
+                            |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose " ++ name.text))
+                            |> Result.map (\function -> Dict.insert name.text function imported)
+            in
+            List.foldl (\name -> Result.andThen (expose name)) (Ok (Dict.union qualified names)) (List.reverse item.exposed)
+    in
+    List.foldl (\item -> Result.andThen (add item)) (Ok Dict.empty) source.imports
 
 
 lowerLibrary : DataContext -> Functions -> ModulePlan -> ( Dict String Functions, List (List IndexedFunction) ) -> Result Error ( Dict String Functions, List (List IndexedFunction) )
@@ -361,7 +375,7 @@ lowerLibrary context operators plan ( modules, lowered ) =
     in
     checkData
         |> Result.andThen (\_ -> prepareFunctions context plan.start source)
-        |> Result.andThen (lowerApplication False context (Dict.union operators (qualifiedImports modules source)) source plan.lifts)
+        |> Result.andThen (lowerApplication False context operators modules source plan.lifts)
         |> Result.andThen
             (\( inferred, groups ) ->
                 let
@@ -376,14 +390,21 @@ lowerLibrary context operators plan ( modules, lowered ) =
         |> Result.mapError (inModule source.name.text)
 
 
-lowerApplication : Bool -> DataContext -> Functions -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
-lowerApplication isEntry context imported source lifts functions =
-    let
-        inferred =
-            inferPrivateFunctions isEntry context imported source functions
-    in
-    traverse (lowerFunction (Dict.union imported inferred) lifts context) (List.sortBy .index (Dict.values inferred))
-        |> Result.map (Tuple.pair inferred)
+lowerApplication : Bool -> DataContext -> Functions -> Dict String Functions -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
+lowerApplication isEntry context operators modules source lifts functions =
+    importedFunctions modules source
+        |> Result.andThen
+            (\imported ->
+                let
+                    environment =
+                        Dict.union operators imported
+
+                    inferred =
+                        inferPrivateFunctions isEntry context environment source functions
+                in
+                traverse (lowerFunction (Dict.union inferred environment) lifts context) (List.sortBy .index (Dict.values inferred))
+                    |> Result.map (Tuple.pair inferred)
+            )
 
 
 localIndices : Int -> Source -> Dict Int Int
@@ -410,7 +431,7 @@ prepareFunctions dataContext start source =
 
 
 inferPrivateFunctions : Bool -> DataContext -> Functions -> Source -> Functions -> Functions
-inferPrivateFunctions isEntry dataContext operators source defaults =
+inferPrivateFunctions isEntry dataContext imported source defaults =
     let
         fixed =
             Set.fromList (List.map .text (if isEntry then exportNames source else []) ++ List.map (Tuple.first >> .text) source.signatures)
@@ -426,7 +447,7 @@ inferPrivateFunctions isEntry dataContext operators source defaults =
                         |> Maybe.map (\fields -> { params = List.map Tuple.second fields, result = Record (Dict.fromList fields) })
 
                 Nothing ->
-                    resolveGlobal (Dict.union operators functions) dataContext name
+                    resolveGlobal (Dict.union functions imported) dataContext name
                         |> Result.toMaybe
                         |> Maybe.map (\target -> { params = target.params, result = target.kind })
 

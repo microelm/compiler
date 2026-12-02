@@ -79,6 +79,58 @@ identity x = x
     assert.equal(instance.exports.answer(40), 42);
 });
 
+test('selected imports add unqualified values without hiding qualified exports', async () => {
+    const artifact = await compile(`module Demo exposing (answer)
+import Math as M exposing (adjust,
+    select)
+
+select x = x > 0
+useLocal x = select x
+
+answer offset =
+    if useLocal offset then adjust offset + M.extra else M.select offset
+`, listCore, preludeCore, coreData, [
+        { name: 'Math', source: `module Math exposing (adjust, extra, select)
+import Base exposing (inc)
+
+adjust n = inc n
+extra = 1
+select x = x - 1
+` },
+        { name: 'Base', source: `module Base exposing (inc)
+inc x = x + 1
+` },
+    ]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual([40, 0].map(instance.exports.answer), [42, -1]);
+});
+
+test('selected imports reject ambiguous, missing, and private names at the import token', async () => {
+    const entry = body => `module Demo exposing (answer)\n${body}\nanswer = 42`;
+    const sources = [
+        { name: 'A', source: 'module A exposing (value)\nvalue = 1\nhidden = 3' },
+        { name: 'B', source: 'module B exposing (value)\nvalue = 2' },
+        { name: 'C', source: 'module C exposing (value)\nimport A exposing (value)' },
+    ];
+    for (const [imports, message, token, location] of [
+        ['import A exposing (value)\nimport B exposing (value)', 'Ambiguous imported value: value', 'value'],
+        ['import A exposing (value, value)', 'Ambiguous imported value: value', 'value'],
+        ['import A exposing (hidden)', 'A does not expose hidden', 'hidden'],
+        ['import A exposing (absent)', 'A does not expose absent', 'absent'],
+        ['import C exposing (value)', 'C.elm: Export is not defined: value', 'value', sources[2].source],
+    ]) {
+        const source = entry(imports);
+        const { error, bytes } = await compile(source, listCore, preludeCore, coreData, sources);
+        assert.equal(error?.stage, 'Compile', JSON.stringify(error));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal((location ?? source).slice(error.offset, error.endOffset), token);
+        if (!location) assert.equal(error.offset, source.lastIndexOf(token));
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('libraries keep separate closure indices, private definitions and source offsets', async () => {
     const library = (name, operator) => ({ name, source: `module ${name} exposing (run)
 run n =
