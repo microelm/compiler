@@ -36,9 +36,4 @@ Pass `.field` and record alias constructors directly as callbacks. The callback 
 
 ## Path toward self-hosting
 
-- Inventory the Elm features used by the compiler and its dependencies, then prioritize the features that block self-hosting.
-- Extend inference to pattern matching, local bindings, callback calls, and recursive groups.
-- Expand the integer operators and multiline expression support, with execution tests for each new construct.
-- Extend local scope analysis to support mutually recursive siblings.
-- Extend name resolution and type checking across modules. Use the compiler's own dependencies to prioritize support.
-- Compile the compiler itself to Wasm and have it compile a second generation. Run the same exported-function tests against both generations. Keep TEA outside this milestone.
+See the [self-hosting inventory](docs/self-hosting.md) for the bootstrap source set, the features it uses, and the next executable milestone: compile two application modules linked by a qualified import. MicroElm has not compiled itself yet; the goal is for the Wasm compiler to compile a second generation that passes the same execution tests.
