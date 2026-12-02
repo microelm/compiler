@@ -798,6 +798,9 @@ lowerWithExpected expected functions scope expr =
                         else
                             direct ()
 
+        Lambda marker params body ->
+            lowerLambda expected functions scope marker params body
+
         RecordExpr base fields ->
             lowerRecord functions scope base fields
 
@@ -834,10 +837,38 @@ lowerWithExpected expected functions scope expr =
                     )
 
         Let signatures bindings body ->
-            lowerLet functions scope signatures bindings body
+            lowerLet expected functions scope signatures bindings body
 
         Case subject arms ->
             lowerCase functions scope expr.span subject arms
+
+
+lowerLambda : Kind -> Functions -> Scope -> Name -> List Name -> Expr -> Result Error Typed
+lowerLambda expected functions scope marker params body =
+    case expected of
+        Function parameterKinds result ->
+            if List.length params /= List.length parameterKinds then
+                Err (at marker.span ("Lambda expects " ++ String.fromInt (List.length parameterKinds) ++ " parameter(s), got " ++ String.fromInt (List.length params)))
+
+            else if List.all Kind.isResolved parameterKinds then
+                initializeFunction functions
+                    (Just { params = parameterKinds, result = result })
+                    { name = marker, params = params, value = body }
+                    { scope = scope, reversed = [], localLimit = scope.nextSlot, lifted = [] }
+                    |> Result.andThen
+                        (\setup ->
+                            Dict.get marker.text setup.scope.localFunctions
+                                |> Result.fromMaybe (at marker.span "Missing lifted lambda")
+                                |> Result.andThen (localCallback setup.scope marker)
+                                |> Result.map (\callback -> { callback | lifted = callback.lifted ++ setup.lifted })
+                        )
+
+            else
+                Err (at marker.span "Lambda needs known parameter types")
+
+        _ ->
+            -- shortcut: infer standalone lambda parameters when inference supports function bodies.
+            Err (at marker.span "Lambda needs an expected function type")
 
 
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
@@ -872,6 +903,9 @@ checkArguments functions scope name params args =
 
         needsContext ( _, ( _, arg ) ) =
             case arg.node of
+                Lambda _ _ _ ->
+                    True
+
                 Apply callee [] ->
                     String.startsWith "." callee.text
                         || (Dict.get callee.text scope.dataContext.types.aliases |> Maybe.map (.params >> List.isEmpty >> not) |> Maybe.withDefault False)
@@ -1411,8 +1445,8 @@ testPattern checks =
             first ++ [ Wasm.If (Type.ResultBlock Type.I32) (testPattern rest) [ Wasm.I32Const 0 ] ]
 
 
-lowerLet : Functions -> Scope -> List ( Name, List TypeRef ) -> List Binding -> Expr -> Result Error Typed
-lowerLet functions outer signatures bindings body =
+lowerLet : Kind -> Functions -> Scope -> List ( Name, List TypeRef ) -> List Binding -> Expr -> Result Error Typed
+lowerLet expected functions outer signatures bindings body =
     unique "local binding" (List.map (\binding -> ( binding.name, binding )) bindings)
         |> Result.andThen
             (\byName ->
@@ -1434,7 +1468,7 @@ lowerLet functions outer signatures bindings body =
             )
         |> Result.andThen
             (\setup ->
-                lowerExpr functions setup.scope body
+                lowerWithExpected expected functions setup.scope body
                     |> Result.map
                         (\value ->
                             { value
@@ -1690,9 +1724,7 @@ namedCallback functions scope name =
     else
         case Dict.get name.text scope.localFunctions of
             Just local ->
-                traverse (lookupCapture scope name) local.captures
-                    |> Result.andThen (functionValue scope name local.index local.params local.kind)
-                    |> Just
+                Just (localCallback scope name local)
 
             Nothing ->
                 Dict.get name.text functions
@@ -1704,6 +1736,12 @@ namedCallback functions scope name =
                             else
                                 Just (functionValue scope name function.index function.signature.params function.signature.result [])
                         )
+
+
+localCallback : Scope -> Name -> LocalFunction -> Result Error Typed
+localCallback scope name local =
+    traverse (lookupCapture scope name) local.captures
+        |> Result.andThen (functionValue scope name local.index local.params local.kind)
 
 
 functionValue : Scope -> Name -> Int -> List Kind -> Kind -> List Local -> Result Error Typed
@@ -1726,7 +1764,7 @@ functionValue scope name index params result captures =
         Ok (generatedCallback scope (-3 * (index + 1)) kind arity captures { kind = result, code = code, localLimit = arity, lifted = [] })
 
     else
-        Err (at name.span ("A callback needs a concrete signature: " ++ name.text))
+        Err (at name.span ("A callback needs a concrete signature" ++ (if name.text == "$lambda" then "" else ": " ++ name.text)))
 
 
 resolveGlobal : Functions -> DataContext -> Name -> Result Error CallTarget

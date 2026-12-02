@@ -1,0 +1,8 @@
+module Demo exposing (answer)
+
+apply : (a -> b) -> a -> b
+apply callback value =
+    callback value
+
+answer offset =
+    apply (\n -> n + offset) 2

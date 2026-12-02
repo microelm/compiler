@@ -547,6 +547,52 @@ answer offset =
     assert.deepEqual([1, 2, -1, 1].map(instance.exports.answer), [47, 57, 34, 47]);
 });
 
+test('lambdas capture values and get parameter types from the callback context', async () => {
+    const example = await instantiate(read('workbench/lambdas.txt'));
+    assert.equal(example.exports.answer(40), 42);
+
+    const { exports } = await instantiate(String.raw`module Demo exposing (answer)
+apply : (a -> b) -> a -> b
+apply callback value = callback value
+
+combine : (Int -> Int -> Int) -> Int -> Int
+combine callback x = callback x 2
+
+make : Int -> (Int -> (Int -> Int))
+make offset =
+    let
+        basis = offset * 10
+    in
+    \tens -> \units -> basis + tens * 10 + units
+
+answer input =
+    if apply (\flag -> flag) (input > 0) then
+        apply (apply (make input) 1) 2 + combine (\a b -> a - b) input
+    else
+        0
+`);
+    assert.deepEqual([3, 0, 4].map(exports.answer), [43, 0, 54]);
+});
+
+test('lambda diagnostics point to bad parameters and bodies', async () => {
+    const header = 'module Demo exposing (answer)\napply : (Int -> Int) -> Int\napply callback = callback 1\n';
+    for (const [body, stage, message, token] of [
+        ['answer = apply (\\x y -> x)', 'Compile', 'Lambda expects 1 parameter(s), got 2', '\\'],
+        ['answer = apply (\\x -> True)', 'Compile', 'Expected Int, got Bool', 'True'],
+        ['answer = \\x -> x', 'Compile', 'Lambda needs an expected function type', '\\'],
+        ['answer = apply (\\ -> 42)', 'Parse', 'Expected a lambda parameter'],
+        ['answer = apply (\\x = 42)', 'Parse', "Expected '->' after lambda parameters"],
+        ['answer = apply (\\x -> )', 'Parse', "Expected a lambda body after '->'"],
+    ]) {
+        const source = header + body;
+        const { error, bytes } = await compile(source);
+        assert.equal(error?.stage, stage, JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        if (token) assert.equal(source.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('an unused callback consumer validates even without any closure values', async () => {
     const artifact = await compile(`module Demo exposing (answer)
 apply : (Int -> Int) -> Int

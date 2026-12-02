@@ -102,6 +102,9 @@ references bound expr found =
                 )
                 args
 
+        Lambda _ params body ->
+            references (bindNames params bound) body found
+
         RecordExpr base fields ->
             let
                 initial =
@@ -163,6 +166,9 @@ localFunctionOffsets expr found =
 
         Apply _ args ->
             List.foldl localFunctionOffsets found args
+
+        Lambda marker _ body ->
+            localFunctionOffsets body (marker.span.start :: found)
 
         RecordExpr _ fields ->
             List.foldl (Tuple.second >> localFunctionOffsets) found fields

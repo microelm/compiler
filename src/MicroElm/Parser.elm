@@ -62,6 +62,7 @@ type Expression
     = IntLiteral Int
     | BoolLiteral Bool
     | Apply Name (List Expr)
+    | Lambda Name (List Name) Expr
     | RecordExpr (Maybe Name) (List ( Name, Expr ))
     | FieldAccess Expr Name
     | Binary Operator Expr Expr
@@ -131,7 +132,8 @@ Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeA
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
-Expr          <- Case / If / Let / Comparison
+Expr          <- Case / If / Let / Lambda / Comparison
+Lambda        <- <'\\\\'> {lambdaStart} H (<Name> {lambdaParam} / {expectedLambdaParam}) (H1 <Name> {lambdaParam})* H ('->' / {expectedLambdaArrow}) Gap (Expr / {expectedLambdaBody}) {lambdaEnd}
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
 Pattern       <- ConstructorPattern (H '::' H (Pattern / {expectedListPattern}) {patternCons})?
@@ -236,6 +238,7 @@ type alias State =
     , signatureTypes : List TypeRef
     , expressions : List Expr
     , calls : List ( Name, List Expr )
+    , lambdas : List ( Name, List Name )
     , groups : List Int
     , ifs : List IfLayout
     , lets : List LetLayout
@@ -270,6 +273,7 @@ initial =
     , signatureTypes = []
     , expressions = []
     , calls = []
+    , lambdas = []
     , groups = []
     , ifs = []
     , lets = []
@@ -818,6 +822,25 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing record expression"
 
+        "lambdaStart" ->
+            Ok { state | lambdas = ( { name | text = "$lambda" }, [] ) :: state.lambdas }
+
+        "lambdaParam" ->
+            case state.lambdas of
+                ( marker, params ) :: rest ->
+                    Ok { state | lambdas = ( marker, name :: params ) :: rest }
+
+                [] ->
+                    Err "Missing lambda"
+
+        "lambdaEnd" ->
+            case ( state.lambdas, state.expressions ) of
+                ( ( marker, params ) :: lambdas, body :: rest ) ->
+                    push { start = marker.span.start, end = offset } (Lambda marker (List.reverse params) body) { state | lambdas = lambdas, expressions = rest }
+
+                _ ->
+                    Err "Missing lambda body"
+
         "groupStart" ->
             Ok { state | groups = token.start :: state.groups }
 
@@ -1131,6 +1154,15 @@ action source lines event value offset state =
 
         "expectedSignatureType" ->
             Err "Expected Int, Bool, or a custom type name"
+
+        "expectedLambdaParam" ->
+            Err "Expected a lambda parameter"
+
+        "expectedLambdaArrow" ->
+            Err "Expected '->' after lambda parameters"
+
+        "expectedLambdaBody" ->
+            Err "Expected a lambda body after '->'"
 
         "expectedScrutinee" ->
             Err "Expected an expression after 'case'"
