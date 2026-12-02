@@ -46,7 +46,14 @@ type alias TypeInfo =
 
 
 type alias TypeContext =
-    { variants : Dict String TypeInfo, aliases : Dict String RecordAlias }
+    { variants : Dict String TypeInfo
+    , aliases : Dict String RecordInfo
+    , pendingAliases : Dict String RecordAlias
+    }
+
+
+type alias RecordInfo =
+    { index : Int, params : List String, fields : List ( String, Kind ) }
 
 
 type alias DataContext =
@@ -54,12 +61,14 @@ type alias DataContext =
     , types : TypeContext
     , catalog : Dict String (List ( String, Constructor ))
     , nextConstructor : Int
+    , nextAlias : Int
     , allocatorIndex : Int
     }
 
 
-type alias PublicType =
-    { info : TypeInfo, constructors : Dict String Constructor }
+type PublicType
+    = PublicCustom TypeInfo (Dict String Constructor)
+    | PublicRecord RecordInfo
 
 
 type alias ModuleExports =
@@ -337,7 +346,7 @@ restrictTypes allowed context =
             Set.fromList (List.map (.name >> .text) allowed)
     in
     { context
-        | types = { variants = Dict.filter (\name _ -> Set.member name names) context.types.variants, aliases = Dict.empty }
+        | types = { variants = Dict.filter (\name _ -> Set.member name names) context.types.variants, aliases = Dict.empty, pendingAliases = Dict.empty }
         , constructors = Dict.filter (\_ constructor -> Set.member constructor.owner names) context.constructors
     }
 
@@ -350,124 +359,166 @@ moduleDataScope base latest modules source =
                 public =
                     Dict.get item.name.text modules |> Maybe.map .types |> Maybe.withDefault Dict.empty
 
-                qualify name =
-                    item.qualifier.text ++ "." ++ name
+                prefix =
+                    item.qualifier.text ++ "."
 
-                qualifiedTypes =
-                    Dict.toList public |> List.map (Tuple.mapBoth qualify .info) |> Dict.fromList
-
-                qualifiedConstructors =
-                    Dict.values public
-                        |> List.concatMap (.constructors >> Dict.toList)
-                        |> List.map (Tuple.mapFirst qualify)
-                        |> Dict.fromList
-
-                types =
-                    current.types
+                qualify name binding scope =
+                    bindType (prefix ++ name) ((++) prefix) binding scope
 
                 expose selection scope =
                     let
                         name =
                             selection.name
 
-                        localTypes =
-                            scope.types
+                        attach binding =
+                            let
+                                selected =
+                                    case binding of
+                                        PublicCustom info constructors ->
+                                            PublicCustom info
+                                                (if selection.open then
+                                                    constructors
 
-                        attach publicType =
-                            if selection.open && Dict.isEmpty publicType.constructors then
+                                                 else
+                                                    Dict.empty
+                                                )
+
+                                        PublicRecord _ ->
+                                            binding
+                            in
+                            if selection.open && Dict.isEmpty (typeConstructors binding) then
                                 Err (at name.span (item.name.text ++ " does not expose constructors of " ++ name.text))
 
-                            else if Dict.member name.text localTypes.variants then
+                            else if hasType name.text scope.types then
                                 Err (at name.span ("Ambiguous imported type: " ++ name.text))
 
                             else
                                 let
-                                    constructors =
-                                        if selection.open then
-                                            publicType.constructors
+                                    constructorNames =
+                                        case selected of
+                                            PublicCustom _ constructors ->
+                                                Dict.keys constructors
 
-                                        else
-                                            Dict.empty
+                                            PublicRecord _ ->
+                                                [ name.text ]
                                 in
-                                case List.filter (\key -> Dict.member key scope.constructors) (Dict.keys constructors) of
+                                case List.filter (\key -> hasConstructor key scope) constructorNames of
                                     collision :: _ ->
                                         Err (at name.span ("Ambiguous imported constructor: " ++ collision))
 
                                     [] ->
-                                        Ok
-                                            { scope
-                                                | types = { localTypes | variants = Dict.insert name.text publicType.info localTypes.variants }
-                                                , constructors = Dict.union constructors scope.constructors
-                                            }
+                                        Ok (bindType name.text identity selected scope)
                     in
                     Dict.get name.text public
                         |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose type " ++ name.text))
                         |> Result.andThen attach
-
-                qualified =
-                    { current
-                        | types = { types | variants = Dict.union qualifiedTypes types.variants }
-                        , constructors = Dict.union qualifiedConstructors current.constructors
-                    }
             in
-            List.foldl (\itemType -> Result.andThen (expose itemType)) (Ok qualified) (List.reverse item.types)
+            List.foldl (\itemType -> Result.andThen (expose itemType))
+                (Ok (Dict.foldl qualify current public))
+                (List.reverse item.types)
     in
     List.foldl (\item -> Result.andThen (add item))
-        (Ok { base | catalog = latest.catalog, nextConstructor = latest.nextConstructor })
+        (Ok { base | catalog = latest.catalog, nextConstructor = latest.nextConstructor, nextAlias = latest.nextAlias })
         source.imports
+
+
+hasType : String -> TypeContext -> Bool
+hasType name context =
+    Dict.member name context.variants || Dict.member name context.aliases
+
+
+hasConstructor : String -> DataContext -> Bool
+hasConstructor name context =
+    Dict.member name context.constructors || Dict.member name context.types.aliases
+
+
+typeConstructors : PublicType -> Dict String Constructor
+typeConstructors binding =
+    case binding of
+        PublicCustom _ constructors ->
+            constructors
+
+        PublicRecord _ ->
+            Dict.empty
+
+
+bindType : String -> (String -> String) -> PublicType -> DataContext -> DataContext
+bindType name qualify binding scope =
+    let
+        types =
+            scope.types
+    in
+    case binding of
+        PublicCustom info constructors ->
+            { scope
+                | types = { types | variants = Dict.insert name info types.variants }
+                , constructors =
+                    Dict.toList constructors
+                        |> List.foldl (\( key, constructor ) -> Dict.insert (qualify key) constructor) scope.constructors
+            }
+
+        PublicRecord alias_ ->
+            { scope | types = { types | aliases = Dict.insert name alias_ types.aliases } }
 
 
 publicTypes : DataContext -> Source -> Result Error (Dict String PublicType)
 publicTypes context source =
     let
         declarations =
-            Dict.fromList (List.map (\decl -> ( decl.name.text, decl )) source.customTypes)
+            Set.fromList (List.map (.name >> .text) source.customTypes)
+
+        aliases =
+            Set.fromList (List.map (.name >> .text) source.recordAliases)
 
         selected =
             case source.exports of
                 All ->
                     List.map (\decl -> { name = decl.name, open = True }) source.customTypes
+                        ++ List.map (\alias_ -> { name = alias_.name, open = False }) source.recordAliases
 
                 Only _ ->
                     source.exportedTypes
 
-        expose : TypeExposure -> Result Error (Maybe ( String, PublicType ))
+        expose : TypeExposure -> Result Error ( String, PublicType )
         expose item =
             let
                 name =
                     item.name
 
-                lookup =
-                    Dict.get name.text context.types.variants
-                        |> Result.fromMaybe (at name.span ("Exported type is not defined: " ++ name.text))
+                unavailable =
+                    at name.span ("Exported type is not defined: " ++ name.text)
             in
-            if Dict.member name.text declarations then
-                lookup
+            if Set.member name.text declarations then
+                Dict.get name.text context.types.variants
+                    |> Result.fromMaybe unavailable
                     |> Result.map
                         (\info ->
-                            Just
-                                ( name.text
-                                , { info = info
-                                  , constructors =
-                                        if item.open then
-                                            Dict.get info.identity context.catalog |> Maybe.withDefault [] |> Dict.fromList
+                            ( name.text
+                            , PublicCustom info
+                                (if item.open then
+                                    Dict.get info.identity context.catalog |> Maybe.withDefault [] |> Dict.fromList
 
-                                        else
-                                            Dict.empty
-                                  }
+                                 else
+                                    Dict.empty
                                 )
+                            )
                         )
 
-            else if not item.open && Dict.member name.text context.types.aliases then
-                -- The entry may expose aliases to Elm without exporting them to the host.
-                Ok Nothing
+            else if Set.member name.text aliases then
+                if item.open then
+                    Err (at name.span ("Expose record alias " ++ name.text ++ " without (..)"))
+
+                else
+                    Dict.get name.text context.types.aliases
+                        |> Result.fromMaybe unavailable
+                        |> Result.map (PublicRecord >> Tuple.pair name.text)
 
             else
-                Err (at name.span ("Exported type is not defined: " ++ name.text))
+                Err unavailable
     in
     unique "type export" (List.map (\item -> ( item.name, () )) selected)
         |> Result.andThen (\_ -> traverse expose selected)
-        |> Result.map (List.filterMap identity >> Dict.fromList)
+        |> Result.map Dict.fromList
 
 
 importedFunctions : Dict String ModuleExports -> Source -> Result Error Functions
@@ -502,18 +553,8 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
     let
         source =
             plan.source
-
-        checkData =
-            -- shortcut: record alias helpers still use entry-local identities.
-            case List.map .name source.recordAliases of
-                name :: _ ->
-                    Err (at name.span "Imported modules cannot declare record aliases yet")
-
-                [] ->
-                    Ok ()
     in
-    checkData
-        |> Result.andThen (\_ -> moduleDataScope base latest modules source)
+    moduleDataScope base latest modules source
         |> Result.andThen (declareTypes (source.name.text ++ ".") source)
         |> Result.andThen
             (\context ->
@@ -600,9 +641,7 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
         lookup functions name =
             case Dict.get name.text dataContext.types.aliases of
                 Just alias_ ->
-                    recordConstructorFields dataContext.types alias_
-                        |> Result.toMaybe
-                        |> Maybe.map (\fields -> { params = List.map Tuple.second fields, result = Record (Dict.fromList fields) })
+                    Just { params = List.map Tuple.second alias_.fields, result = Record (Dict.fromList alias_.fields) }
 
                 Nothing ->
                     resolveGlobal (Dict.union functions imported) dataContext name
@@ -744,14 +783,14 @@ baseDataContext allocatorIndex coreTypes tuples =
             List.map (\decl -> ( decl.name.text, typeInfo "" decl )) (coreTypes ++ tuples) |> Dict.fromList
 
         context =
-            { variants = variants, aliases = Dict.empty }
+            { variants = variants, aliases = Dict.empty, pendingAliases = Dict.empty }
 
         collectCore decl =
             let
                 info =
                     typeInfo "" decl
             in
-            collectConstructors { variants = Dict.singleton decl.name.text info, aliases = Dict.empty } info decl
+            collectConstructors { variants = Dict.singleton decl.name.text info, aliases = Dict.empty, pendingAliases = Dict.empty } info decl
                 |> Result.mapError (.message >> coreError decl.name.text)
     in
     Result.map2 (++) (traverse collectCore coreTypes) (traverse (\decl -> collectConstructors context (typeInfo "" decl) decl) tuples)
@@ -763,6 +802,7 @@ baseDataContext allocatorIndex coreTypes tuples =
                     , types = context
                     , catalog = Dict.empty
                     , nextConstructor = allocatorIndex + 1
+                    , nextAlias = 0
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -784,7 +824,7 @@ declareTypes prefix source outer =
             if List.member name.text [ "Int", "Bool", "List" ] then
                 Err (at name.span ("Cannot redefine built-in type: " ++ name.text))
 
-            else if Dict.member name.text outer.types.variants then
+            else if hasType name.text outer.types then
                 Err (at name.span ("Duplicate custom type: " ++ name.text))
 
             else
@@ -792,7 +832,8 @@ declareTypes prefix source outer =
 
         context =
             { variants = Dict.union (Dict.fromList (List.map (\decl -> ( decl.name.text, typeInfo prefix decl )) declarations)) outer.types.variants
-            , aliases = Dict.fromList (List.map (\alias_ -> ( alias_.name.text, alias_ )) aliases)
+            , aliases = outer.types.aliases
+            , pendingAliases = Dict.fromList (List.map (\alias_ -> ( alias_.name.text, alias_ )) aliases)
             }
 
         checkConstructor name constructors =
@@ -802,10 +843,11 @@ declareTypes prefix source outer =
             else
                 Ok ()
 
-        validateAlias constructors alias_ =
+        validateAlias constructors index alias_ =
             checkConstructor alias_.name constructors
                 |> Result.andThen (\_ -> unique "type parameter" (List.map (\param -> ( param, () )) alias_.params))
-                |> Result.andThen (\_ -> resolveKind context (\param -> List.any (.text >> (==) param) alias_.params) (TypeRef alias_.name (List.map (\param -> TypeRef param []) alias_.params)))
+                |> Result.andThen (\_ -> resolveRecordFields context (Set.singleton alias_.name.text) alias_)
+                |> Result.map (\fields -> ( alias_.name.text, { index = outer.nextAlias + index, params = List.map .text alias_.params, fields = fields } ))
     in
     traverse checkType names
         |> Result.andThen (\_ -> unique "custom type" (List.map (\name -> ( name, () )) names))
@@ -816,14 +858,42 @@ declareTypes prefix source outer =
                     entries =
                         List.concat groups
                 in
-                traverse (\( name, _ ) -> checkConstructor name outer.constructors) entries
+                traverse
+                    (\( name, _ ) ->
+                        if hasConstructor name.text outer then
+                            Err (at name.span ("Duplicate constructor: " ++ name.text))
+
+                        else
+                            Ok ()
+                    )
+                    entries
                     |> Result.andThen (\_ -> unique "constructor" entries)
             )
         |> Result.andThen
             (\constructors ->
-                traverse (validateAlias (Dict.union constructors outer.constructors)) aliases
-                    |> Result.map (\_ -> registerConstructors constructors { outer | types = context })
+                traverse identity (List.indexedMap (validateAlias (Dict.union constructors outer.constructors)) aliases)
+                    |> Result.map
+                        (\resolved ->
+                            registerConstructors constructors
+                                { outer
+                                    | types = { context | aliases = Dict.union (Dict.fromList resolved) context.aliases, pendingAliases = Dict.empty }
+                                    , nextAlias = outer.nextAlias + List.length resolved
+                                }
+                        )
             )
+
+
+resolveRecordFields : TypeContext -> Set String -> RecordAlias -> Result Error (List ( String, Kind ))
+resolveRecordFields context expanding alias_ =
+    let
+        isParameter name =
+            List.any (.text >> (==) name) alias_.params
+
+        field ( name, ref ) =
+            resolveType context expanding isParameter ref |> Result.map (Tuple.pair name.text)
+    in
+    unique "record field" alias_.fields
+        |> Result.andThen (\_ -> traverse field alias_.fields)
 
 
 isOrdinaryTypeVariable : String -> Bool
@@ -883,24 +953,36 @@ resolveType context expanding isParameter ref =
                                     |> Result.map (Custom info.identity)
 
                             ( _, Just alias_ ) ->
-                                if Set.member other expanding then
-                                    Err (at name.span ("Recursive record alias: " ++ other))
-
-                                else
-                                    let
-                                        params =
-                                            List.map .text alias_.params
-                                    in
-                                    check (List.length params)
-                                        |> Result.andThen (\_ -> traverse resolveRef args)
-                                        |> Result.andThen
-                                            (\kinds ->
-                                                resolveType context (Set.insert other expanding) (\param -> List.member param params) (RecordType alias_.name.span alias_.fields)
-                                                    |> Result.map (Kind.instantiate (Dict.fromList (List.map2 Tuple.pair params kinds)))
-                                            )
+                                applyRecordAlias check resolveRef args alias_.params (Ok alias_.fields)
 
                             _ ->
-                                Err (at name.span ("Unknown type: " ++ other))
+                                case Dict.get other context.pendingAliases of
+                                    Just alias_ ->
+                                        if Set.member other expanding then
+                                            Err (at name.span ("Recursive record alias: " ++ other))
+
+                                        else
+                                            applyRecordAlias check resolveRef args
+                                                (List.map .text alias_.params)
+                                                (resolveRecordFields context (Set.insert other expanding) alias_)
+
+                                    Nothing ->
+                                        Err (at name.span ("Unknown type: " ++ other))
+
+
+applyRecordAlias : (Int -> Result Error ()) -> (TypeRef -> Result Error Kind) -> List TypeRef -> List String -> Result Error (List ( String, Kind )) -> Result Error Kind
+applyRecordAlias check resolveArg args params fields =
+    check (List.length params)
+        |> Result.andThen (\_ -> traverse resolveArg args)
+        |> Result.andThen
+            (\kinds ->
+                fields
+                    |> Result.map
+                        (Dict.fromList
+                            >> Record
+                            >> Kind.instantiate (Dict.fromList (List.map2 Tuple.pair params kinds))
+                        )
+            )
 
 
 assemble : Bool -> DataContext -> List (List IndexedFunction) -> List ( Int, FunctionExport ) -> ( Core.Module, List FunctionExport )
@@ -1477,35 +1559,34 @@ lowerAccessorCallback scope expected field =
             Err (at field.span ("Accessor ." ++ field.text ++ " needs a callback type with a known record argument"))
 
 
-lowerAliasCallback : Scope -> Kind -> Name -> RecordAlias -> Result Error Typed
+lowerAliasCallback : Scope -> Kind -> Name -> RecordInfo -> Result Error Typed
 lowerAliasCallback scope expected name alias_ =
-    recordConstructorFields scope.dataContext.types alias_
-        |> Result.andThen
-            (\fields ->
-                let
-                    signature =
-                        Function (List.map Tuple.second fields) (Record (Dict.fromList fields))
-                in
-                Kind.constrain signature expected Dict.empty
-                    |> Result.fromMaybe (typeMismatch name.span expected signature)
-                    |> Result.andThen
-                        (\substitutions ->
-                            let
-                                specialized =
-                                    Kind.instantiate substitutions signature
-                            in
-                            if Kind.isResolved specialized then
-                                Ok (generatedCallback scope (aliasHelperKey scope name) specialized (1 + List.length fields) [] (aliasHelperBody scope fields))
+    let
+        fields =
+            alias_.fields
 
-                            else
-                                Err (at name.span ("Record constructor " ++ name.text ++ " needs a concrete callback type"))
-                        )
+        signature =
+            Function (List.map Tuple.second fields) (Record (Dict.fromList fields))
+    in
+    Kind.constrain signature expected Dict.empty
+        |> Result.fromMaybe (typeMismatch name.span expected signature)
+        |> Result.andThen
+            (\substitutions ->
+                let
+                    specialized =
+                        Kind.instantiate substitutions signature
+                in
+                if Kind.isResolved specialized then
+                    Ok (generatedCallback scope (aliasHelperKey alias_) specialized (1 + List.length fields) [] (aliasHelperBody scope fields))
+
+                else
+                    Err (at name.span ("Record constructor " ++ name.text ++ " needs a concrete callback type"))
             )
 
 
-aliasHelperKey : Scope -> Name -> Int
-aliasHelperKey scope name =
-    -(4 * fieldIndex name.text scope.dataContext.types.aliases + 2)
+aliasHelperKey : RecordInfo -> Int
+aliasHelperKey alias_ =
+    -(4 * alias_.index + 2)
 
 
 aliasHelperBody : Scope -> List ( String, Kind ) -> Typed
@@ -1648,56 +1729,43 @@ lowerRecord functions scope base fields =
             )
 
 
-recordConstructorFields : TypeContext -> RecordAlias -> Result Error (List ( String, Kind ))
-recordConstructorFields types alias_ =
-    let
-        isParameter param =
-            List.any (.text >> (==) param) alias_.params
-
-        resolveField ( field, ref ) =
-            resolveKind types isParameter ref |> Result.map (Tuple.pair field.text)
-    in
-    traverse resolveField alias_.fields
-
-
-lowerRecordConstructor : Kind -> Functions -> Scope -> Name -> List Expr -> RecordAlias -> Result Error Typed
+lowerRecordConstructor : Kind -> Functions -> Scope -> Name -> List Expr -> RecordInfo -> Result Error Typed
 lowerRecordConstructor expected functions scope name args alias_ =
-    recordConstructorFields scope.dataContext.types alias_
-        |> Result.andThen
-            (\fields ->
-                let
-                    params =
-                        List.map Tuple.second fields
+    let
+        fields =
+            alias_.fields
 
-                    remaining =
-                        List.drop (List.length args) params
-                in
-                if not (List.isEmpty args) && not (List.isEmpty remaining) then
-                    let
-                        key =
-                            aliasHelperKey scope name
+        params =
+            List.map Tuple.second fields
 
-                        target =
-                            { params = params
-                            , kind = Record (Dict.fromList fields)
-                            , environment = [ [ Wasm.I32Const 0 ] ]
-                            , invocation = Direct (Wasm.Call key)
-                            }
-                    in
-                    lowerPartial expected functions scope name args target remaining
-                        |> Result.map (\partial -> { partial | lifted = indexedFunction key (1 + List.length fields) (aliasHelperBody scope fields) :: partial.lifted })
+        remaining =
+            List.drop (List.length args) params
+    in
+    if not (List.isEmpty args) && not (List.isEmpty remaining) then
+        let
+            key =
+                aliasHelperKey alias_
 
-                else
-                    checkArguments functions { scope | nextSlot = scope.nextSlot + 1 } name params args
-                        |> Result.map
-                            (\( substitutions, values ) ->
-                                List.map2
-                                    (\( field, template ) value -> ( field, { value | kind = Kind.instantiate substitutions template } ))
-                                    fields
-                                    values
-                                    |> emitRecord scope
-                            )
-            )
+            target =
+                { params = params
+                , kind = Record (Dict.fromList fields)
+                , environment = [ [ Wasm.I32Const 0 ] ]
+                , invocation = Direct (Wasm.Call key)
+                }
+        in
+        lowerPartial expected functions scope name args target remaining
+            |> Result.map (\partial -> { partial | lifted = indexedFunction key (1 + List.length fields) (aliasHelperBody scope fields) :: partial.lifted })
+
+    else
+        checkArguments functions { scope | nextSlot = scope.nextSlot + 1 } name params args
+            |> Result.map
+                (\( substitutions, values ) ->
+                    List.map2
+                        (\( field, template ) value -> ( field, { value | kind = Kind.instantiate substitutions template } ))
+                        fields
+                        values
+                        |> emitRecord scope
+                )
 
 
 emitRecord : Scope -> List ( String, Typed ) -> Typed

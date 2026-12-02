@@ -207,6 +207,81 @@ test('module-scoped types are distinct and opaque constructors are not visible',
     }
 });
 
+const recordModules = [
+    { name: 'Alpha', source: `module Alpha exposing (Pair, Envelope, read)
+
+type Hidden = Hidden Int
+
+type alias Private = { wrapped : Hidden }
+type alias Pair a = { second : a, first : a }
+type alias Envelope = { contents : Private }
+
+read : Envelope -> Int
+read envelope =
+    case envelope.contents.wrapped of
+        Hidden value -> value
+` },
+    { name: 'Beta', source: `module Beta exposing (..)
+
+type alias Pair = { first : Int, second : Int }
+` },
+    { name: 'Wrap', source: `module Wrap exposing (Box, pack)
+import Alpha as A
+
+type alias Box = { payload : A.Pair Int }
+
+pack : Int -> Box
+pack n = Box (A.Pair n 2)
+` },
+];
+
+test('exported record aliases keep structural types and distinct constructor helpers', async () => {
+    const artifact = await compile(`module Demo exposing (answer)
+import Alpha as A exposing (Pair, Envelope)
+import Beta as B
+import Wrap exposing (Box, pack)
+
+type Hidden = Hidden Bool
+
+make : (Int -> Int -> Pair Int) -> Int -> Pair Int
+make build n = build n 3
+
+readBox : Box -> Int
+readBox box = box.payload.second
+
+answer offset =
+    let
+        build = B.Pair 4
+        left = make A.Pair offset
+        right = build 5
+        copy : B.Pair
+        copy = Pair left.second left.first
+    in
+    readBox (pack offset) + copy.second + left.first + right.first + right.second
+`, listCore, 'module Prelude exposing (..)', [], recordModules);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual([15, 0].map(instance.exports.answer), [42, 12]);
+});
+
+test('record alias diagnostics respect module privacy and defining-module types', async () => {
+    for (const [body, message, token] of [
+        ['import Alpha exposing (Pair(..))\nanswer = 0', 'Alpha does not expose constructors of Pair', 'Pair'],
+        ['import Alpha exposing (Private)\nanswer = 0', 'Alpha does not expose type Private', 'Private'],
+        ['import Alpha as A\nanswer = (A.Private 1).wrapped', 'Unknown or unexposed name: A.Private', 'A.Private'],
+        ['import Alpha as A\ntype Hidden = Hidden Int\nanswer = A.read (A.Envelope { wrapped = Hidden 1 })', 'Expected { wrapped : Alpha.Hidden }, got { wrapped : Hidden }', '{ wrapped = Hidden 1 }'],
+        ['import Alpha exposing (Pair)\nimport Beta exposing (Pair)\nanswer = 0', 'Ambiguous imported type: Pair', 'Pair'],
+    ]) {
+        const source = 'module Demo exposing (answer)\n' + body;
+        const { error, bytes } = await compile(source, listCore, preludeCore, coreData, recordModules);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('libraries keep separate closure indices, private definitions and source offsets', async () => {
     const library = (name, operator) => ({ name, source: `module ${name} exposing (run)
 run n =
