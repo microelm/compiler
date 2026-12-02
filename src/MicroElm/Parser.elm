@@ -207,8 +207,10 @@ TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowTy
 LocalBinding  <- (<Name> {localName} (H1 LocalParam)* / Destructured {localPattern} / {expectedBinding}) H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 LocalParam    <- <Name> {localParam} / Destructured {localParamPattern}
 InKeyword     <- 'in' !IdentTail
-LogicalOr     <- LogicalAnd (H '||' H (LogicalOr / {expectedOperand}) {logicalOr})?
-LogicalAnd    <- Comparison (H '&&' H (LogicalAnd / {expectedOperand}) {logicalAnd})?
+LogicalOr     <- LogicalAnd (OrOp H (LogicalOr / {expectedOperand}) {logicalOr})?
+LogicalAnd    <- Comparison (AndOp H (LogicalAnd / {expectedOperand}) {logicalAnd})?
+OrOp          <- H '||' / Gap &{pipeIndent} '||'
+AndOp         <- H '&&' / Gap &{pipeIndent} '&&'
 Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !('|' / '<') H Compared {less} / '>' !'>' H Compared {greater} ))?
 Compared      <- AppendOrCons / {expectedOperand}
 AppendOrCons  <- Sum (H ('::' H (AppendOrCons / {expectedListExpr}) {exprCons} / '++' H (AppendOrCons / {expectedOperand}) {append}))?

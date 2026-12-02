@@ -571,6 +571,23 @@ orSkip n = if n >= 0 || loop n then 1 else 0
     assert.throws(() => exports.orSkip(-1), /call stack/i);
 });
 
+test('indented boolean operators preserve precedence and short-circuiting', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+never : Int -> Bool
+never n = never n
+
+answer n =
+    if n > 0
+        && n < 43
+        || n < 0 && never n
+    then
+        42
+    else
+        0
+`);
+    assert.deepEqual([41, 43, 0].map(exports.answer), [42, 0, 0]);
+});
+
 test('Basics operators require the upstream core declarations and still type-check skipped operands', async () => {
     const source = 'module Demo exposing (answer)\nanswer = 84 // 2';
     const without = await compile(source, listCore, 'module Prelude exposing (..)', []);
