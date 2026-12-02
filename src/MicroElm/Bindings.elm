@@ -69,6 +69,9 @@ bindingNames binding =
                 Match _ fields ->
                     List.concatMap names fields
 
+                Alias inner name ->
+                    name :: names inner
+
                 Ignore _ ->
                     []
     in
@@ -171,6 +174,9 @@ bindPattern pattern bound =
 
         Bind name ->
             Set.insert name.text bound
+
+        Alias inner name ->
+            Set.insert name.text (bindPattern inner bound)
 
         Ignore _ ->
             bound

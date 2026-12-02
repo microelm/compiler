@@ -2198,6 +2198,10 @@ resolvePattern dataContext kind pattern =
         Parser.Bind name ->
             Ok (Bind name kind)
 
+        Parser.Alias inner name ->
+            resolvePattern dataContext kind inner
+                |> Result.map (\resolved -> Alias resolved name kind)
+
         Parser.Match name fields ->
             case ( kind, Dict.get name.text dataContext.constructors ) of
                 ( _, Nothing ) ->
@@ -2254,6 +2258,9 @@ planPattern access pattern plan =
 
         Bind name kind ->
             { plan | bindings = { name = name, kind = kind, read = access } :: plan.bindings }
+
+        Alias inner name kind ->
+            planPattern access inner (planPattern access (Bind name kind) plan)
 
         Match tag fields ->
             let

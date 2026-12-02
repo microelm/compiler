@@ -1466,6 +1466,48 @@ test('nested coverage diagnoses missing combinations, unreachable arms, and inva
     }
 });
 
+test('pattern aliases bind the matched value without changing coverage or cons precedence', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type Chunk = Chunk Int
+
+size : Chunk -> Int
+size (Chunk n) = n
+
+withChunk : Chunk -> List (Result Int Chunk)
+withChunk value = [Ok value]
+
+answer n =
+    let
+        (Chunk original as chunk) = Chunk n
+    in
+    case withChunk chunk of
+        (Ok ((Chunk length) as nested)) :: _ as all ->
+            let
+                total k = k + original + length + size nested
+            in
+            case all of
+                _ :: _ -> total 1
+                [] -> -1
+
+        _ -> 0
+`);
+    assert.equal(exports.answer(13), 40);
+    assert.equal(exports.answer(0), 1);
+});
+
+test('pattern aliases preserve nested coverage and reject duplicate names', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, message] of [
+        ['answer =\n    case [Just 1] of\n        (Just _ as item) :: _ -> 1', 'Missing case branches'],
+        ['answer =\n    case Just 1 of\n        Just _ as item -> 1\n        Just _ -> 2\n        Nothing -> 0', 'Unreachable'],
+        ['answer =\n    case (1, 2) of\n        (name, _) as name -> 1', 'Pattern name shadows'],
+    ]) {
+        const { error } = await compile(header + body);
+        assert.equal(error?.stage, 'Compile', JSON.stringify(error));
+        assert.match(error.message, new RegExp(message, 'i'));
+    }
+});
+
 test('tuples carry distinct field types and destructure in nested case patterns', async () => {
     const { exports } = await instantiate(read('workbench/tuples.txt'));
     assert.deepEqual(Object.keys(exports), ['scanScore']);

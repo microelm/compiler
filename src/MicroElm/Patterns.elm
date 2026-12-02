@@ -8,6 +8,7 @@ import Set
 type Pattern
     = Ignore
     | Bind Name Kind
+    | Alias Pattern Name Kind
     | Match Int (List Pattern)
 
 
@@ -22,7 +23,20 @@ custom types from expanding beyond the patterns in the source.
 -}
 useful : (Kind -> List Constructor) -> Kind -> List Pattern -> Pattern -> Bool
 useful constructors kind previous candidate =
-    search constructors [ kind ] (List.map List.singleton previous) [ candidate ]
+    search constructors [ kind ] (List.map (withoutAliases >> List.singleton) previous) [ withoutAliases candidate ]
+
+
+withoutAliases : Pattern -> Pattern
+withoutAliases pattern =
+    case pattern of
+        Alias inner _ _ ->
+            withoutAliases inner
+
+        Match tag fields ->
+            Match tag (List.map withoutAliases fields)
+
+        _ ->
+            pattern
 
 
 search : (Kind -> List Constructor) -> List Kind -> List (List Pattern) -> List Pattern -> Bool

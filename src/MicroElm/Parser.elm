@@ -92,6 +92,7 @@ type alias CaseArm =
 type Pattern
     = Match Name (List Pattern)
     | Bind Name
+    | Alias Pattern Name
     | Ignore Span
 
 
@@ -103,6 +104,9 @@ patternSpan pattern =
 
         Bind name ->
             name.span
+
+        Alias inner name ->
+            { start = (patternSpan inner).start, end = name.span.end }
 
         Ignore span ->
             span
@@ -172,7 +176,8 @@ Lambda        <- <'\\\\'> {lambdaStart} H (LambdaParam / {expectedLambdaParam}) 
 LambdaParam   <- <Name> {lambdaParam} / Destructured {lambdaPattern}
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
-Pattern       <- ConstructorPattern (H '::' H (Pattern / {expectedListPattern}) {patternCons})?
+Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
+ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
 PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
@@ -1259,6 +1264,17 @@ action source lines event value offset state =
 
         "patternStart" ->
             Ok { state | patternFrames = ( constructorName, [] ) :: state.patternFrames }
+
+        "patternAlias" ->
+            case state.patterns of
+                pattern :: rest ->
+                    Ok { state | patterns = Alias pattern name :: rest }
+
+                [] ->
+                    Err "Missing aliased pattern"
+
+        "expectedPatternAlias" ->
+            Err "Expected a name after 'as'"
 
         "patternField" ->
             case ( state.patterns, state.patternFrames ) of
