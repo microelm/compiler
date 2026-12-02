@@ -131,6 +131,82 @@ test('selected imports reject ambiguous, missing, and private names at the impor
     }
 });
 
+const tokenModules = [
+    { name: 'Alpha', source: `module Alpha exposing (Token(..), create)
+
+type Token a = Token a | Empty
+type Secret = Secret Int
+
+create : Int -> Token Int
+create n = Token n
+` },
+    { name: 'Beta', source: `module Beta exposing (Token, create, read)
+
+type Token a = Token a
+
+create : Int -> Token Int
+create n = Token (n + 2)
+
+read : Token Int -> Int
+read value =
+    case value of
+        Token n -> n
+` },
+    { name: 'Wrap', source: `module Wrap exposing (..)
+import Alpha as A
+
+type Wrapped = Wrapped (A.Token Int)
+` },
+];
+
+test('modules share selected and qualified custom types and constructors without exporting them to Wasm', async () => {
+    const artifact = await compile(`module Demo exposing (Local(..), answer)
+import Alpha as A exposing (Token(..))
+import Beta as B
+import Wrap as W
+
+type Local = Local Int
+
+readAlpha : Token Int -> Int
+readAlpha value =
+    case W.Wrapped value of
+        W.Wrapped (A.Token n) -> n
+        W.Wrapped Empty -> 0
+
+readBeta : B.Token Int -> Int
+readBeta value =
+    case value of
+        _ -> B.read value
+
+answer offset = readAlpha (Token offset) + readBeta (B.create 0)
+`, listCore, preludeCore, coreData, tokenModules);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual([40, 0].map(instance.exports.answer), [42, 2]);
+});
+
+test('module-scoped types are distinct and opaque constructors are not visible', async () => {
+    const entry = body => `module Demo exposing (answer)\n${body}`;
+    for (const [body, message, token] of [
+        ['import Alpha as A\nimport Beta as B\n\nanswer = B.read (A.create 1)', 'Expected Beta.Token Int, got Alpha.Token Int', '(A.create 1)'],
+        ['import Beta as B\n\nanswer = B.read (B.Token 1)', 'Unknown or unexposed name: B.Token', 'B.Token'],
+        ['import Beta as B\n\nanswer =\n    case B.create 1 of\n        B.Token n -> n', 'Unknown constructor: B.Token', 'B.Token'],
+        ['import Beta exposing (Token(..))\n\nanswer = 0', 'Beta does not expose constructors of Token', 'Token'],
+        ['import Alpha exposing (Token)\nimport Beta exposing (Token)\n\nanswer = 0', 'Ambiguous imported type: Token', 'Token'],
+        ['import Alpha exposing (Missing)\n\nanswer = 0', 'Alpha does not expose type Missing', 'Missing'],
+        ['import Alpha exposing (Token)\n\nanswer = Token 1', 'Unknown name: Token', 'Token'],
+        ['import Alpha as A\n\nread : A.Secret -> Int\nread value = 0\nanswer = 0', 'Unknown type: A.Secret', 'A.Secret'],
+    ]) {
+        const source = entry(body);
+        const { error, bytes } = await compile(source, listCore, preludeCore, coreData, tokenModules);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('libraries keep separate closure indices, private definitions and source offsets', async () => {
     const library = (name, operator) => ({ name, source: `module ${name} exposing (run)
 run n =

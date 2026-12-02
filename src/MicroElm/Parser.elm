@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Import, Name, Operator(..), Pattern(..), RecordAlias, Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Import, Name, Operator(..), Pattern(..), RecordAlias, Source, Span, TypeExposure, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -18,6 +18,7 @@ type alias Source =
     { name : Name
     , imports : List Import
     , exports : Exports
+    , exportedTypes : List TypeExposure
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
@@ -30,7 +31,11 @@ type alias Source =
 
 
 type alias Import =
-    { name : Name, qualifier : Name, exposed : List Name }
+    { name : Name, qualifier : Name, exposed : List Name, types : List TypeExposure }
+
+
+type alias TypeExposure =
+    { name : Name, open : Bool }
 
 
 type alias CustomType =
@@ -129,10 +134,10 @@ CoreData      <- Gap 'module' Gap1 <Upper> {coreName} Gap1 'exposing' Gap '(' Ga
 Header        <- 'module' Gap1 <ModuleName> {moduleName} Gap1 'exposing' Gap '(' Gap Exports Gap ')'
 ModuleHeader  <- 'module' Gap1 ModuleName Gap1 'exposing' Gap
 ModuleName    <- Upper ('.' Upper)*
-Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ImportedValue (Gap ',' Gap ImportedValue)* Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
-ImportedValue <- <Name> {importValue} / {expectedImportedValue}
+Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ImportedItem (Gap ',' Gap ImportedItem)* Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
+ImportedItem  <- <Name> {importValue} / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
-Export        <- <Name> {export}
+Export        <- <Name> {export} / <Upper> {exportType} (AllConstructors {exportConstructors})?
 Declaration   <- &{topLevel} (RecordAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
 CoreInfix     <- &{trusted} 'infix' H1 'right' H1 '5' H1 '(::)' H '=' H <Name> {consOperator}
 CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) (H1 <Name> {typeParam})* Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
@@ -146,12 +151,12 @@ Lambda        <- <'\\\\'> {lambdaStart} H (<Name> {lambdaParam} / {expectedLambd
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
 Pattern       <- ConstructorPattern (H '::' H (Pattern / {expectedListPattern}) {patternCons})?
-ConstructorPattern <- <ConstructorName> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / <ConstructorName> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
-PatternHead   <- ConstructorName / Name / '_' / '(' / '['
+PatternHead   <- ConstructorRef / Name / '_' / '(' / '['
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &Name (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -161,7 +166,7 @@ LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
 TypeExpr      <- TypeAtom {typeRefStart} (H1 TypeAtom {typeArg})* {typeRefEnd}
 ArrowType     <- TypeExpr (Gap '->' {typeRefStart} Gap ArrowPart (Gap '->' Gap ArrowPart)* {arrowEnd})?
 ArrowPart     <- (TypeExpr / {expectedSignatureType}) {typeArg}
-TypeAtom      <- '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(Upper / Name)> {simpleType}
+TypeAtom      <- '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(ModuleName / Name)> {simpleType}
 RecordType    <- <'{'> {recordTypeStart} Gap (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
 TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
@@ -174,9 +179,9 @@ Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-
 Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Qualified     <- ModuleName '.' Name
-Application   <- (<(Qualified / Name / ConstructorName)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
+Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
 Atom          <- Primary ('.' <Name> {fieldAccess})*
-Primary       <- Group / ListExpr / RecordExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorName / '.' Name)> {reference}
+Primary       <- Group / ListExpr / RecordExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 RecordExpr    <- <'{'> {recordStart} Gap ((<Name> {updateBase} Gap '|' Gap) RecordFields / RecordFields?) '}' {recordEnd}
 RecordFields  <- ExprField (',' Gap ExprField)*
 ExprField     <- <Name> {fieldName} Gap '=' Gap Expr {exprField} Gap
@@ -188,6 +193,7 @@ ListExprItems <- Expr Gap (',' Gap (ListExprItems / {expectedListExpr}) / {exprL
 Name          <- !Keyword [a-z] IdentTail*
 Keyword       <- ('if' / 'then' / 'else' / 'let' / 'in' / 'case' / 'of' / 'module' / 'import' / 'exposing' / 'type' / 'port' / 'as') !IdentTail
 Upper         <- [A-Z] IdentTail*
+ConstructorRef <- !(('True' / 'False') !IdentTail) ModuleName
 ConstructorName <- !(('True' / 'False') !IdentTail) Upper
 IdentTail     <- [a-zA-Z0-9_']
 H             <- (' ' / '\\t' / BlockComment)*
@@ -243,6 +249,7 @@ type alias State =
     , moduleName : Name
     , imports : List Import
     , exports : List Name
+    , exportedTypes : List TypeExposure
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , name : Name
@@ -280,6 +287,7 @@ initial =
     , moduleName = { text = "", span = { start = 0, end = 0 } }
     , imports = []
     , exports = []
+    , exportedTypes = []
     , definitions = []
     , signatures = []
     , name = { text = "", span = { start = 0, end = 0 } }
@@ -423,6 +431,7 @@ parseWithTrust trusted source =
 
                     else
                         Only (List.reverse state.exports)
+                , exportedTypes = List.reverse state.exportedTypes
                 , definitions = List.reverse state.definitions
                 , signatures = List.reverse state.signatures
                 , customTypes = List.reverse state.customTypes
@@ -620,7 +629,7 @@ action source lines event value offset state =
             Ok { state | moduleName = name }
 
         "importName" ->
-            Ok { state | imports = { name = name, qualifier = name, exposed = [] } :: state.imports }
+            Ok { state | imports = { name = name, qualifier = name, exposed = [], types = [] } :: state.imports }
 
         "importAlias" ->
             case state.imports of
@@ -638,8 +647,40 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing import module name"
 
-        "expectedImportedValue" ->
-            Err "Expected a value name; import exposing lists support only selected values"
+        "importType" ->
+            case state.imports of
+                entry :: rest ->
+                    Ok { state | imports = { entry | types = { name = name, open = False } :: entry.types } :: rest }
+
+                [] ->
+                    Err "Missing import module name"
+
+        "importConstructors" ->
+            case state.imports of
+                ({ types } as entry) :: rest ->
+                    case types of
+                        item :: others ->
+                            Ok { state | imports = { entry | types = { item | open = True } :: others } :: rest }
+
+                        [] ->
+                            Err "Missing imported type"
+
+                [] ->
+                    Err "Missing import module name"
+
+        "exportType" ->
+            Ok { state | exportedTypes = { name = name, open = False } :: state.exportedTypes }
+
+        "exportConstructors" ->
+            case state.exportedTypes of
+                item :: rest ->
+                    Ok { state | exportedTypes = { item | open = True } :: rest }
+
+                [] ->
+                    Err "Missing exported type"
+
+        "expectedImportedItem" ->
+            Err "Expected a selected value or type name"
 
         "expectedImportEnd" ->
             Err "Expected the end of the import"

@@ -5,7 +5,7 @@ import MicroElm.Bindings as Bindings
 import MicroElm.CustomRuntime as CustomRuntime
 import MicroElm.Infer as Infer exposing (Signature)
 import MicroElm.Kind as Kind exposing (Kind(..))
-import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), RecordAlias, Source, Span, TypeRef(..))
+import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), RecordAlias, Source, Span, TypeExposure, TypeRef(..))
 import MicroElm.Patterns as Patterns exposing (Pattern(..))
 import Set exposing (Set)
 import Wasm.Core as Core exposing (External(..))
@@ -42,7 +42,7 @@ type alias Constructor =
 
 
 type alias TypeInfo =
-    { arity : Int, constructors : List String }
+    { arity : Int, identity : String }
 
 
 type alias TypeContext =
@@ -52,8 +52,18 @@ type alias TypeContext =
 type alias DataContext =
     { constructors : Dict String Constructor
     , types : TypeContext
+    , catalog : Dict String (List ( String, Constructor ))
+    , nextConstructor : Int
     , allocatorIndex : Int
     }
+
+
+type alias PublicType =
+    { info : TypeInfo, constructors : Dict String Constructor }
+
+
+type alias ModuleExports =
+    { functions : Functions, types : Dict String PublicType }
 
 
 type alias Local =
@@ -285,29 +295,30 @@ lower source libraries core importedTypes =
             usesRecords =
                 List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
         in
-        collectDataContext (coreLiftStart + Dict.size coreLifts) (source.customTypes ++ tuples) coreTypes source.recordAliases
+        baseDataContext (coreLiftStart + Dict.size coreLifts) coreTypes tuples
             |> Result.andThen
-                (\dataContext ->
-                    prepareFunctions dataContext 0 source
+                (\base ->
+                    lowerCore base coreLifts appCount core
                         |> Result.andThen
-                            (\functions ->
-                                selectExports functions source
+                            (\( operators, coreGroups ) ->
+                                List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
+                                    (Ok ( Dict.empty, base, coreGroups ))
+                                    (List.reverse reversedPlans)
                                     |> Result.andThen
-                                        (\exports ->
-                                            lowerCore dataContext coreLifts appCount core
+                                        (\( public, latest, dependencyGroups ) ->
+                                            moduleDataScope base latest public source
+                                                |> Result.andThen (declareTypes "" source)
                                                 |> Result.andThen
-                                                    (\( operators, coreGroups ) ->
-                                                        let
-                                                            libraryScope =
-                                                                restrictTypes (coreTypes ++ tuples) dataContext
-                                                        in
-                                                        List.foldl (\library -> Result.andThen (lowerLibrary libraryScope operators library))
-                                                            (Ok ( Dict.empty, [] ))
-                                                            (List.reverse reversedPlans)
+                                                    (\context ->
+                                                        prepareFunctions context 0 source
                                                             |> Result.andThen
-                                                                (\( public, libraryGroups ) ->
-                                                                    lowerApplication True dataContext operators public source entryLifts functions
-                                                                        |> Result.map (\( _, groups ) -> assemble usesRecords dataContext (groups ++ libraryGroups ++ coreGroups) exports)
+                                                                (\functions ->
+                                                                    Result.map2 (\exports _ -> exports) (selectExports functions source) (publicTypes context source)
+                                                                        |> Result.andThen
+                                                                            (\exports ->
+                                                                                lowerApplication True context operators public source entryLifts functions
+                                                                                    |> Result.map (\( _, groups ) -> assemble usesRecords context (groups ++ dependencyGroups) exports)
+                                                                            )
                                                                 )
                                                     )
                                         )
@@ -331,13 +342,141 @@ restrictTypes allowed context =
     }
 
 
-importedFunctions : Dict String Functions -> Source -> Result Error Functions
+moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
+moduleDataScope base latest modules source =
+    let
+        add item current =
+            let
+                public =
+                    Dict.get item.name.text modules |> Maybe.map .types |> Maybe.withDefault Dict.empty
+
+                qualify name =
+                    item.qualifier.text ++ "." ++ name
+
+                qualifiedTypes =
+                    Dict.toList public |> List.map (Tuple.mapBoth qualify .info) |> Dict.fromList
+
+                qualifiedConstructors =
+                    Dict.values public
+                        |> List.concatMap (.constructors >> Dict.toList)
+                        |> List.map (Tuple.mapFirst qualify)
+                        |> Dict.fromList
+
+                types =
+                    current.types
+
+                expose selection scope =
+                    let
+                        name =
+                            selection.name
+
+                        localTypes =
+                            scope.types
+
+                        attach publicType =
+                            if selection.open && Dict.isEmpty publicType.constructors then
+                                Err (at name.span (item.name.text ++ " does not expose constructors of " ++ name.text))
+
+                            else if Dict.member name.text localTypes.variants then
+                                Err (at name.span ("Ambiguous imported type: " ++ name.text))
+
+                            else
+                                let
+                                    constructors =
+                                        if selection.open then
+                                            publicType.constructors
+
+                                        else
+                                            Dict.empty
+                                in
+                                case List.filter (\key -> Dict.member key scope.constructors) (Dict.keys constructors) of
+                                    collision :: _ ->
+                                        Err (at name.span ("Ambiguous imported constructor: " ++ collision))
+
+                                    [] ->
+                                        Ok
+                                            { scope
+                                                | types = { localTypes | variants = Dict.insert name.text publicType.info localTypes.variants }
+                                                , constructors = Dict.union constructors scope.constructors
+                                            }
+                    in
+                    Dict.get name.text public
+                        |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose type " ++ name.text))
+                        |> Result.andThen attach
+
+                qualified =
+                    { current
+                        | types = { types | variants = Dict.union qualifiedTypes types.variants }
+                        , constructors = Dict.union qualifiedConstructors current.constructors
+                    }
+            in
+            List.foldl (\itemType -> Result.andThen (expose itemType)) (Ok qualified) (List.reverse item.types)
+    in
+    List.foldl (\item -> Result.andThen (add item))
+        (Ok { base | catalog = latest.catalog, nextConstructor = latest.nextConstructor })
+        source.imports
+
+
+publicTypes : DataContext -> Source -> Result Error (Dict String PublicType)
+publicTypes context source =
+    let
+        declarations =
+            Dict.fromList (List.map (\decl -> ( decl.name.text, decl )) source.customTypes)
+
+        selected =
+            case source.exports of
+                All ->
+                    List.map (\decl -> { name = decl.name, open = True }) source.customTypes
+
+                Only _ ->
+                    source.exportedTypes
+
+        expose : TypeExposure -> Result Error (Maybe ( String, PublicType ))
+        expose item =
+            let
+                name =
+                    item.name
+
+                lookup =
+                    Dict.get name.text context.types.variants
+                        |> Result.fromMaybe (at name.span ("Exported type is not defined: " ++ name.text))
+            in
+            if Dict.member name.text declarations then
+                lookup
+                    |> Result.map
+                        (\info ->
+                            Just
+                                ( name.text
+                                , { info = info
+                                  , constructors =
+                                        if item.open then
+                                            Dict.get info.identity context.catalog |> Maybe.withDefault [] |> Dict.fromList
+
+                                        else
+                                            Dict.empty
+                                  }
+                                )
+                        )
+
+            else if not item.open && Dict.member name.text context.types.aliases then
+                -- The entry may expose aliases to Elm without exporting them to the host.
+                Ok Nothing
+
+            else
+                Err (at name.span ("Exported type is not defined: " ++ name.text))
+    in
+    unique "type export" (List.map (\item -> ( item.name, () )) selected)
+        |> Result.andThen (\_ -> traverse expose selected)
+        |> Result.map (List.filterMap identity >> Dict.fromList)
+
+
+importedFunctions : Dict String ModuleExports -> Source -> Result Error Functions
 importedFunctions modules source =
     let
         add item names =
             let
                 public =
-                    Dict.get item.name.text modules |> Maybe.withDefault Dict.empty
+                    Dict.get item.name.text modules |> Maybe.map .functions |> Maybe.withDefault Dict.empty
 
                 qualified =
                     Dict.toList public
@@ -358,39 +497,58 @@ importedFunctions modules source =
     List.foldl (\item -> Result.andThen (add item)) (Ok Dict.empty) source.imports
 
 
-lowerLibrary : DataContext -> Functions -> ModulePlan -> ( Dict String Functions, List (List IndexedFunction) ) -> Result Error ( Dict String Functions, List (List IndexedFunction) )
-lowerLibrary context operators plan ( modules, lowered ) =
+lowerLibrary : DataContext -> Functions -> ModulePlan -> ( Dict String ModuleExports, DataContext, List (List IndexedFunction) ) -> Result Error ( Dict String ModuleExports, DataContext, List (List IndexedFunction) )
+lowerLibrary base operators plan ( modules, latest, lowered ) =
     let
         source =
             plan.source
 
         checkData =
-            -- shortcut: library data declarations need per-module type and constructor identities.
-            case List.map .name source.customTypes ++ List.map .name source.recordAliases of
+            -- shortcut: record alias helpers still use entry-local identities.
+            case List.map .name source.recordAliases of
                 name :: _ ->
-                    Err (at name.span "Imported modules cannot declare custom types or record aliases yet")
+                    Err (at name.span "Imported modules cannot declare record aliases yet")
 
                 [] ->
                     Ok ()
     in
     checkData
-        |> Result.andThen (\_ -> prepareFunctions context plan.start source)
-        |> Result.andThen (lowerApplication False context operators modules source plan.lifts)
+        |> Result.andThen (\_ -> moduleDataScope base latest modules source)
+        |> Result.andThen (declareTypes (source.name.text ++ ".") source)
         |> Result.andThen
-            (\( inferred, groups ) ->
-                let
-                    expose name =
-                        Dict.get name.text inferred
-                            |> Result.fromMaybe (at name.span ("Export is not defined: " ++ name.text))
-                in
-                unique "export" (List.map (\name -> ( name, name )) (exportNames source))
-                    |> Result.andThen (\names -> traverse (\( name, token ) -> expose token |> Result.map (Tuple.pair name)) (Dict.toList names))
-                    |> Result.map (\public -> ( Dict.insert source.name.text (Dict.fromList public) modules, groups ++ lowered ))
+            (\context ->
+                prepareFunctions context plan.start source
+                    |> Result.andThen (lowerApplication False context operators modules source plan.lifts)
+                    |> Result.andThen
+                        (\( inferred, groups ) ->
+                            Result.map2
+                                (\functions types ->
+                                    ( Dict.insert source.name.text { functions = functions, types = types } modules
+                                    , context
+                                    , groups ++ lowered
+                                    )
+                                )
+                                (publicFunctions source inferred)
+                                (publicTypes context source)
+                        )
             )
         |> Result.mapError (inModule source.name.text)
 
 
-lowerApplication : Bool -> DataContext -> Functions -> Dict String Functions -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
+publicFunctions : Source -> Functions -> Result Error Functions
+publicFunctions source functions =
+    let
+        expose name =
+            Dict.get name.text functions
+                |> Result.fromMaybe (at name.span ("Export is not defined: " ++ name.text))
+                |> Result.map (Tuple.pair name.text)
+    in
+    unique "export" (List.map (\name -> ( name, () )) (exportNames source))
+        |> Result.andThen (\_ -> traverse expose (exportNames source))
+        |> Result.map Dict.fromList
+
+
+lowerApplication : Bool -> DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
 lowerApplication isEntry context operators modules source lifts functions =
     importedFunctions modules source
         |> Result.andThen
@@ -540,69 +698,131 @@ builtinTuple ( name, arity ) =
     { name = name, params = params, variants = [ { name = name, fields = List.map (\param -> TypeRef param []) params } ] }
 
 
-collectDataContext : Int -> List CustomType -> List CustomType -> List RecordAlias -> Result Error DataContext
-collectDataContext allocatorIndex declarations coreTypes aliases =
+typeInfo : String -> CustomType -> TypeInfo
+typeInfo prefix decl =
+    { arity = List.length decl.params, identity = prefix ++ decl.name.text }
+
+
+collectConstructors : TypeContext -> TypeInfo -> CustomType -> Result Error (List ( Name, Constructor ))
+collectConstructors visible info decl =
     let
-        types =
-            coreTypes ++ declarations
+        params =
+            List.map .text decl.params
 
-        typeInfo decl =
-            { arity = List.length decl.params, constructors = List.map (.name >> .text) decl.variants }
+        variant tag item =
+            traverse (resolveKind visible (\name -> List.member name params)) item.fields
+                |> Result.map (\fields -> ( item.name, { owner = info.identity, params = params, tag = tag, fields = fields, index = 0 } ))
+    in
+    unique "type parameter" (List.map (\param -> ( param, () )) decl.params)
+        |> Result.andThen (\_ -> traverse identity (List.indexedMap variant decl.variants))
 
+
+registerConstructors : Dict String Constructor -> DataContext -> DataContext
+registerConstructors declarations context =
+    let
+        indexed =
+            Dict.toList declarations
+                |> List.indexedMap (\offset ( name, constructor ) -> ( name, { constructor | index = context.nextConstructor + offset } ))
+
+        catalog =
+            List.foldr
+                (\( name, constructor ) -> Dict.update constructor.owner (Maybe.withDefault [] >> (::) ( name, constructor ) >> Just))
+                context.catalog
+                (List.sortBy (Tuple.second >> .tag) indexed)
+    in
+    { context
+        | constructors = Dict.union (Dict.fromList indexed) context.constructors
+        , catalog = catalog
+        , nextConstructor = context.nextConstructor + List.length indexed
+    }
+
+
+baseDataContext : Int -> List CustomType -> List CustomType -> Result Error DataContext
+baseDataContext allocatorIndex coreTypes tuples =
+    let
         variants =
-            List.map (\decl -> ( decl.name.text, typeInfo decl )) types |> Dict.fromList
+            List.map (\decl -> ( decl.name.text, typeInfo "" decl )) (coreTypes ++ tuples) |> Dict.fromList
 
-        collect visible decl =
-            let
-                params =
-                    List.map .text decl.params
-
-                variant tag item =
-                    traverse (resolveKind visible (\name -> List.member name params)) item.fields
-                        |> Result.map (\fields -> ( item.name, { owner = decl.name.text, params = params, tag = tag, fields = fields, index = 0 } ))
-            in
-            unique "type parameter" (List.map (\param -> ( param, () )) decl.params)
-                |> Result.andThen (\_ -> traverse identity (List.indexedMap variant decl.variants))
+        context =
+            { variants = variants, aliases = Dict.empty }
 
         collectCore decl =
-            collect { variants = Dict.singleton decl.name.text (typeInfo decl), aliases = Dict.empty } decl
+            let
+                info =
+                    typeInfo "" decl
+            in
+            collectConstructors { variants = Dict.singleton decl.name.text info, aliases = Dict.empty } info decl
                 |> Result.mapError (.message >> coreError decl.name.text)
+    in
+    Result.map2 (++) (traverse collectCore coreTypes) (traverse (\decl -> collectConstructors context (typeInfo "" decl) decl) tuples)
+        |> Result.andThen (List.concat >> unique "constructor")
+        |> Result.map
+            (\constructors ->
+                registerConstructors constructors
+                    { constructors = Dict.empty
+                    , types = context
+                    , catalog = Dict.empty
+                    , nextConstructor = allocatorIndex + 1
+                    , allocatorIndex = allocatorIndex
+                    }
+            )
+
+
+declareTypes : String -> Source -> DataContext -> Result Error DataContext
+declareTypes prefix source outer =
+    let
+        aliases =
+            source.recordAliases
+
+        declarations =
+            source.customTypes
+
+        names =
+            List.map .name declarations ++ List.map .name aliases
 
         checkType name =
             if List.member name.text [ "Int", "Bool", "List" ] then
                 Err (at name.span ("Cannot redefine built-in type: " ++ name.text))
 
+            else if Dict.member name.text outer.types.variants then
+                Err (at name.span ("Duplicate custom type: " ++ name.text))
+
             else
                 Ok ()
 
         context =
-            { variants = variants, aliases = Dict.fromList (List.map (\alias_ -> ( alias_.name.text, alias_ )) aliases) }
+            { variants = Dict.union (Dict.fromList (List.map (\decl -> ( decl.name.text, typeInfo prefix decl )) declarations)) outer.types.variants
+            , aliases = Dict.fromList (List.map (\alias_ -> ( alias_.name.text, alias_ )) aliases)
+            }
 
-        validateAlias constructors alias_ =
-            if Dict.member alias_.name.text constructors then
-                Err (at alias_.name.span ("Duplicate constructor: " ++ alias_.name.text))
+        checkConstructor name constructors =
+            if Dict.member name.text constructors then
+                Err (at name.span ("Duplicate constructor: " ++ name.text))
 
             else
-                unique "type parameter" (List.map (\param -> ( param, () )) alias_.params)
-                    |> Result.andThen (\_ -> resolveKind context (\param -> List.any (.text >> (==) param) alias_.params) (TypeRef alias_.name (List.map (\param -> TypeRef param []) alias_.params)))
+                Ok ()
+
+        validateAlias constructors alias_ =
+            checkConstructor alias_.name constructors
+                |> Result.andThen (\_ -> unique "type parameter" (List.map (\param -> ( param, () )) alias_.params))
+                |> Result.andThen (\_ -> resolveKind context (\param -> List.any (.text >> (==) param) alias_.params) (TypeRef alias_.name (List.map (\param -> TypeRef param []) alias_.params)))
     in
-    traverse checkType (List.map .name declarations ++ List.map .name aliases)
-        |> Result.andThen (\_ -> unique "custom type" (List.map (\name -> ( name, () )) (List.map .name types ++ List.map .name aliases)))
-        |> Result.andThen (\_ -> Result.map2 (++) (traverse collectCore coreTypes) (traverse (collect context) declarations))
-        |> Result.andThen (List.concat >> unique "constructor")
+    traverse checkType names
+        |> Result.andThen (\_ -> unique "custom type" (List.map (\name -> ( name, () )) names))
+        |> Result.andThen (\_ -> traverse (\decl -> collectConstructors context (typeInfo prefix decl) decl) declarations)
+        |> Result.andThen
+            (\groups ->
+                let
+                    entries =
+                        List.concat groups
+                in
+                traverse (\( name, _ ) -> checkConstructor name outer.constructors) entries
+                    |> Result.andThen (\_ -> unique "constructor" entries)
+            )
         |> Result.andThen
             (\constructors ->
-                traverse (validateAlias constructors) aliases
-                    |> Result.map
-                        (\_ ->
-                            { constructors =
-                                Dict.toList constructors
-                                    |> List.indexedMap (\i ( name, constructor ) -> ( name, { constructor | index = allocatorIndex + 1 + i } ))
-                                    |> Dict.fromList
-                            , types = context
-                            , allocatorIndex = allocatorIndex
-                            }
-                        )
+                traverse (validateAlias (Dict.union constructors outer.constructors)) aliases
+                    |> Result.map (\_ -> registerConstructors constructors { outer | types = context })
             )
 
 
@@ -660,7 +880,7 @@ resolveType context expanding isParameter ref =
                             ( Just info, _ ) ->
                                 check info.arity
                                     |> Result.andThen (\_ -> traverse resolveRef args)
-                                    |> Result.map (Custom other)
+                                    |> Result.map (Custom info.identity)
 
                             ( _, Just alias_ ) ->
                                 if Set.member other expanding then
@@ -707,12 +927,12 @@ assemble usesRecords dataContext groups exports =
             { name = info.name, function = index, arity = List.length info.parameters }
 
         withArena =
-            if not usesRecords && List.isEmpty generated && Dict.isEmpty dataContext.constructors && not (List.any (.body >> callsIndirectly) compiled.functions) then
+            if not usesRecords && List.isEmpty generated && Dict.isEmpty dataContext.catalog && not (List.any (.body >> callsIndirectly) compiled.functions) then
                 compiled
 
             else
                 CustomRuntime.attach dataContext.allocatorIndex
-                    (Dict.values dataContext.constructors |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
+                    (Dict.values dataContext.catalog |> List.concat |> List.map Tuple.second |> List.sortBy .index |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
                     (List.map entry exports)
                     compiled
     in
@@ -1594,15 +1814,25 @@ resolveArms dataContext kind span arms =
                     missing =
                         namedConstructors dataContext kind
                             |> List.filter (\( _, constructor ) -> not (List.member constructor.tag seen))
-                            |> List.map Tuple.first
+
+                    visible =
+                        Dict.toList dataContext.constructors
+                            |> List.map (\( name, constructor ) -> ( constructor.index, name ))
+                            |> Dict.fromList
+
+                    spellings =
+                        List.filterMap (Tuple.second >> .index >> (\index -> Dict.get index visible)) missing
                 in
                 Err
                     (at span
                         (if List.isEmpty missing then
                             "Missing case branches: nested patterns do not cover every value"
 
+                         else if List.length spellings /= List.length missing then
+                            "Missing case branches: add a fallback pattern for hidden constructors"
+
                          else
-                            "Missing case branches: " ++ String.join ", " missing
+                            "Missing case branches: " ++ String.join ", " spellings
                         )
                     )
 
@@ -1617,10 +1847,7 @@ namedConstructors : DataContext -> Kind -> List ( String, Constructor )
 namedConstructors dataContext kind =
     case kind of
         Custom owner _ ->
-            Dict.get owner dataContext.types.variants
-                |> Maybe.map .constructors
-                |> Maybe.withDefault []
-                |> List.filterMap (\name -> Dict.get name dataContext.constructors |> Maybe.map (Tuple.pair name))
+            Dict.get owner dataContext.catalog |> Maybe.withDefault []
 
         _ ->
             []
