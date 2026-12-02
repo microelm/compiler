@@ -397,11 +397,14 @@ readBasics source =
             |> Result.andThen (\_ -> check ( "++", [ "right", "5" ], "append" ))
             |> Result.andThen
                 (\target ->
-                    if usesKernel "Utils" target source then
-                        verifyPipeDefinitions |> Result.andThen (\_ -> verifyComposition)
+                    if not (usesKernel "Utils" target source) then
+                        Err { message = "Expected append to use Elm.Kernel.Utils.append" }
+
+                    else if not (usesKernel "Basics" "modBy" source && String.contains "\nmodBy : Int -> Int -> Int\n" source && List.member "modBy" (String.words (String.replace "," " " header))) then
+                        Err { message = "Expected the upstream modBy export and kernel binding" }
 
                     else
-                        Err { message = "Expected append to use Elm.Kernel.Utils.append" }
+                        verifyPipeDefinitions |> Result.andThen (\_ -> verifyComposition)
                 )
 
     else
@@ -1953,19 +1956,8 @@ lowerCall expected functions scope name args target =
                 checkArgumentsWith Dict.empty specialize functions scope name target.params applied
                     |> Result.map
                         (\( substitutions, values ) ->
-                            let
-                                value =
-                                    emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
-                            in
-                            case target.invocation of
-                                DirectHelper key helper ->
-                                    { value
-                                        | lifted =
-                                            indexedFunction key arity { kind = target.kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] } :: value.lifted
-                                    }
-
-                                _ ->
-                                    value
+                            emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
+                                |> linkDirectHelper target
                         )
         in
         if count <= arity then
@@ -1979,6 +1971,23 @@ lowerCall expected functions scope name args target =
 
                 _ ->
                     Err (arityError name arity count)
+
+
+linkDirectHelper : CallTarget -> Typed -> Typed
+linkDirectHelper target value =
+    case target.invocation of
+        DirectHelper key helper ->
+            let
+                arity =
+                    List.length target.params
+            in
+            { value
+                | lifted =
+                    indexedFunction key arity { kind = target.kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] } :: value.lifted
+            }
+
+        _ ->
+            value
 
 
 applyReturned : Kind -> Functions -> Scope -> Name -> List Expr -> Typed -> Result Error Typed
@@ -2062,10 +2071,12 @@ lowerPartial expected functions scope name args target remaining =
             in
             if Kind.isResolved kind then
                 Ok
-                    { closure
-                        | localLimit = List.foldl (.localLimit >> max) closure.localLimit values
-                        , lifted = closure.lifted ++ List.concatMap .lifted values
-                    }
+                    (linkDirectHelper target
+                        { closure
+                            | localLimit = List.foldl (.localLimit >> max) closure.localLimit values
+                            , lifted = closure.lifted ++ List.concatMap .lifted values
+                        }
+                    )
 
             else
                 Err (at name.span ("Partial application needs a known remaining function type: " ++ name.text))
@@ -3202,7 +3213,7 @@ resolveGlobal functions dataContext name =
                                 }
 
                         Nothing ->
-                            case textPrimitive dataContext name.text of
+                            case builtinFunction dataContext name.text of
                                 Just target ->
                                     Ok target
 
@@ -3214,8 +3225,8 @@ resolveGlobal functions dataContext name =
                                         Err (at name.span ("Unknown name: " ++ name.text))
 
 
-textPrimitive : DataContext -> String -> Maybe CallTarget
-textPrimitive context name =
+builtinFunction : DataContext -> String -> Maybe CallTarget
+builtinFunction context name =
     let
         primitive qualifier argument kind invocation =
             if not (Set.member qualifier context.importedQualifiers) then
@@ -3225,6 +3236,32 @@ textPrimitive context name =
                 Nothing
     in
     case name of
+        "modBy" ->
+            if context.basics then
+                Just
+                    { params = [ Integer, Integer ]
+                    , kind = Integer
+                    , environment = []
+                    , invocation =
+                        DirectHelper (runtimeHelperKey context 3)
+                            { locals = 1
+                            , body =
+                                [ Wasm.LocalGet 1, Wasm.LocalGet 0, Wasm.I64RemS, Wasm.LocalTee 2, Wasm.I64Eqz
+                                , Wasm.If (Type.ResultBlock Type.I64)
+                                    [ CustomRuntime.int 0 ]
+                                    -- A nonzero remainder takes the sign of the modulus.
+                                    [ Wasm.LocalGet 2, Wasm.LocalGet 0, Wasm.I64Xor, CustomRuntime.int 0, Wasm.I64LtS
+                                    , Wasm.If (Type.ResultBlock Type.I64)
+                                        [ Wasm.LocalGet 2, Wasm.LocalGet 0, Wasm.I64Add ]
+                                        [ Wasm.LocalGet 2 ]
+                                    ]
+                                ]
+                            }
+                    }
+
+            else
+                Nothing
+
         "String.length" ->
             primitive "String" Text Integer (Direct CustomRuntime.loadTag)
 

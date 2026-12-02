@@ -590,6 +590,26 @@ orSkip n = if n >= 0 || loop n then 1 else 0
     assert.throws(() => exports.orSkip(-1), /call stack/i);
 });
 
+test('Basics.modBy uses the modulus sign and traps on zero', async () => {
+    const { exports } = await instantiate(`module Demo exposing (modulo, byteOf, wide)
+modulo modulus n = modBy modulus n
+
+byteOf n =
+    let
+        low = modBy 256
+    in
+    low n
+
+wide = modBy 10 4294967295
+`);
+    for (const [modulus, n, expected] of [[4, -5, 3], [-4, 5, -3], [-4, -5, -1], [-4, 8, 0]]) {
+        assert.equal(exports.modulo(modulus, n), expected);
+    }
+    assert.equal(exports.byteOf(-1), 255);
+    assert.equal(exports.wide(), 5);
+    assert.throws(() => exports.modulo(0, 5), WebAssembly.RuntimeError);
+});
+
 test('indented boolean operators preserve precedence and short-circuiting', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 never : Int -> Bool
