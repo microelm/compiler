@@ -118,6 +118,7 @@ type alias CallTarget =
 
 type Invocation
     = Direct (List Instruction)
+    | DirectHelper Int { locals : Int, body : List Instruction }
     | Indirect
 
 
@@ -1779,9 +1780,8 @@ lowerComposition expected functions scope forward left right =
                 ++ callUnary firstField
                 ++ callUnary secondField
 
-        -- The named adapter indices are strictly below the allocator index.
         key =
-            -(4 * (scope.dataContext.allocatorIndex + firstField) + 3)
+            runtimeHelperKey scope.dataContext firstField
 
         finish param a b =
             case b.kind of
@@ -1821,6 +1821,13 @@ lowerComposition expected functions scope forward left right =
             )
 
 
+{-| Reserve the part of the named-adapter key range above all source function indices.
+-}
+runtimeHelperKey : DataContext -> Int -> Int
+runtimeHelperKey context helper =
+    -(4 * (context.allocatorIndex + helper) + 3)
+
+
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
 emitCall nextSlot kind prefix suffix arguments =
     { kind = kind
@@ -1851,7 +1858,19 @@ lowerCall expected functions scope name args target =
                 checkArguments functions scope name target.params applied
                     |> Result.map
                         (\( substitutions, values ) ->
-                            emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
+                            let
+                                value =
+                                    emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
+                            in
+                            case target.invocation of
+                                DirectHelper key helper ->
+                                    { value
+                                        | lifted =
+                                            indexedFunction key arity { kind = target.kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] } :: value.lifted
+                                    }
+
+                                _ ->
+                                    value
                         )
         in
         if count <= arity then
@@ -1897,6 +1916,9 @@ callSuffix target environment =
     case target.invocation of
         Direct instructions ->
             instructions
+
+        DirectHelper key _ ->
+            [ Wasm.Call key ]
 
         Indirect ->
             List.concat environment ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect (1 + List.length target.params) 0 ]
@@ -3043,7 +3065,7 @@ resolveGlobal functions dataContext name =
                                 }
 
                         Nothing ->
-                            case textPrimitive dataContext.importedQualifiers name.text of
+                            case textPrimitive dataContext name.text of
                                 Just target ->
                                     Ok target
 
@@ -3055,22 +3077,25 @@ resolveGlobal functions dataContext name =
                                         Err (at name.span ("Unknown name: " ++ name.text))
 
 
-textPrimitive : Set String -> String -> Maybe CallTarget
-textPrimitive imported name =
+textPrimitive : DataContext -> String -> Maybe CallTarget
+textPrimitive context name =
     let
-        primitive qualifier argument instruction =
-            if not (Set.member qualifier imported) then
-                Just { params = [ argument ], kind = Integer, environment = [], invocation = Direct instruction }
+        primitive qualifier argument kind invocation =
+            if not (Set.member qualifier context.importedQualifiers) then
+                Just { params = [ argument ], kind = kind, environment = [], invocation = invocation }
 
             else
                 Nothing
     in
     case name of
         "String.length" ->
-            primitive "String" Text CustomRuntime.loadTag
+            primitive "String" Text Integer (Direct CustomRuntime.loadTag)
+
+        "String.fromInt" ->
+            primitive "String" Integer Text (DirectHelper (runtimeHelperKey context 2) (CustomRuntime.formatInt context.allocatorIndex))
 
         "Char.toCode" ->
-            primitive "Char" Character []
+            primitive "Char" Character Integer (Direct [])
 
         _ ->
             Nothing

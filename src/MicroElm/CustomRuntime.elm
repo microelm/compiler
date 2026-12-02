@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, int, loadField, loadTag, storeField, storeTag, stringLiteral, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, formatInt, int, loadField, loadTag, storeField, storeTag, stringLiteral, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -166,6 +166,68 @@ appendStrings allocatorIndex slot =
         ++ [ LocalGet leftBytes, I32WrapI64, I32Add ]
         ++ payload right
         ++ [ LocalGet rightBytes, I32WrapI64, MemoryCopy 0 0, LocalGet result ]
+
+
+{-| Format a signed i64 as decimal, using an unsigned magnitude so even the minimum fits.
+-}
+formatInt : Int -> { locals : Int, body : List Instruction }
+formatInt allocatorIndex =
+    let
+        magnitude =
+            1
+
+        width =
+            2
+
+        result =
+            3
+
+        cursor =
+            4
+
+        negative =
+            [ LocalGet 0, int 0, I64LtS ]
+
+        shiftDigit slot =
+            [ LocalGet slot, int 10, I64DivU, LocalTee slot, I64Eqz, BrIf 1, Br 0 ]
+
+        countDigits =
+            [ Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet width, int 1, I64Add, LocalSet width ] ++ shiftDigit cursor)
+                ]
+            ]
+
+        writeDigits =
+            [ Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet result, LocalGet cursor, int 8, I64Mul, I64Add, I32WrapI64
+                     , LocalGet magnitude, int 10, I64RemU, int 48, I64Add, storeTag
+                     , LocalGet cursor, int 1, I64Sub, LocalSet cursor
+                     ]
+                        ++ shiftDigit magnitude
+                    )
+                ]
+            ]
+    in
+    { locals = 4
+    , body =
+        negative
+            ++ [ If (Type.ResultBlock Type.I64) [ int 0, LocalGet 0, I64Sub ] [ LocalGet 0 ]
+               , LocalTee magnitude, LocalSet cursor
+               ]
+            ++ countDigits
+            ++ [ LocalGet width ]
+            ++ negative
+            ++ [ I64ExtendI32U, I64Add, LocalTee cursor, int 1, I64Add, int 8, I64Mul
+               , Call allocatorIndex, LocalTee result, I32WrapI64, LocalGet cursor, storeTag
+               ]
+            ++ writeDigits
+            ++ negative
+            ++ [ If Type.EmptyBlock [ LocalGet result, I32WrapI64, int 45, storeField 0 ] []
+               , LocalGet result
+               ]
+    }
 
 
 allocator : Int -> Core.Function

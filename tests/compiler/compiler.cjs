@@ -409,6 +409,19 @@ codes = Char.toCode '🚀' + Char.toCode '\u{1F680}' + Char.toCode '\'' + Char.t
     assert.equal(instance.exports.codes(), 2 * 0x1F680 + 39 + 92 + 9);
 });
 
+test('String.fromInt formats signed and unsigned magnitudes without overflowing', async () => {
+    const { exports } = await instantiate(`module Demo exposing (width, unsigned, min64)
+import Bitwise
+
+width n = String.length (String.fromInt n)
+unsigned n = width (Bitwise.shiftRightZfBy 0 n)
+min64 = width (0 - (2147483648 * 4294967296))
+`);
+    assert.deepEqual([0, 9, 10, -1, -100, -2147483648].map(exports.width), [1, 1, 2, 2, 4, 11]);
+    assert.equal(exports.unsigned(-1), 10);
+    assert.equal(exports.min64(), 20);
+});
+
 test('string append joins dynamic UTF-16 values, including across arena growth', async () => {
     const { exports } = await instantiate(`module Demo exposing (join, grow)
 join n = String.length (choose n ++ "" ++ ("🚀" ++ choose (n + 1)))
