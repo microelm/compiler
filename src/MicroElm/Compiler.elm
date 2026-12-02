@@ -1,4 +1,4 @@
-module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport, compile)
+module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport, compile, compileWithModules)
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
@@ -53,7 +53,6 @@ type alias DataContext =
     { constructors : Dict String Constructor
     , types : TypeContext
     , allocatorIndex : Int
-    , helperNamespace : Int
     }
 
 
@@ -72,6 +71,7 @@ type alias Scope =
     , dataContext : DataContext
     , names : Set String
     , nextSlot : Int
+    , functionIndex : Int
     }
 
 
@@ -97,16 +97,21 @@ type Invocation
 
 
 compile : CoreSources -> String -> Result Error Artifact
-compile core source =
+compile core =
+    compileWithModules core []
+
+
+compileWithModules : CoreSources -> List { name : String, source : String } -> String -> Result Error Artifact
+compileWithModules core applicationModules source =
     Result.map2 Tuple.pair
         (Parser.parsePrelude core.prelude
             |> Result.mapError (\error -> problem "Core" Nothing ("Prelude.elm: " ++ error.message))
         )
-        (Parser.parse source
-            |> Result.mapError (\error -> { stage = "Parse", message = error.message, offset = Just error.position, endOffset = Nothing })
+        (parseSource source
+            |> Result.andThen (\entry -> loadImports applicationModules entry |> Result.map (Tuple.pair entry))
         )
         |> Result.andThen
-            (\( imports, parsed ) ->
+            (\( imports, ( parsed, libraries ) ) ->
                 let
                     modules =
                         List.map (\item -> ( item.name, item.source )) core.modules |> Dict.fromList
@@ -117,7 +122,7 @@ compile core source =
                             |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
                     listModule =
-                        if not parsed.usesLists then
+                        if not (List.any .usesLists (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
@@ -132,7 +137,7 @@ compile core source =
                             |> traverse (\name -> load (Parser.parseCoreData name) name)
                 in
                 Result.map2 Tuple.pair listModule dataModules
-                    |> Result.andThen (\( list, types ) -> lower parsed list types)
+                    |> Result.andThen (\( list, types ) -> lower parsed libraries list types)
             )
         |> Result.andThen
             (\( mod, exports ) ->
@@ -140,6 +145,84 @@ compile core source =
                     |> Result.map (\bytes -> { bytes = bytes, exports = exports })
                     |> Result.mapError (problem "Encode" Nothing)
             )
+
+
+parseSource : String -> Result Error Source
+parseSource source =
+    Parser.parse source
+        |> Result.mapError (\error -> { stage = "Parse", message = error.message, offset = Just error.position, endOffset = Nothing })
+
+
+inModule : String -> Error -> Error
+inModule name error =
+    { error | message = name ++ ".elm: " ++ error.message }
+
+
+loadImports : List { name : String, source : String } -> Source -> Result Error (List Source)
+loadImports inputs entry =
+    let
+        supplied =
+            Dict.fromList (List.map (\item -> ( item.name, item.source )) inputs)
+
+        walk active current root state =
+            let
+                located result =
+                    if root then
+                        result
+
+                    else
+                        Result.mapError (inModule current.name.text) result
+
+                visit dependency (( seen, _ ) as existing) =
+                    let
+                        name =
+                            dependency.name
+
+                        load =
+                            Dict.get name.text supplied
+                                |> Result.fromMaybe (at name.span ("Missing module: " ++ name.text))
+                                |> located
+                                |> Result.andThen (\text -> parseSource text |> Result.mapError (inModule name.text))
+                                |> Result.andThen
+                                    (\parsed ->
+                                        if parsed.name.text == name.text then
+                                            Ok parsed
+
+                                        else
+                                            Err (inModule name.text (at parsed.name.span ("Expected module " ++ name.text ++ ", got " ++ parsed.name.text)))
+                                    )
+                    in
+                    if Set.member name.text active then
+                        Err (at name.span ("Cyclic module import: " ++ name.text)) |> located
+
+                    else if Set.member name.text seen then
+                        Ok existing
+
+                    else
+                        load
+                            |> Result.andThen (\parsed -> walk (Set.insert name.text active) parsed False existing)
+                            |> Result.map (Tuple.mapFirst (Set.insert name.text))
+            in
+            Result.map2 (\_ _ -> ())
+                (unique "module import" (List.map (\item -> ( item.name, () )) current.imports))
+                (unique "import qualifier" (List.map (\item -> ( item.qualifier, () )) current.imports))
+                |> located
+                |> Result.andThen (\_ -> List.foldl (\dependency -> Result.andThen (visit dependency)) (Ok state) current.imports)
+                |> Result.map
+                    (\( seen, ordered ) ->
+                        if root then
+                            ( seen, ordered )
+
+                        else
+                            ( seen, current :: ordered )
+                    )
+    in
+    if Dict.size supplied /= List.length inputs then
+        Err (problem "Compile" Nothing "Duplicate supplied module name")
+
+    else
+        walk (Set.singleton entry.name.text) entry True ( Set.empty, [] )
+            |> Result.map (Tuple.second >> List.reverse)
 
 
 problem : String -> Maybe Span -> String -> Error
@@ -157,32 +240,52 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : Source -> Maybe Source -> List CustomType -> Result Error ( Core.Module, List FunctionExport )
-lower source core importedTypes =
+lower : Source -> List Source -> Maybe Source -> List CustomType -> Result Error ( Core.Module, List FunctionExport )
+lower source libraries core importedTypes =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
     else
         let
+            appSources =
+                source :: libraries
+
             appCount =
-                List.length source.definitions
+                List.sum (List.map (.definitions >> List.length) appSources)
 
             coreCount =
                 core |> Maybe.map (.definitions >> List.length) |> Maybe.withDefault 0
 
-            appLifts =
+            entryLifts =
                 localIndices (appCount + coreCount) source
 
+            plan library ( nextFunction, nextLift, reversed ) =
+                let
+                    lifts =
+                        localIndices nextLift library
+                in
+                ( nextFunction + List.length library.definitions, nextLift + Dict.size lifts, { source = library, start = nextFunction, lifts = lifts } :: reversed )
+
+            ( _, coreLiftStart, reversedPlans ) =
+                List.foldl plan ( List.length source.definitions, appCount + coreCount + Dict.size entryLifts, [] ) libraries
+
             coreLifts =
-                core |> Maybe.map (localIndices (appCount + coreCount + Dict.size appLifts)) |> Maybe.withDefault Dict.empty
+                core |> Maybe.map (localIndices coreLiftStart) |> Maybe.withDefault Dict.empty
 
             coreTypes =
                 (core |> Maybe.map .customTypes |> Maybe.withDefault []) ++ importedTypes
 
-            appTypes =
-                source.customTypes ++ List.map builtinTuple source.tuples
+            tuples =
+                List.concatMap .tuples appSources
+                    |> List.map (\( name, arity ) -> ( arity, ( name, arity ) ))
+                    |> Dict.fromList
+                    |> Dict.values
+                    |> List.map builtinTuple
+
+            usesRecords =
+                List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
         in
-        collectDataContext (appCount + coreCount + Dict.size appLifts + Dict.size coreLifts) appTypes coreTypes source.recordAliases
+        collectDataContext (coreLiftStart + Dict.size coreLifts) (source.customTypes ++ tuples) coreTypes source.recordAliases
             |> Result.andThen
                 (\dataContext ->
                     prepareFunctions dataContext 0 source
@@ -195,15 +298,92 @@ lower source core importedTypes =
                                                 |> Result.andThen
                                                     (\( operators, coreGroups ) ->
                                                         let
-                                                            inferred =
-                                                                inferPrivateFunctions dataContext operators source functions
+                                                            libraryScope =
+                                                                restrictTypes (coreTypes ++ tuples) dataContext
                                                         in
-                                                        traverse (lowerFunction (Dict.union operators inferred) appLifts dataContext) (List.sortBy .index (Dict.values inferred))
-                                                            |> Result.map (\groups -> assemble (source.usesRecords || (Maybe.map .usesRecords core == Just True)) dataContext (groups ++ coreGroups) exports)
+                                                        List.foldl (\library -> Result.andThen (lowerLibrary libraryScope operators library))
+                                                            (Ok ( Dict.empty, [] ))
+                                                            (List.reverse reversedPlans)
+                                                            |> Result.andThen
+                                                                (\( public, libraryGroups ) ->
+                                                                    lowerApplication True dataContext (Dict.union operators (qualifiedImports public source)) source entryLifts functions
+                                                                        |> Result.map (\( _, groups ) -> assemble usesRecords dataContext (groups ++ libraryGroups ++ coreGroups) exports)
+                                                                )
                                                     )
                                         )
                             )
                 )
+
+
+type alias ModulePlan =
+    { source : Source, start : Int, lifts : Dict Int Int }
+
+
+restrictTypes : List CustomType -> DataContext -> DataContext
+restrictTypes allowed context =
+    let
+        names =
+            Set.fromList (List.map (.name >> .text) allowed)
+    in
+    { context
+        | types = { variants = Dict.filter (\name _ -> Set.member name names) context.types.variants, aliases = Dict.empty }
+        , constructors = Dict.filter (\_ constructor -> Set.member constructor.owner names) context.constructors
+    }
+
+
+qualifiedImports : Dict String Functions -> Source -> Functions
+qualifiedImports modules source =
+    source.imports
+        |> List.concatMap
+            (\item ->
+                Dict.get item.name.text modules
+                    |> Maybe.withDefault Dict.empty
+                    |> Dict.toList
+                    |> List.map (Tuple.mapFirst (\name -> item.qualifier.text ++ "." ++ name))
+            )
+        |> Dict.fromList
+
+
+lowerLibrary : DataContext -> Functions -> ModulePlan -> ( Dict String Functions, List (List IndexedFunction) ) -> Result Error ( Dict String Functions, List (List IndexedFunction) )
+lowerLibrary context operators plan ( modules, lowered ) =
+    let
+        source =
+            plan.source
+
+        checkData =
+            -- shortcut: library data declarations need per-module type and constructor identities.
+            case List.map .name source.customTypes ++ List.map .name source.recordAliases of
+                name :: _ ->
+                    Err (at name.span "Imported modules cannot declare custom types or record aliases yet")
+
+                [] ->
+                    Ok ()
+    in
+    checkData
+        |> Result.andThen (\_ -> prepareFunctions context plan.start source)
+        |> Result.andThen (lowerApplication False context (Dict.union operators (qualifiedImports modules source)) source plan.lifts)
+        |> Result.andThen
+            (\( inferred, groups ) ->
+                let
+                    expose name =
+                        Dict.get name.text inferred
+                            |> Result.fromMaybe (at name.span ("Export is not defined: " ++ name.text))
+                in
+                unique "export" (List.map (\name -> ( name, name )) (exportNames source))
+                    |> Result.andThen (\names -> traverse (\( name, token ) -> expose token |> Result.map (Tuple.pair name)) (Dict.toList names))
+                    |> Result.map (\public -> ( Dict.insert source.name.text (Dict.fromList public) modules, groups ++ lowered ))
+            )
+        |> Result.mapError (inModule source.name.text)
+
+
+lowerApplication : Bool -> DataContext -> Functions -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
+lowerApplication isEntry context imported source lifts functions =
+    let
+        inferred =
+            inferPrivateFunctions isEntry context imported source functions
+    in
+    traverse (lowerFunction (Dict.union imported inferred) lifts context) (List.sortBy .index (Dict.values inferred))
+        |> Result.map (Tuple.pair inferred)
 
 
 localIndices : Int -> Source -> Dict Int Int
@@ -229,11 +409,11 @@ prepareFunctions dataContext start source =
             )
 
 
-inferPrivateFunctions : DataContext -> Functions -> Source -> Functions -> Functions
-inferPrivateFunctions dataContext operators source defaults =
+inferPrivateFunctions : Bool -> DataContext -> Functions -> Source -> Functions -> Functions
+inferPrivateFunctions isEntry dataContext operators source defaults =
     let
         fixed =
-            Set.fromList (List.map .text (exportNames source) ++ List.map (Tuple.first >> .text) source.signatures)
+            Set.fromList (List.map .text (if isEntry then exportNames source else []) ++ List.map (Tuple.first >> .text) source.signatures)
 
         candidates =
             Dict.filter (\name _ -> not (Set.member name fixed)) defaults
@@ -297,17 +477,18 @@ lowerCore dataContext liftIndices start core =
 
         Just source ->
             let
-                ownTypes =
-                    Set.fromList (List.map (.name >> .text) source.customTypes)
-
                 scope =
-                    { dataContext
-                        | types = { variants = Dict.filter (\name _ -> Set.member name ownTypes) dataContext.types.variants, aliases = Dict.empty }
-                        , constructors = Dict.filter (\_ constructor -> Set.member constructor.owner ownTypes) dataContext.constructors
-                        , helperNamespace = 1
-                    }
+                    restrictTypes source.customTypes dataContext
+
+                checked =
+                    case source.imports of
+                        dependency :: _ ->
+                            Err (at dependency.name.span "The trusted List module cannot import application modules")
+
+                        [] ->
+                            prepareFunctions scope start source
             in
-            prepareFunctions scope start source
+            checked
                 |> Result.andThen
                     (\functions ->
                         source.consOperator
@@ -399,7 +580,6 @@ collectDataContext allocatorIndex declarations coreTypes aliases =
                                     |> Dict.fromList
                             , types = context
                             , allocatorIndex = allocatorIndex
-                            , helperNamespace = 0
                             }
                         )
             )
@@ -698,6 +878,7 @@ lowerFunction functions liftIndices dataContext { index, definition, signature }
                     , dataContext = dataContext
                     , names = Set.fromList (Dict.keys locals)
                     , nextSlot = paramCount
+                    , functionIndex = index
                     }
                     definition.body
             )
@@ -954,9 +1135,9 @@ lowerPartial expected functions scope name args target remaining =
                         ++ List.map Wasm.LocalGet (List.range 1 (arity - 1))
                         ++ callSuffix target savedEnvironment
 
-                -- The source offset identifies this call site; core and application offsets can overlap.
+                -- Pair the source offset with a unique function index, including across modules.
                 key =
-                    -(4 * (2 * name.span.start + scope.dataContext.helperNamespace + 1))
+                    -(4 * (name.span.start * scope.dataContext.allocatorIndex + scope.functionIndex + 1))
 
                 closure =
                     generatedCallback scope key kind arity (target.environment ++ List.map .code values)
@@ -1921,7 +2102,11 @@ resolveGlobal functions dataContext name =
                                 }
 
                         Nothing ->
-                            Err (at name.span ("Unknown name: " ++ name.text))
+                            if String.contains "." name.text then
+                                Err (at name.span ("Unknown or unexposed name: " ++ name.text))
+
+                            else
+                                Err (at name.span ("Unknown name: " ++ name.text))
 
 
 prefixOperator : String -> Maybe Instruction

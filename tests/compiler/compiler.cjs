@@ -11,12 +11,16 @@ const listCore = readCore('List.elm');
 const preludeCore = readCore('Prelude.elm');
 const coreData = ['Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
-function compile(source, list = listCore, prelude = preludeCore, data = coreData) {
+function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
     return new Promise(resolve => {
         const modules = [{ name: 'List', source: list }, ...data];
         const worker = Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
         worker.ports.compiled.subscribe(resolve);
-        worker.ports.compileSource.send(source);
+        if (applicationModules) {
+            worker.ports.compileModules.send({ entry: source, modules: applicationModules });
+        } else {
+            worker.ports.compileSource.send(source);
+        }
     });
 }
 
@@ -42,6 +46,79 @@ test('workbench examples compile and export directly callable Wasm functions', a
     const exports = await instantiate(read('workbench/exports.txt'));
     assert.deepEqual(Object.keys(exports.exports), ['adjust']);
     assert.equal(exports.exports.adjust(47), 42);
+});
+
+test('qualified imports link transitive application modules without exporting library functions', async () => {
+    const source = `module Demo exposing (answer)
+import Math.Offset as O
+import Shared.Shift
+
+answer base = O.add (Shared.Shift.identity base) 2
+`;
+    const artifact = await compile(source, listCore, preludeCore, coreData, [
+        { name: 'Math.Offset', source: `module Math.Offset exposing (add)
+import Shared.Shift as S
+
+add : Int -> Int -> Int
+add base delta = hidden [S.identity base, delta]
+
+hidden : List Int -> Int
+hidden values =
+    case values of
+        x :: y :: _ -> x + y
+        _ -> 0
+` },
+        { name: 'Shared.Shift', source: `module Shared.Shift exposing (..)
+identity x = x
+` },
+    ]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual(artifact.exports, [{ name: 'answer', parameters: ['base'] }]);
+    assert.equal(instance.exports.answer(40), 42);
+});
+
+test('libraries keep separate closure indices, private definitions and source offsets', async () => {
+    const library = (name, operator) => ({ name, source: `module ${name} exposing (run)
+run n =
+    let
+        helper a b = n + a ${operator} b
+        staged = helper 2
+    in
+    staged 3
+` });
+    const artifact = await compile(`module Demo exposing (answer)
+import A
+import B
+
+answer n = A.run n - B.run n
+`, listCore, 'module Prelude exposing (..)', [], [library('A', '+'), library('B', '-')]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.answer(40), 6);
+    assert.equal(instance.exports.answer(-40), 6);
+});
+
+test('module diagnostics locate missing imports, cycles, duplicate aliases and private references', async () => {
+    const entry = body => `module Demo exposing (answer)\n${body}`;
+    const lib = (name, body) => ({ name, source: `module ${name} exposing (value)\n${body}` });
+    const a = lib('A', 'value = 1\nhidden = 2');
+    const b = lib('B', 'value = 2');
+    for (const [source, modules, message, token, location = source] of [
+        [entry('import Missing\nanswer = 0'), [], 'Missing module: Missing', 'Missing'],
+        [entry('import A\nanswer = A.hidden'), [a], 'Unknown or unexposed name: A.hidden', 'A.hidden'],
+        [entry('import A as X\nimport B as X\nanswer = 0'), [a, b], 'Duplicate import qualifier: X', 'X'],
+        [entry('import A\nanswer = 0'), [lib('A', 'import B\nvalue = 1'), lib('B', 'import A\nvalue = 2')], 'B.elm: Cyclic module import: A', 'A', lib('B', 'import A\nvalue = 2').source],
+        [entry('import A\nanswer = A.value'), [{ name: 'A', source: b.source }], 'Expected module A, got B', 'B', b.source],
+        [entry('import A\nanswer = A.value'), [lib('A', 'value = hidden'), lib('B', 'value = 2\nhidden = 2')], 'A.elm: value: Unknown name: hidden', 'hidden', lib('A', 'value = hidden').source],
+    ]) {
+        const { error, bytes } = await compile(source, listCore, preludeCore, coreData, modules);
+        assert.equal(error?.stage, 'Compile', JSON.stringify(error));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(location.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
 });
 
 test('runs historical examples supported by the integer subset', async () => {

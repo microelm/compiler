@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), RecordAlias, Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Import, Name, Operator(..), Pattern(..), RecordAlias, Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -15,7 +15,9 @@ type alias Name =
 
 
 type alias Source =
-    { exports : Exports
+    { name : Name
+    , imports : List Import
+    , exports : Exports
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
@@ -25,6 +27,10 @@ type alias Source =
     , usesLists : Bool
     , consOperator : Maybe Name
     }
+
+
+type alias Import =
+    { name : Name, qualifier : Name }
 
 
 type alias CustomType =
@@ -113,15 +119,17 @@ type Operator
 grammar : String
 grammar =
     """
-File          <- Gap Header Gap Declaration* (!. / {expectedDeclaration})
+File          <- Gap Header Gap Import* Declaration* (!. / {expectedDeclaration})
 Prelude       <- Gap ModuleHeader '(' Gap '..' Gap ')' Gap (PreludeImport Gap)* (!. / {unsupportedPreludeImport})
 PreludeImport <- 'import' Gap1 <Upper> {importModule} Gap1 'exposing' Gap '(' Gap (ListExposure / OpenType) Gap ')' H LineComment? (Eol / !.)
 ListExposure  <- 'List' Gap ',' Gap '(' Gap '::' Gap ')' {listImport}
 OpenType      <- <Upper> {openType} AllConstructors
 AllConstructors <- Gap '(' Gap '..' Gap ')'
 CoreData      <- Gap 'module' Gap1 <Upper> {coreName} Gap1 'exposing' Gap '(' Gap <Upper> {coreName} AllConstructors Gap ')' Gap CustomType Gap !.
-Header        <- ModuleHeader '(' Gap Exports Gap ')'
-ModuleHeader  <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap
+Header        <- 'module' Gap1 <ModuleName> {moduleName} Gap1 'exposing' Gap '(' Gap Exports Gap ')'
+ModuleHeader  <- 'module' Gap1 ModuleName Gap1 'exposing' Gap
+ModuleName    <- Upper ('.' Upper)*
+Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export}
 Declaration   <- &{topLevel} (RecordAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
@@ -164,9 +172,10 @@ Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
 Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
 Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
-Application   <- (<(Name / ConstructorName)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
+Qualified     <- ModuleName '.' Name
+Application   <- (<(Qualified / Name / ConstructorName)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
 Atom          <- Primary ('.' <Name> {fieldAccess})*
-Primary       <- Group / ListExpr / RecordExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName / '.' Name)> {reference}
+Primary       <- Group / ListExpr / RecordExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorName / '.' Name)> {reference}
 RecordExpr    <- <'{'> {recordStart} Gap ((<Name> {updateBase} Gap '|' Gap) RecordFields / RecordFields?) '}' {recordEnd}
 RecordFields  <- ExprField (',' Gap ExprField)*
 ExprField     <- <Name> {fieldName} Gap '=' Gap Expr {exprField} Gap
@@ -230,6 +239,8 @@ type alias RecordFrame a =
 
 type alias State =
     { all : Bool
+    , moduleName : Name
+    , imports : List Import
     , exports : List Name
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
@@ -265,6 +276,8 @@ type alias State =
 initial : State
 initial =
     { all = False
+    , moduleName = { text = "", span = { start = 0, end = 0 } }
+    , imports = []
     , exports = []
     , definitions = []
     , signatures = []
@@ -401,7 +414,9 @@ parseWithTrust trusted source =
         |> Result.andThen (\parsedRules -> Peg.parseLocated parsedRules { initial | trusted = trusted } (action source lines) (predicate lines) source)
         |> Result.map
             (\state ->
-                { exports =
+                { name = state.moduleName
+                , imports = List.reverse state.imports
+                , exports =
                     if state.all then
                         All
 
@@ -600,6 +615,23 @@ action source lines event value offset state =
             { start = token.start, base = Nothing, fields = [] }
     in
     case event of
+        "moduleName" ->
+            Ok { state | moduleName = name }
+
+        "importName" ->
+            Ok { state | imports = { name = name, qualifier = name } :: state.imports }
+
+        "importAlias" ->
+            case state.imports of
+                entry :: rest ->
+                    Ok { state | imports = { entry | qualifier = name } :: rest }
+
+                [] ->
+                    Err "Missing import module name"
+
+        "expectedImportEnd" ->
+            Err "Expected the end of the import; only qualified imports are supported"
+
         "exportAll" ->
             Ok { state | all = True }
 
