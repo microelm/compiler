@@ -756,6 +756,20 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('hexadecimal literals share the exact Int range and arithmetic of decimal literals', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer, maximum, minimum)
+answer = 0xAb - 0x7f + (-0x2)
+maximum = 0x1FFFFFFFFFFFFF - 9007199254740990
+minimum = -0x80000000
+`);
+    assert.equal(exports.answer(), 42);
+    assert.equal(exports.maximum(), 1);
+    assert.equal(exports.minimum(), -2147483648);
+    const { error } = await compile('module Demo exposing (answer)\nanswer = 0x20000000000000');
+    assert.equal(error?.stage, 'Parse');
+    assert.match(error.message, /exact range/);
+});
+
 test('wide Int values survive calls, captures, and storage without widening the host ABI', async () => {
     const { exports } = await instantiate(`module Demo exposing (inspect, limits, wrapped, signedInput)
 import Bitwise

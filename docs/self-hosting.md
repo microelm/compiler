@@ -69,4 +69,4 @@ Pipes now work for named calls, including indented chains. Existing tuple and co
 
 ## Next
 
-Bring up the unchanged PEG evaluator (`Peg.Parse`), then grammar parsing and `MicroElm.Compiler.compile`. A true second generation must rebuild the compiler source bundle itself, not just compile a fixture; that will need a way to transfer sources and artifacts without exporting Elm pointers.
+Bring up the unchanged PEG evaluator (`Peg.Parse`), then grammar parsing and `MicroElm.Compiler.compile`. Separately, a probe of `Wasm.Core.encode Core.empty` now parses the hexadecimal Wasm magic bytes before stopping at a list item’s `if`/`else` alignment (`src/Wasm/Core.elm:149:11`). A true second generation must rebuild the compiler source bundle itself, not just compile a fixture; that will need a way to transfer sources and artifacts without exporting Elm pointers.

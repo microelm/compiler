@@ -220,11 +220,12 @@ Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOp
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
 ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
-Value         <- Application / <'-' [0-9]+> {integer} / Atom
+Value         <- Application / <'-' IntegerDigits> {integer} / Atom
+IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
 Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (Gap1 &{callArgIndent} Atom {callArg})* {callEnd}
 Atom          <- Primary ('.' <Name> {fieldAccess})*
-Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 TripleQuote   <- '\"\"\"'
 TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}
 CharacterLiteral <- <"'" (Escape / !("'" / '\\\\' / Eol) .)* "'"> {character} / &"'" {invalidChar}
@@ -989,16 +990,40 @@ action source lines event value offset state =
                     else
                         value
 
-                -- The grammar guarantees decimal digits. Stop accumulating once out of range.
+                hexadecimal =
+                    String.startsWith "0x" digits
+
+                ( radix, payload ) =
+                    if hexadecimal then
+                        ( 16, String.dropLeft 2 digits )
+
+                    else
+                        ( 10, digits )
+
+                digitValue digit =
+                    let
+                        code =
+                            Char.toCode digit
+                    in
+                    if code <= 57 then
+                        code - 48
+
+                    else if code <= 70 then
+                        code - 55
+
+                    else
+                        code - 87
+
+                -- The grammar guarantees valid digits. Stop accumulating once out of range.
                 step digit total =
                     if total > limit then
                         total
 
                     else
-                        10 * total + (Char.toCode digit - 48)
+                        radix * total + digitValue digit
 
                 magnitude =
-                    String.foldl step 0 digits
+                    String.foldl step 0 payload
             in
             if magnitude > limit then
                 Err "Integer literals must be within the exact range ±9007199254740991"
