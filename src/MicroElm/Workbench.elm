@@ -9,7 +9,7 @@ port compileSource : (String -> msg) -> Sub msg
 port compiled : { bytes : List Int, exports : List Compiler.FunctionExport, error : Maybe Compiler.Error } -> Cmd msg
 
 
-main : Program String String String
+main : Program Compiler.CoreSources Compiler.CoreSources String
 main =
     Platform.worker
         { init = \core -> ( core, Cmd.none )
@@ -18,7 +18,7 @@ main =
         }
 
 
-compile : String -> String -> Cmd msg
+compile : Compiler.CoreSources -> String -> Cmd msg
 compile core source =
     case Compiler.compile core source of
         Ok artifact ->

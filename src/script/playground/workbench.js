@@ -127,9 +127,13 @@ async function init() {
         showError('Compiler load', 'Build the playground with make build and serve the build directory.');
         return;
     }
-    const core = await fetch('core/List.elm');
-    if (!core.ok) throw new Error(`Could not load core/List.elm (${core.status}).`);
-    const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: await core.text() });
+    const loadCore = async name => {
+        const response = await fetch(`core/${name}.elm`);
+        if (!response.ok) throw new Error(`Could not load core/${name}.elm (${response.status}).`);
+        return response.text();
+    };
+    const [prelude, list] = await Promise.all(['Prelude', 'List'].map(loadCore));
+    const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: { prelude, list } });
     let pendingSource;
     worker.ports.compiled.subscribe(result => {
         compile.disabled = example.disabled = false;

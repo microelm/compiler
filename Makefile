@@ -13,6 +13,7 @@ SRCS := $(shell find $(SRC)/MicroElm -name 'V*.elm')
 OBJS := ${subst $(SRC), $(BUILD_DIR), $(SRCS:.elm=.html)}
 SCRIPTS := ${subst $(SRC), $(BUILD_DIR), $(shell find $(SRC)/script -name '*.css' -or -name '*.js')}
 EXAMPLES := ${subst $(SRC), $(BUILD_DIR), $(shell find $(SRC)/examples -name '*.json'  -or -name '*.txt')}
+CORE_FILES := $(addprefix $(BUILD_DIR)/core/, Prelude.elm List.elm)
 PEG_SRCS := $(shell find deps/elm-peg/src -name '*.elm')
 WORKBENCH_SRCS := $(addprefix $(SRC)/MicroElm/, Workbench.elm Compiler.elm Parser.elm Bindings.elm CustomRuntime.elm Kind.elm Patterns.elm) \
 	$(SRC)/Wasm/Core.elm $(wildcard $(SRC)/Wasm/Core/*.elm) $(PEG_SRCS) elm.json
@@ -24,7 +25,7 @@ reactor:
 	@cd $(SRC)
 	@$(ELM) reactor --port=$(PORT)
 
-build: $(OBJS) $(SCRIPTS) $(EXAMPLES) $(BUILD_DIR)/core/List.elm $(BUILD_DIR)/MicroElm/Workbench.js $(BUILD_DIR)/playground.html $(BUILD_DIR)/index.html
+build: $(OBJS) $(SCRIPTS) $(EXAMPLES) $(CORE_FILES) $(BUILD_DIR)/MicroElm/Workbench.js $(BUILD_DIR)/playground.html $(BUILD_DIR)/index.html
 	@echo Done
 
 $(BUILD_DIR)/index.html: $(SRC)/workbench.html

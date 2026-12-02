@@ -1,4 +1,4 @@
-module MicroElm.Compiler exposing (Artifact, Error, FunctionExport, compile)
+module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport, compile)
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
@@ -10,6 +10,10 @@ import Set exposing (Set)
 import Wasm.Core as Core exposing (External(..))
 import Wasm.Core.Instruction as Wasm exposing (Instruction)
 import Wasm.Core.Type as Type
+
+
+type alias CoreSources =
+    { prelude : String, list : String }
 
 
 type alias Error =
@@ -81,19 +85,27 @@ type alias CallTarget =
     { params : List Kind, kind : Kind, prefix : List Instruction, instruction : Instruction }
 
 
-compile : String -> String -> Result Error Artifact
-compile coreSource source =
-    Parser.parse source
-        |> Result.mapError (\error -> { stage = "Parse", message = error.message, offset = Just error.position, endOffset = Nothing })
+compile : CoreSources -> String -> Result Error Artifact
+compile core source =
+    Result.map2 Tuple.pair
+        (Parser.parsePrelude core.prelude
+            |> Result.mapError (\error -> problem "Core" Nothing ("Prelude.elm: " ++ error.message))
+        )
+        (Parser.parse source
+            |> Result.mapError (\error -> { stage = "Parse", message = error.message, offset = Just error.position, endOffset = Nothing })
+        )
         |> Result.andThen
-            (\parsed ->
-                if parsed.usesLists then
-                    Parser.parseCore coreSource
+            (\( importsList, parsed ) ->
+                if not parsed.usesLists then
+                    lower parsed Nothing
+
+                else if importsList then
+                    Parser.parseCore core.list
                         |> Result.mapError (\error -> problem "Core" Nothing ("List.elm: " ++ error.message))
                         |> Result.andThen (lower parsed << Just)
 
                 else
-                    lower parsed Nothing
+                    Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
             )
         |> Result.andThen
             (\( mod, exports ) ->

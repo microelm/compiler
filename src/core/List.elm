@@ -1,4 +1,4 @@
-module Core.List exposing (..)
+module List exposing (..)
 
 -- Trusted MicroElm source, not a stock Elm application module.
 type List a

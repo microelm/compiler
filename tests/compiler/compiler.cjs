@@ -6,11 +6,13 @@ const { Elm } = require(path.resolve(process.argv[2]));
 
 const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', file), 'utf8');
 
-const listCore = fs.readFileSync(path.join(__dirname, '../../src/core/List.elm'), 'utf8');
+const readCore = file => fs.readFileSync(path.join(__dirname, '../../src/core', file), 'utf8');
+const listCore = readCore('List.elm');
+const preludeCore = readCore('Prelude.elm');
 
-function compile(source, core = listCore) {
+function compile(source, list = listCore, prelude = preludeCore) {
     return new Promise(resolve => {
-        const worker = Elm.MicroElm.Workbench.init({ flags: core });
+        const worker = Elm.MicroElm.Workbench.init({ flags: { prelude, list } });
         worker.ports.compiled.subscribe(resolve);
         worker.ports.compileSource.send(source);
     });
@@ -593,6 +595,27 @@ answer =
 `);
     assert.deepEqual(Object.keys(exports), ['answer']);
     assert.equal(exports.answer(), 42);
+});
+
+test('the prelude supplies default imports without changing application offsets', async () => {
+    const source = read('workbench/lists.txt');
+    const disabled = preludeCore.replace('import List exposing', '-- import List exposing');
+    const missing = await compile(source, listCore, disabled);
+    assert.equal(missing.error?.stage, 'Compile');
+    assert.match(missing.error.message, /require a List import in Prelude\.elm/);
+    assert.deepEqual(missing.bytes, []);
+
+    const unrelated = await compile(read('workbench/answer.txt'), '', disabled);
+    assert.equal(unrelated.error, null);
+
+    const unsupported = await compile(source, listCore, preludeCore.replace('-- import Maybe', 'import Maybe'));
+    assert.equal(unsupported.error?.stage, 'Core');
+    assert.match(unsupported.error.message, /^Prelude\.elm:/);
+
+    const invalid = 'module Demo exposing (answer)\nanswer = missing :: []';
+    const padded = await compile(invalid, listCore, '\n-- Separate source file\n\n' + preludeCore);
+    assert.equal(padded.error?.offset, invalid.indexOf('missing'));
+    assert.equal(padded.error?.endOffset, invalid.indexOf('missing') + 'missing'.length);
 });
 
 test('list diagnostics reject mixed elements, invalid tails, and missing patterns', async () => {

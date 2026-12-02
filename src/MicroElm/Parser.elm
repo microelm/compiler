@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parsePrelude, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -103,7 +103,10 @@ grammar : String
 grammar =
     """
 File          <- Gap Header Gap Declaration* (!. / {expectedDeclaration})
-Header        <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap '(' Gap Exports Gap ')'
+Prelude       <- Gap ModuleHeader '(' Gap '..' Gap ')' Gap (PreludeImport Gap)* (!. / {unsupportedPreludeImport})
+PreludeImport <- 'import' Gap1 'List' Gap1 'exposing' Gap '(' Gap 'List' Gap ',' Gap '(' Gap '::' Gap ')' Gap ')' {listImport} H LineComment? (Eol / !.)
+Header        <- ModuleHeader '(' Gap Exports Gap ')'
+ModuleHeader  <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export}
 Declaration   <- &{topLevel} (CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
@@ -256,6 +259,27 @@ initial =
 rules : Result Peg.Error Peg.Grammar
 rules =
     Peg.fromString grammar
+
+
+parsePrelude : String -> Result Peg.Error Bool
+parsePrelude source =
+    let
+        importList event _ imported =
+            case event of
+                "listImport" ->
+                    if imported then
+                        Err "Duplicate List import"
+
+                    else
+                        Ok True
+
+                _ ->
+                    Err "The prelude only supports 'import List exposing (List, (::))' for now"
+    in
+    rules
+        -- Prelude is the entry rule when parsing the imports-only file.
+        |> Result.map (List.filter (Tuple.first >> (/=) "File"))
+        |> Result.andThen (\preludeRules -> Peg.parse preludeRules False importList (\_ _ state -> ( False, state )) source)
 
 
 parse : String -> Result Peg.Error Source
