@@ -53,6 +53,7 @@ type alias DataContext =
     { constructors : Dict String Constructor
     , types : TypeContext
     , allocatorIndex : Int
+    , helperNamespace : Int
     }
 
 
@@ -87,7 +88,12 @@ type alias LetSetup =
 
 
 type alias CallTarget =
-    { params : List Kind, kind : Kind, prefix : List Instruction, suffix : List Instruction }
+    { params : List Kind, kind : Kind, environment : List (List Instruction), invocation : Invocation }
+
+
+type Invocation
+    = Direct Instruction
+    | Indirect
 
 
 compile : CoreSources -> String -> Result Error Artifact
@@ -298,6 +304,7 @@ lowerCore dataContext liftIndices start core =
                     { dataContext
                         | types = { variants = Dict.filter (\name _ -> Set.member name ownTypes) dataContext.types.variants, aliases = Dict.empty }
                         , constructors = Dict.filter (\_ constructor -> Set.member constructor.owner ownTypes) dataContext.constructors
+                        , helperNamespace = 1
                     }
             in
             prepareFunctions scope start source
@@ -392,6 +399,7 @@ collectDataContext allocatorIndex declarations coreTypes aliases =
                                     |> Dict.fromList
                             , types = context
                             , allocatorIndex = allocatorIndex
+                            , helperNamespace = 0
                             }
                         )
             )
@@ -586,8 +594,8 @@ linkFunctionTable generated mod =
         }
 
 
-{-| Lowering keys indirect calls by arity. Generated callback references carry
-negative helper keys, resolved to table slots once all functions are known.
+{-| Lowering keys indirect calls by arity. References and direct calls to generated
+helpers carry negative keys, resolved after ordinary functions and runtime helpers.
 -}
 linkCallbackInstructions : Int -> Dict Int Int -> List Instruction -> Dict Int Int -> ( List Instruction, Dict Int Int )
 linkCallbackInstructions base helperIndices instructions indices =
@@ -608,6 +616,9 @@ linkCallbackInstructions base helperIndices instructions indices =
 
                 Wasm.RefFunc key ->
                     ( (Dict.get key helperIndices |> Maybe.map Wasm.I32Const |> Maybe.withDefault instruction) :: reversed, known )
+
+                Wasm.Call key ->
+                    ( (Dict.get key helperIndices |> Maybe.map Wasm.Call |> Maybe.withDefault instruction) :: reversed, known )
 
                 Wasm.If block yes no ->
                     let
@@ -779,13 +790,13 @@ lowerWithExpected expected functions scope expr =
                             lowerAliasCallback scope expected name alias_
 
                         else
-                            lowerRecordConstructor functions scope name args alias_
+                            lowerRecordConstructor expected functions scope name args alias_
 
                     Nothing ->
                         let
                             direct () =
                                 resolve functions scope name (List.length args)
-                                    |> Result.andThen (lowerCall functions scope name args)
+                                    |> Result.andThen (lowerCall expected functions scope name args)
                         in
                         if List.isEmpty args then
                             case namedCallback functions scope name of
@@ -880,17 +891,111 @@ emitCall nextSlot kind prefix suffix arguments =
     }
 
 
-lowerCall : Functions -> Scope -> Name -> List Expr -> CallTarget -> Result Error Typed
-lowerCall functions scope name args target =
-    checkArguments functions scope name target.params args
-        |> Result.map
-            (\( substitutions, values ) ->
-                emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) target.prefix target.suffix values
+lowerCall : Kind -> Functions -> Scope -> Name -> List Expr -> CallTarget -> Result Error Typed
+lowerCall expected functions scope name args target =
+    let
+        count =
+            List.length args
+
+        remaining =
+            List.drop count target.params
+    in
+    if count > 0 && not (List.isEmpty remaining) then
+        lowerPartial expected functions scope name args target remaining
+
+    else
+        checkArguments functions scope name target.params args
+            |> Result.map
+                (\( substitutions, values ) ->
+                    emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
+                )
+
+
+callSuffix : CallTarget -> List (List Instruction) -> List Instruction
+callSuffix target environment =
+    case target.invocation of
+        Direct instruction ->
+            [ instruction ]
+
+        Indirect ->
+            List.concat environment ++ [ CustomRuntime.loadTag, Wasm.CallIndirect (1 + List.length target.params) 0 ]
+
+
+lowerPartial : Kind -> Functions -> Scope -> Name -> List Expr -> CallTarget -> List Kind -> Result Error Typed
+lowerPartial expected functions scope name args target remaining =
+    let
+        provided =
+            List.take (List.length args) target.params
+
+        -- Slot zero in the adapter is the closure pointer; its fields start with the target environment.
+        captures =
+            List.length target.environment
+
+        captured index =
+            [ Wasm.LocalGet 0, CustomRuntime.loadField index ]
+
+        savedEnvironment =
+            List.indexedMap (\index _ -> captured index) target.environment
+
+        arity =
+            1 + List.length remaining
+
+        signature =
+            Function remaining target.kind
+
+        finish substitutions values =
+            let
+                kind =
+                    Kind.instantiate substitutions signature
+
+                code =
+                    List.concat savedEnvironment
+                        ++ List.concat (List.indexedMap (\index _ -> captured (captures + index)) values)
+                        ++ List.map Wasm.LocalGet (List.range 1 (arity - 1))
+                        ++ callSuffix target savedEnvironment
+
+                -- The source offset identifies this call site; core and application offsets can overlap.
+                key =
+                    -(4 * (2 * name.span.start + scope.dataContext.helperNamespace + 1))
+
+                closure =
+                    generatedCallback scope key kind arity (target.environment ++ List.map .code values)
+                        { kind = target.kind, code = code, localLimit = arity, lifted = [] }
+            in
+            if Kind.isResolved kind then
+                Ok
+                    { closure
+                        | localLimit = List.foldl (.localLimit >> max) closure.localLimit values
+                        , lifted = closure.lifted ++ List.concatMap .lifted values
+                    }
+
+            else
+                Err (at name.span ("Partial application needs a known remaining function type: " ++ name.text))
+
+        contextual =
+            case expected of
+                Function _ _ ->
+                    Kind.constrain signature expected Dict.empty
+                        |> Result.fromMaybe (typeMismatch name.span expected signature)
+
+                _ ->
+                    Ok Dict.empty
+    in
+    contextual
+        |> Result.andThen
+            (\initial ->
+                checkArgumentsFrom initial functions { scope | nextSlot = scope.nextSlot + 1 } name provided args
+                    |> Result.andThen (\( substitutions, values ) -> finish substitutions values)
             )
 
 
 checkArguments : Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
-checkArguments functions scope name params args =
+checkArguments =
+    checkArgumentsFrom Dict.empty
+
+
+checkArgumentsFrom : Dict String Kind -> Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
+checkArgumentsFrom initial functions scope name params args =
     let
         check ( index, ( template, arg ) ) ( substitutions, checked ) =
             lowerWithExpected (Kind.instantiate substitutions template) functions scope arg
@@ -921,7 +1026,7 @@ checkArguments functions scope name params args =
                         List.map2 Tuple.pair params args |> List.indexedMap Tuple.pair |> List.partition needsContext
                 in
                 -- Resolve other arguments first, then restore source evaluation order.
-                List.foldl (\field -> Result.andThen (check field)) (Ok ( Dict.empty, [] )) (ordinary ++ contextual)
+                List.foldl (\field -> Result.andThen (check field)) (Ok ( initial, [] )) (ordinary ++ contextual)
             )
         |> Result.map (Tuple.mapSecond (List.sortBy Tuple.first >> List.map Tuple.second))
 
@@ -939,7 +1044,7 @@ lowerAccessorCallback scope expected field =
 
                             -- Accessor code depends only on the canonical field offset.
                             key =
-                                -(3 * index + 1)
+                                -(4 * index + 1)
                         in
                         generatedCallback scope key (Function [ Record fields ] kind) 2 []
                             { kind = kind, code = [ Wasm.LocalGet 1, CustomRuntime.loadField index ], localLimit = 2, lifted = [] }
@@ -968,20 +1073,7 @@ lowerAliasCallback scope expected name alias_ =
                                     Kind.instantiate substitutions signature
                             in
                             if Kind.isResolved specialized then
-                                let
-                                    arity =
-                                        1 + List.length fields
-
-                                    key =
-                                        -(3 * fieldIndex name.text scope.dataContext.types.aliases + 2)
-
-                                    load index ( field, kind ) =
-                                        ( field, { kind = kind, code = [ Wasm.LocalGet (index + 1) ], localLimit = arity, lifted = [] } )
-
-                                    body =
-                                        emitRecord { scope | nextSlot = arity } (List.indexedMap load fields)
-                                in
-                                Ok (generatedCallback scope key specialized arity [] body)
+                                Ok (generatedCallback scope (aliasHelperKey scope name) specialized (1 + List.length fields) [] (aliasHelperBody scope fields))
 
                             else
                                 Err (at name.span ("Record constructor " ++ name.text ++ " needs a concrete callback type"))
@@ -989,18 +1081,35 @@ lowerAliasCallback scope expected name alias_ =
             )
 
 
+aliasHelperKey : Scope -> Name -> Int
+aliasHelperKey scope name =
+    -(4 * fieldIndex name.text scope.dataContext.types.aliases + 2)
+
+
+aliasHelperBody : Scope -> List ( String, Kind ) -> Typed
+aliasHelperBody scope fields =
+    let
+        arity =
+            1 + List.length fields
+
+        load index ( field, kind ) =
+            ( field, { kind = kind, code = [ Wasm.LocalGet (index + 1) ], localLimit = arity, lifted = [] } )
+    in
+    emitRecord { scope | nextSlot = arity } (List.indexedMap load fields)
+
+
 {-| A function value is an arena pointer to a table index and its captures.
 Every indirect entry takes that pointer before the explicit arguments.
-Generated keys separate accessors, alias constructors, and named adapters.
+Generated keys separate accessors, alias constructors, named adapters, and partial calls.
 -}
-generatedCallback : Scope -> Int -> Kind -> Int -> List Local -> Typed -> Typed
+generatedCallback : Scope -> Int -> Kind -> Int -> List (List Instruction) -> Typed -> Typed
 generatedCallback scope key kind arity captures body =
     let
         slot =
             scope.nextSlot
 
-        store index local =
-            [ Wasm.LocalGet slot, Wasm.LocalGet local.index, CustomRuntime.storeField index ]
+        store index code =
+            [ Wasm.LocalGet slot ] ++ code ++ [ CustomRuntime.storeField index ]
     in
     { kind = kind
     , code =
@@ -1129,20 +1238,43 @@ recordConstructorFields types alias_ =
     traverse resolveField alias_.fields
 
 
-lowerRecordConstructor : Functions -> Scope -> Name -> List Expr -> RecordAlias -> Result Error Typed
-lowerRecordConstructor functions scope name args alias_ =
+lowerRecordConstructor : Kind -> Functions -> Scope -> Name -> List Expr -> RecordAlias -> Result Error Typed
+lowerRecordConstructor expected functions scope name args alias_ =
     recordConstructorFields scope.dataContext.types alias_
         |> Result.andThen
             (\fields ->
-                checkArguments functions { scope | nextSlot = scope.nextSlot + 1 } name (List.map Tuple.second fields) args
-                    |> Result.map
-                        (\( substitutions, values ) ->
-                            List.map2
-                                (\( field, template ) value -> ( field, { value | kind = Kind.instantiate substitutions template } ))
-                                fields
-                                values
-                                |> emitRecord scope
-                        )
+                let
+                    params =
+                        List.map Tuple.second fields
+
+                    remaining =
+                        List.drop (List.length args) params
+                in
+                if not (List.isEmpty args) && not (List.isEmpty remaining) then
+                    let
+                        key =
+                            aliasHelperKey scope name
+
+                        target =
+                            { params = params
+                            , kind = Record (Dict.fromList fields)
+                            , environment = [ [ Wasm.I32Const 0 ] ]
+                            , invocation = Direct (Wasm.Call key)
+                            }
+                    in
+                    lowerPartial expected functions scope name args target remaining
+                        |> Result.map (\partial -> { partial | lifted = indexedFunction key (1 + List.length fields) (aliasHelperBody scope fields) :: partial.lifted })
+
+                else
+                    checkArguments functions { scope | nextSlot = scope.nextSlot + 1 } name params args
+                        |> Result.map
+                            (\( substitutions, values ) ->
+                                List.map2
+                                    (\( field, template ) value -> ( field, { value | kind = Kind.instantiate substitutions template } ))
+                                    fields
+                                    values
+                                    |> emitRecord scope
+                            )
             )
 
 
@@ -1686,14 +1818,14 @@ resolve functions scope name argumentCount =
         Just local ->
             case ( argumentCount, local.kind ) of
                 ( 0, _ ) ->
-                    Ok { params = [], kind = local.kind, suffix = [ Wasm.LocalGet local.index ], prefix = [] }
+                    Ok { params = [], kind = local.kind, invocation = Direct (Wasm.LocalGet local.index), environment = [] }
 
                 ( _, Function params result ) ->
                     Ok
                         { params = params
                         , kind = result
-                        , suffix = [ Wasm.LocalGet local.index, CustomRuntime.loadTag, Wasm.CallIndirect (1 + List.length params) 0 ]
-                        , prefix = [ Wasm.LocalGet local.index ]
+                        , environment = [ [ Wasm.LocalGet local.index ] ]
+                        , invocation = Indirect
                         }
 
                 _ ->
@@ -1707,8 +1839,8 @@ resolve functions scope name argumentCount =
                             (\captures ->
                                 { params = local.params
                                 , kind = local.kind
-                                , suffix = [ Wasm.Call local.index ]
-                                , prefix = List.map (.index >> Wasm.LocalGet) captures
+                                , invocation = Direct (Wasm.Call local.index)
+                                , environment = List.map (.index >> Wasm.LocalGet >> List.singleton) captures
                                 }
                             )
 
@@ -1761,7 +1893,7 @@ functionValue scope name index params result captures =
                     ++ List.map Wasm.LocalGet (List.range 1 (arity - 1))
                     ++ [ Wasm.Call index ]
         in
-        Ok (generatedCallback scope (-3 * (index + 1)) kind arity captures { kind = result, code = code, localLimit = arity, lifted = [] })
+        Ok (generatedCallback scope (-(4 * index + 3)) kind arity (List.map (.index >> Wasm.LocalGet >> List.singleton) captures) { kind = result, code = code, localLimit = arity, lifted = [] })
 
     else
         Err (at name.span ("A callback needs a concrete signature" ++ (if name.text == "$lambda" then "" else ": " ++ name.text)))
@@ -1771,12 +1903,12 @@ resolveGlobal : Functions -> DataContext -> Name -> Result Error CallTarget
 resolveGlobal functions dataContext name =
     case prefixOperator name.text of
         Just instruction ->
-            Ok { params = [ Integer, Integer ], kind = Integer, suffix = [ instruction ], prefix = [] }
+            Ok { params = [ Integer, Integer ], kind = Integer, invocation = Direct instruction, environment = [] }
 
         Nothing ->
             case Dict.get name.text functions of
                 Just function ->
-                    Ok { params = function.signature.params, kind = function.signature.result, prefix = [], suffix = [ Wasm.Call function.index ] }
+                    Ok { params = function.signature.params, kind = function.signature.result, environment = [], invocation = Direct (Wasm.Call function.index) }
 
                 Nothing ->
                     case Dict.get name.text dataContext.constructors of
@@ -1784,8 +1916,8 @@ resolveGlobal functions dataContext name =
                             Ok
                                 { params = constructor.fields
                                 , kind = Custom constructor.owner (List.map Parameter constructor.params)
-                                , prefix = []
-                                , suffix = [ Wasm.Call constructor.index ]
+                                , environment = []
+                                , invocation = Direct (Wasm.Call constructor.index)
                                 }
 
                         Nothing ->

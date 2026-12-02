@@ -1,0 +1,10 @@
+module Demo exposing (answer)
+
+add left right =
+    left + right
+
+answer offset =
+    let
+        addOffset = add offset
+    in
+    addOffset 2

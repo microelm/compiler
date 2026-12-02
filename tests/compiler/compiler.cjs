@@ -593,6 +593,74 @@ test('lambda diagnostics point to bad parameters and bodies', async () => {
     }
 });
 
+test('partial application keeps independent bound arguments and can be staged through a callback', async () => {
+    const example = await instantiate(read('workbench/partial-application.txt'));
+    assert.equal(example.exports.answer(40), 42);
+
+    const artifact = await compile(`module Demo exposing (answer)
+apply : (Int -> Int) -> Int -> Int
+apply callback value = callback value
+
+make : Int -> (Int -> Int -> Int)
+make offset =
+    let
+        subtract x y = offset + x - y
+    in
+    subtract
+
+answer offset =
+    let
+        subtract = make offset
+        fromFive = subtract (let a = 5 in a)
+        other = subtract 9
+    in
+    apply fromFive 2 + other 4
+`, listCore, 'module Prelude exposing (..)', []);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual([17, 0, 17].map(instance.exports.answer), [42, 8, 42]);
+});
+
+test('partial calls preserve argument order and specialize polymorphic functions and constructors', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type alias Pair a = { second : a, first : a }
+type Item = Item Int Bool
+
+pick first second =
+    if second then first else 0
+
+keep : a -> b -> a
+keep saved ignored = saved
+
+forInt : Int -> (Bool -> Int)
+forInt n = keep n
+
+apply : (Int -> Int) -> Int -> Int
+apply callback n = callback n
+
+answer n =
+    let
+        buildPair = Pair n
+        pair = buildPair 1
+        buildItem = Item pair.second
+        choose chosen =
+            let
+                others = pick chosen
+            in
+            others True
+    in
+    case buildItem True of
+        Item value flag ->
+            if flag then
+                apply ((+) value) (choose pair.first + apply (keep 1) 0 + (let result = forInt 0 in result flag))
+            else
+                0
+`);
+    assert.equal(exports.answer(40), 42);
+    assert.equal(exports.answer(-2), 0);
+});
+
 test('an unused callback consumer validates even without any closure values', async () => {
     const artifact = await compile(`module Demo exposing (answer)
 apply : (Int -> Int) -> Int
@@ -608,7 +676,8 @@ test('callback diagnostics reject type mismatches, bad arity and unsupported ref
     const source = 'module Demo exposing (answer)\n';
     for (const [body, message, token] of [
         ['apply : (Int -> Int) -> Int -> Int\napply f x = f x\nnegate : Bool -> Bool\nnegate b = if b then False else True\nanswer = apply negate 1', 'Expected (Int -> Int), got (Bool -> Bool)', 'negate'],
-        ['apply : (Int -> Int -> Int) -> Int\napply f = f 1\nanswer = 0', 'f expects 2 argument(s), got 1', 'f'],
+        ['apply : (Int -> Int -> Int) -> Int\napply f = f 1\nanswer = 0', 'Expected Int, got (Int -> Int)', 'f 1'],
+        ['keep : a -> b -> a\nkeep x y = x\nanswer = let partial = keep 1 in 42', 'Partial application needs a known remaining function type', 'keep'],
         ['apply : (Int -> Int) -> Int\napply f = f 1\nidentity x = x\nanswer = apply identity', 'A callback needs a concrete signature: identity', 'identity'],
         ['answer : (Int -> Int) -> Int\nanswer f = f 1', 'Export answer must take and return only Int', 'answer'],
     ]) {
@@ -871,7 +940,7 @@ test('record diagnostics reject invalid fields, updates, alias uses and exports'
         ['answer = { missing | x = 1 }.x', 'Unknown name: missing', 'missing'],
         ['answer =\n    let r = { x = 1 } in { r | y = 2 }.x', 'Record has no field: y', 'y'],
         ['answer =\n    let r = { x = 1 } in { r | x = True }.x', 'Expected Int, got Bool', 'True'],
-        ['type alias Point = { x : Int, y : Int }\nanswer = (Point 1).x', 'Point expects 2 argument(s), got 1', 'Point'],
+        ['type alias Point = { x : Int, y : Int }\nanswer = (Point 1 2 3).x', 'Point expects 2 argument(s), got 3', 'Point'],
         ['type alias Pair a = { a1 : a, a2 : a }\nanswer = (Pair 1 True).a1', 'Expected Int, got Bool', 'True'],
         ['answer = get { y = 42 }\nget : { x : Int } -> Int\nget = .x', 'Expected { x : Int }, got { y : Int }', '{ y = 42 }'],
         ['type alias Bad = { bad : Bad }\nanswer = 0', 'Recursive record alias: Bad', 'Bad'],
@@ -1099,7 +1168,7 @@ test('validates case exhaustiveness, layout, fields, and the Int export ABI', as
         ['answer =\n    case NoChange of\n        NoChange ->\n        42', 'Parse', '42', 'Indent the branch expression'],
         ['type Wider = WithFields Int Missing\nanswer = 0', 'Compile', 'Missing', 'Unknown type: Missing'],
         ['type Tree = Leaf | Branch Int Tree Tree\nanswer = Branch 9 Leaf 42', 'Compile', '42', 'Expected Tree, got Int'],
-        ['type Tree = Leaf | Branch Int Tree Tree\nanswer = Branch 9 Leaf', 'Compile', 'Branch', 'expects 3 argument(s), got 2'],
+        ['type Tree = Leaf | Branch Int Tree Tree\nanswer = Branch 9 Leaf Leaf Leaf', 'Compile', 'Branch', 'expects 3 argument(s), got 4'],
         ['type Tree = Leaf | Branch Int Tree Tree\nanswer =\n    case Leaf of\n        Leaf -> 0\n        Branch _ child -> 1', 'Compile', 'Branch', 'needs 3 field patterns'],
         ['type Tree = Leaf | Branch Int Tree Tree\nanswer =\n    case Leaf of\n        Leaf -> 0\n        Branch field field _ -> 1', 'Compile', 'field', 'Pattern name shadows'],
         ['type Tree = Leaf\nanswer =\n    let\n        use : Tree -> Int\n        use current = 42\n    in\n    use 17', 'Compile', '17', 'Expected Tree, got Int'],
@@ -1179,10 +1248,10 @@ test('rejects duplicate, shadowed, cyclic and out-of-scope local names', async (
     assert.match(missingIn.error?.message, /Expected 'in'/);
 });
 
-test('rejects partial, unannotated recursive, or out-of-scope local calls with a source span', async () => {
+test('rejects arity errors, unannotated recursion, and out-of-scope local calls with a source span', async () => {
     const header = 'module Demo exposing (..)\n';
     for (const [body, startOf, token, message] of [
-        ['answer = let helper a b = a + b in helper 1', 'helper 1', 'helper', 'expects 2 argument(s), got 1'],
+        ['answer = let helper a b = a + b in helper 1 2 3', 'helper 1', 'helper', 'expects 2 argument(s), got 3'],
         ['answer = let helper a = a in helper', 'let helper a = a in helper', 'let helper a = a in helper', 'Expected Int, got (Int -> Int)'],
         ['answer = let helper a = helper a in 0', 'helper a in', 'helper', 'Recursive local function needs a type annotation'],
         ['first = let helper a = a in helper 1\nanswer = helper 2', 'helper 2', 'helper', 'Unknown name: helper'],

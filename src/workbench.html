@@ -37,6 +37,7 @@
                         <option value="higher-order">Higher-order functions: choose a callback</option>
                         <option value="closures">Closures: capture an offset</option>
                         <option value="lambdas">Lambdas: capture an offset</option>
+                        <option value="partial-application">Partial application: bind an argument</option>
                         <option value="nested-patterns">Nested patterns: fold two literals</option>
                         <option value="tuples">Tuples: return a value and offset</option>
                         <option value="records">Records: update a counter</option>
@@ -56,8 +57,8 @@
                 </div>
                 <details>
                     <summary>Supported Elm subset</summary>
-                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, fully applied calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Annotated local helpers can call themselves. Custom types can have type parameters and recursive fields. Private top-level functions can use type variables in explicit signatures. Match constructors, tuples, and lists with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
-                    <p>Pass named functions with concrete signatures (including local functions that capture values), <code>.field</code> accessors with a known closed record input, or record alias constructors as callbacks. Constructors take fields in declaration order; generic aliases work when the expected callback type resolves their type parameters. Lambdas work when the expected function type supplies their parameter types. No partial application.</p>
+                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, function calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Annotated local helpers can call themselves. Custom types can have type parameters and recursive fields. Private top-level functions can use type variables in explicit signatures. Match constructors, tuples, and lists with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
+                    <p>Pass named functions with concrete signatures (including local functions that capture values), <code>.field</code> accessors with a known closed record input, or record alias constructors as callbacks. Constructors take fields in declaration order; generic aliases work when the expected callback type resolves their type parameters. Lambdas work when the expected function type supplies their parameter types. Partial calls return a closure when the remaining function type is known.</p>
                 </details>
             </section>
 

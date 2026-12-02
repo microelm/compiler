@@ -138,7 +138,7 @@ inferField env base field =
 
 inferCall : Environment -> Signature -> List Expr -> Infer Kind
 inferCall env target args =
-    if List.length target.params /= List.length args then
+    if List.length args > List.length target.params || (List.isEmpty args && not (List.isEmpty target.params)) then
         fail
 
     else
@@ -157,7 +157,15 @@ inferCall env target args =
                             Kind.instantiate (Dict.fromList (List.map2 Tuple.pair names variables))
                     in
                     collect check (List.map2 Tuple.pair (List.map instantiate target.params) args)
-                        |> andThen (\_ -> succeed (instantiate target.result))
+                        |> andThen
+                            (\_ ->
+                                case List.drop (List.length args) target.params of
+                                    [] ->
+                                        succeed (instantiate target.result)
+
+                                    remaining ->
+                                        succeed (Function (List.map instantiate remaining) (instantiate target.result))
+                            )
                 )
 
 
