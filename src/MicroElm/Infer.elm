@@ -64,11 +64,21 @@ recursive outer binding =
                             |> andThen
                                 (\_ state ->
                                     let
+                                        scoped kind =
+                                            normalize state kind
+                                                |> Kind.mapParameters (\name -> Parameter ("$local" ++ String.fromInt binding.name.span.start ++ ":" ++ name))
+
                                         solved =
-                                            { params = List.map (normalize state) params, result = normalize state result }
+                                            { params = List.map scoped params, result = scoped result }
+
+                                        parameterVariables =
+                                            List.foldl (Kind.parameters >> Set.union) Set.empty solved.params
+
+                                        resultVariables =
+                                            Kind.parameters solved.result
                                     in
-                                    -- shortcut: generalize recursive signatures only after captured types can be tracked.
-                                    if List.all Kind.isResolved (solved.result :: solved.params) then
+                                    -- Generalize input variables, but require the result to be fixed by the body or inputs.
+                                    if Set.isEmpty (Set.diff resultVariables parameterVariables) && List.all (Kind.rigidify >> Kind.isResolved) (solved.result :: solved.params) then
                                         succeed solved state
 
                                     else

@@ -1822,7 +1822,7 @@ lowerLambda expected functions scope marker params body =
                         (\setup ->
                             Dict.get marker.text setup.scope.localFunctions
                                 |> Result.fromMaybe (at marker.span "Missing lifted lambda")
-                                |> Result.andThen (localCallback setup.scope marker)
+                                |> Result.andThen (localCallback expected setup.scope marker)
                                 |> Result.map (\callback -> { callback | lifted = callback.lifted ++ setup.lifted })
                         )
 
@@ -2114,6 +2114,10 @@ checkArgumentsWith initial specialize functions scope name params args =
 
                 Apply callee [] ->
                     String.startsWith "." callee.text
+                        || (Dict.get callee.text scope.localFunctions
+                                |> Maybe.map (\local -> not (Set.isEmpty (Kind.parameters (Function local.params local.kind))))
+                                |> Maybe.withDefault False
+                           )
                         || (Dict.get callee.text functions
                                 |> Maybe.map (.signature >> (\target -> not (List.isEmpty target.params) && not (Kind.isResolved (Function target.params target.result))))
                                 |> Maybe.withDefault False
@@ -2938,15 +2942,17 @@ initializeFunction functions annotated binding setup =
 
 localInference : Functions -> Scope -> Infer.Environment
 localInference functions scope =
-    { locals =
-        Dict.union
-            (Dict.map (\_ local -> local.kind) scope.locals)
-            (Dict.map (\_ local -> Function local.params local.kind) scope.localFunctions)
+    { locals = Dict.map (\_ local -> local.kind) scope.locals
     , global =
         \name ->
-            resolveGlobal functions scope.dataContext name
-                |> Result.toMaybe
-                |> Maybe.map (\target -> { params = target.params, result = target.kind })
+            case Dict.get name.text scope.localFunctions of
+                Just local ->
+                    Just { params = local.params, result = local.kind }
+
+                Nothing ->
+                    resolveGlobal functions scope.dataContext name
+                        |> Result.toMaybe
+                        |> Maybe.map (\target -> { params = target.params, result = target.kind })
     , constructor =
         \name ->
             Dict.get name.text scope.dataContext.constructors
@@ -2971,8 +2977,11 @@ lowerLocalFunction functions annotated binding references setup =
         captureCount =
             List.length captures
 
+        checked =
+            Maybe.map (\signature -> { params = List.map Kind.rigidify signature.params, result = Kind.rigidify signature.result }) annotated
+
         parameterKinds =
-            Maybe.map .params annotated |> Maybe.withDefault (List.repeat (List.length binding.params) Integer)
+            Maybe.map .params checked |> Maybe.withDefault (List.repeat (List.length binding.params) Integer)
 
         paramCount =
             captureCount + List.length parameterKinds
@@ -2994,8 +3003,23 @@ lowerLocalFunction functions annotated binding references setup =
                             |> Result.map (always params)
                     )
 
-        withFunction index kind scope =
-            { scope | localFunctions = Dict.insert binding.name.text { index = index, params = parameterKinds, kind = kind, captures = captures } scope.localFunctions }
+        withFunction index params kind scope =
+            { scope | localFunctions = Dict.insert binding.name.text { index = index, params = params, kind = kind, captures = captures } scope.localFunctions }
+
+        publicSignature body =
+            case annotated of
+                Just signature ->
+                    { params = signature.params
+                    , result =
+                        if Set.isEmpty (Kind.parameters signature.result) then
+                            body.kind
+
+                        else
+                            signature.result
+                    }
+
+                Nothing ->
+                    { params = parameterKinds, result = body.kind }
 
         lowerBody index locals =
             let
@@ -3006,10 +3030,10 @@ lowerLocalFunction functions annotated binding references setup =
                         , nextSlot = paramCount
                     }
             in
-            -- The annotated result is known before lowering any recursive call.
-            case annotated of
+            -- Recursive calls share the rigid types used to check the body.
+            case checked of
                 Just signature ->
-                    lowerBinding annotated functions (withFunction index signature.result scope) binding
+                    lowerBinding checked functions (withFunction index signature.params signature.result scope) binding
 
                 Nothing ->
                     lowerBinding Nothing functions scope binding
@@ -3023,8 +3047,12 @@ lowerLocalFunction functions annotated binding references setup =
                 |> Result.andThen (lowerBody index)
                 |> Result.map
                     (\body ->
+                        let
+                            signature =
+                                publicSignature body
+                        in
                         { setup
-                            | scope = withFunction index body.kind outer
+                            | scope = withFunction index signature.params signature.result outer
                             , lifted = indexedFunction index paramCount body :: (body.lifted ++ setup.lifted)
                         }
                     )
@@ -3101,7 +3129,7 @@ namedCallback expected functions scope name =
     else
         case Dict.get name.text scope.localFunctions of
             Just local ->
-                Just (localCallback scope name local)
+                Just (localCallback expected scope name local)
 
             Nothing ->
                 Dict.get name.text functions
@@ -3115,10 +3143,10 @@ namedCallback expected functions scope name =
                         )
 
 
-localCallback : Scope -> Name -> LocalFunction -> Result Error Typed
-localCallback scope name local =
+localCallback : Kind -> Scope -> Name -> LocalFunction -> Result Error Typed
+localCallback expected scope name local =
     traverse (lookupCapture scope name) local.captures
-        |> Result.andThen (functionValue Unresolved scope name local.index local.params local.kind)
+        |> Result.andThen (functionValue expected scope name local.index local.params local.kind)
 
 
 functionValue : Kind -> Scope -> Name -> Int -> List Kind -> Kind -> List Local -> Result Error Typed

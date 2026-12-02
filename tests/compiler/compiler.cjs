@@ -2251,6 +2251,38 @@ answer n =
     assert.deepEqual([4, 8, 0].map(exports.answer), [42, 82, -1]);
 });
 
+test('an inferred recursive helper can preserve different input error types at separate calls', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+numeric : Int -> List (Result Int Int)
+numeric n = if n < 0 then [ Err n ] else [ Ok n, Ok 2 ]
+
+message : List (Result String Int)
+message = [ Ok 5, Err "failure" ]
+
+answer n =
+    let
+        collect items total =
+            case items of
+                [] -> Ok total
+                Ok value :: rest -> collect rest (total + value)
+                Err code :: _ -> Err code
+
+        number =
+            case collect (numeric n) 0 of
+                Ok total -> total
+                Err code -> code
+
+        width =
+            case collect message 0 of
+                Ok total -> total
+                Err code -> String.length code
+    in
+    number * 10 + width
+`);
+    assert.deepEqual([1, -1].map(exports.answer), [37, -3]);
+});
+
 test('local recursive inference does not specialize captured rigid type variables', async () => {
     const { error } = await compile(`module Demo exposing (answer)
 fold : (Int -> state -> state) -> state -> Int -> state
