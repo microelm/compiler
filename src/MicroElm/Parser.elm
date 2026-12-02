@@ -204,7 +204,7 @@ Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-
 Product       <- Value (H ('*' H (Value / {expectedOperand}) {multiply} / '//' H (Value / {expectedOperand}) {divide}))*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Qualified     <- ModuleName '.' Name
-Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
+Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (Gap1 &{callArgIndent} Atom {callArg})* {callEnd}
 Atom          <- Primary ('.' <Name> {fieldAccess})*
 Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 TripleQuote   <- '\"\"\"'
@@ -287,6 +287,7 @@ type alias State =
     , signatureTypes : List TypeRef
     , expressions : List Expr
     , calls : List ( Name, List Expr )
+    , argumentFloors : List Int
     , pipeColumns : List Int
     , firstPipe : Maybe Span
     , lambdas : List ( Name, List Parameter )
@@ -328,6 +329,7 @@ initial =
     , signatureTypes = []
     , expressions = []
     , calls = []
+    , argumentFloors = []
     , pipeColumns = []
     , firstPipe = Nothing
     , lambdas = []
@@ -572,11 +574,36 @@ predicate lines event _ offset state =
         "pipeIndent" ->
             within state.pipeColumns (\base -> column > base)
 
+        "callArgIndent" ->
+            within state.calls
+                (\( callee, args ) ->
+                    let
+                        previousEnd =
+                            List.head args |> Maybe.map (.span >> .end) |> Maybe.withDefault callee.span.end
+
+                        -- Use the enclosing sibling column, not the callee's column.
+                        floorColumn =
+                            List.head state.argumentFloors |> Maybe.withDefault 0
+                    in
+                    onSameLine previousEnd || column > floorColumn
+                )
+
         "branchIndent" ->
             within state.ifs (\layout -> onSameLine layout.afterKeyword || column > layout.column)
 
         "elseIndent" ->
-            within state.ifs (\layout -> onSameLine layout.thenEnd || column == layout.column)
+            within state.ifs
+                (\layout ->
+                    let
+                        ifLine =
+                            startOfLine lines layout.start
+                    in
+                    onSameLine layout.thenEnd
+                        || column == layout.column
+                        || (column == layout.start - ifLine
+                                && within state.groups (\start -> start < layout.start && startOfLine lines start == ifLine)
+                           )
+                )
 
         "firstBindingIndent" ->
             within state.lets (\layout -> onSameLine layout.start || column > layout.column)
@@ -1166,7 +1193,12 @@ action source lines event value offset state =
             patterned addLocalParam
 
         "localValueStart" ->
-            updateLet (\layout -> { layout | valueStart = offset })
+            case state.lets of
+                layout :: rest ->
+                    Ok { state | lets = { layout | valueStart = offset } :: rest, argumentFloors = layout.bindingColumn :: state.argumentFloors }
+
+                [] ->
+                    Err "Missing let layout"
 
         "localValueEnd" ->
             case ( state.lets, state.expressions ) of
@@ -1185,6 +1217,7 @@ action source lines event value offset state =
                                 { state
                                     | lets = { layout | pending = Nothing, bindings = { name = bindingName, params = params, pattern = layout.pendingPattern, value = expanded } :: layout.bindings, bindingEnd = offset } :: lets
                                     , expressions = rest
+                                    , argumentFloors = List.drop 1 state.argumentFloors
                                 }
 
                         Nothing ->
@@ -1277,7 +1310,12 @@ action source lines event value offset state =
             Ok { state | patterns = Ignore token :: state.patterns }
 
         "armBodyStart" ->
-            updateCase (\layout -> { layout | bodyStart = offset })
+            case state.cases of
+                layout :: rest ->
+                    Ok { state | cases = { layout | bodyStart = offset } :: rest, argumentFloors = layout.armColumn :: state.argumentFloors }
+
+                [] ->
+                    Err "Missing case layout"
 
         "armEnd" ->
             case ( state.cases, state.patterns, state.expressions ) of
@@ -1287,6 +1325,7 @@ action source lines event value offset state =
                             | cases = { layout | arms = { pattern = pattern, body = body } :: layout.arms, armEnd = offset } :: cases
                             , patterns = patterns
                             , expressions = rest
+                            , argumentFloors = List.drop 1 state.argumentFloors
                         }
 
                 _ ->

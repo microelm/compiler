@@ -767,6 +767,49 @@ otherOperators a b = if a /= b then (if a >= b then 1 else 2) else 3
     assert.deepEqual([[3, 2], [2, 3], [3, 3]].map(([a, b]) => nested.exports.otherOperators(a, b)), [1, 2, 3]);
 });
 
+test('multiline calls accept grouped arguments, comments, and equal indentation', async () => {
+    const source = `module Demo exposing (answer)
+answer n =
+    add -- first argument follows on the next line
+    n
+        (if n < 0 then
+            1
+
+         else
+            2
+        )
+
+add a b = a + b
+`;
+    for (const input of [source, source.replaceAll('\n', '\r\n')]) {
+        const { exports } = await instantiate(input);
+        assert.equal(exports.answer(40), 42);
+        assert.equal(exports.answer(-1), 0);
+    }
+});
+
+test('multiline calls stop at sibling let bindings and case arms', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type Switch = Off | On
+
+answer n =
+    let x = add
+            n
+            1
+        y = 2
+    in
+    case On of
+        On -> add
+            x
+            y
+
+        Off -> 0
+
+add a b = a + b
+`);
+    assert.equal(exports.answer(39), 42);
+});
+
 test('let bindings use dependency order and preserve local Int and Bool types', async () => {
     const { exports } = await instantiate(read('workbench/locals.txt'));
     assert.deepEqual([7, -7, 0].map(exports.score), [18, -18, 4]);
