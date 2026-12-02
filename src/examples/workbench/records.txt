@@ -1,0 +1,23 @@
+module Demo exposing (score)
+
+type alias Counter =
+    { total : Int
+    , enabled : Bool
+    }
+
+totalOf : Counter -> Int
+totalOf = .total
+
+score start =
+    let
+        original = Counter start (start > 0)
+
+        updated =
+            { original
+                | total = original.total + 2
+            }
+    in
+    if updated.enabled then
+        totalOf updated + .total original
+    else
+        0

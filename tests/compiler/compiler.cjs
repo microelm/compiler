@@ -392,6 +392,151 @@ sum chain =
     assert.equal(copies.exports.answer(40), 42);
 });
 
+test('private functions infer polymorphic signatures across forward calls', async () => {
+    const { exports } = await instantiate(read('workbench/inferred-polymorphism.txt'));
+    assert.deepEqual(Object.keys(exports), ['score']);
+    assert.equal(exports.score(40), 42);
+    assert.equal(exports.score(-1), 0);
+});
+
+test('inference propagates constraints through calls, constructors and structural records', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type alias Twin a = { first : a, second : a }
+
+inferPair x y = Twin x y
+readPair x y = .second (inferPair x y)
+getFlag x = if x then False else True
+increment x = x + 1
+chain x = x :: [x]
+boxed x = { value = Just x }
+
+run : List Int -> { value : Maybe Int } -> Int
+run items box =
+    case (items, box.value) of
+        (first :: _, Just second) -> first + second
+        _ -> 0
+
+answer n =
+    if getFlag (readPair False False) then
+        increment (readPair 1 (run (chain n) (boxed n)))
+    else
+        0
+`);
+    assert.equal(exports.answer(20), 41);
+    assert.equal(exports.answer(0), 1);
+});
+
+test('inference preserves shared variables, the Int ABI and recursive defaults', async () => {
+    for (const [body, message, token] of [
+        ['pick test a b = if test then a else b\nanswer = pick True 42 False', 'Expected Int, got Bool', 'False'],
+        ['repeat x = if True then x else [x]\nanswer = 0', 'Expected Int, got List Int', '[x]'],
+        ['through x = answer x\nanswer x = if False then through True else x', 'Expected Int, got Bool', 'True'],
+        ['number : Int -> Int\nnumber x = x\nanswer = number True', 'Expected Int, got Bool', 'True'],
+    ]) {
+        const source = 'module Demo exposing (answer)\n' + body;
+        const { error } = await compile(source);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
+    }
+
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n = step n
+step n = if n <= 0 then 42 else next (n - 1)
+next n = step n
+`);
+    assert.equal(exports.answer(5), 42);
+});
+
+test('higher-order functions dispatch named callbacks through a private Wasm table', async () => {
+    const source = read('workbench/higher-order.txt');
+    const { exports } = await instantiate(source);
+    assert.deepEqual(Object.keys(exports), ['score']);
+    assert.equal(exports.score(41), 42);
+    assert.equal(exports.score(-21), -42);
+
+    // Check table and signature indices without arena constructors or export wrappers.
+    const artifact = await compile(source, listCore, 'module Prelude exposing (..)', []);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['score']);
+    assert.equal(instance.exports.score(41), 42);
+});
+
+test('named local callbacks, nested function types and different arities share the table', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+apply : (Int -> Int) -> Int -> Int
+apply operation input =
+    if input > 0 then operation input else 0
+
+run : ((Int -> Int) -> Int -> Int) -> Int -> Int
+run use value =
+    let
+        inc x = x + 1
+    in
+    use inc value
+
+combine : (Int -> Int -> Int) -> Int -> Int
+combine operation n = operation n 2
+
+subtract a b = a - b
+
+choose : Bool -> (Int -> Int)
+choose flag =
+    if flag then offset else zero
+
+offset x = x + 2
+zero x = x - x
+
+type alias Handler = { operation : Int -> Int }
+
+answer input =
+    let
+        handler = Handler (choose True)
+    in
+    combine subtract (run apply input) + apply handler.operation 1
+`);
+    assert.equal(exports.answer(40), 42);
+    assert.equal(exports.answer(-1), 1);
+});
+
+test('polymorphic consumers check a concrete callback type before the indirect call', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+apply : (a -> b) -> a -> b
+apply operation input = operation input
+
+negate : Bool -> Bool
+negate flag = if flag then False else True
+
+decrement n = n - 1
+
+relay f value = apply f value
+
+answer n =
+    if relay negate (n > 0) then 0 else relay decrement n
+`);
+    assert.equal(exports.answer(43), 42);
+    assert.equal(exports.answer(-1), 0);
+});
+
+test('callback diagnostics reject type mismatches, bad arity and unsupported references', async () => {
+    const source = 'module Demo exposing (answer)\n';
+    for (const [body, message, token] of [
+        ['apply : (Int -> Int) -> Int -> Int\napply f x = f x\nnegate : Bool -> Bool\nnegate b = if b then False else True\nanswer = apply negate 1', 'Expected (Int -> Int), got (Bool -> Bool)', 'negate'],
+        ['apply : (Int -> Int -> Int) -> Int\napply f = f 1\nanswer = 0', 'f expects 2 argument(s), got 1', 'f'],
+        ['apply : (Int -> Int) -> Int\napply f = f 1\nanswer x =\n    let\n        add y = y + x\n    in\n    apply add', 'Cannot use a local function that captures values as a callback', 'add'],
+        ['apply : (Int -> Int) -> Int\napply f = f 1\nidentity x = x\nanswer = apply identity', 'A callback needs a concrete signature: identity', 'identity'],
+        ['answer : (Int -> Int) -> Int\nanswer f = f 1', 'Export answer must take and return only Int', 'answer'],
+    ]) {
+        const input = source + body;
+        const { error, bytes } = await compile(input);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(input.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('polymorphic annotations enforce variable consistency in bodies and calls', async () => {
     for (const [source, token, message] of [
         ['answer = keep 1 True\nkeep : a -> a -> a\nkeep first second = first', 'True', 'Expected Int, got Bool'],
@@ -501,6 +646,88 @@ test('tuple diagnostics preserve type, field order, and export boundaries', asyn
         const { error, bytes } = await compile(header + body);
         assert.equal(error?.stage, stage, body);
         assert.ok(error.message.includes(message), error.message);
+        assert.deepEqual(bytes, []);
+    }
+});
+
+test('records update immutably and alias constructors take fields in declaration order', async () => {
+    const { exports } = await instantiate(read('workbench/records.txt'));
+    assert.deepEqual(Object.keys(exports), ['score']);
+    assert.equal(exports.score(20), 42);
+    assert.equal(exports.score(-20), 0);
+});
+
+test('record types are structural and field access works through calls, nesting and captures', async () => {
+    const source = `module Demo exposing (answer)
+type alias Pair a = { second : a, first : a }
+type Item = Item { inner : Pair Int, flag : Bool }
+
+firstOf : Pair a -> a
+firstOf = .first
+
+wrap : { first : Int, second : Int } -> Item
+wrap pair = Item { inner = pair, flag = True }
+
+answer input =
+    let
+        addTo amount =
+            { original | first = original.first + amount, second = 2 }
+
+        original = { second = 0, first = input }
+
+        updated = addTo 2
+    in
+    case wrap updated of
+        Item data ->
+            if firstOf (Pair False data.flag) then
+                firstOf data.inner + data.inner.second + .first original + .first { first = 2 }
+            else
+                0
+`;
+    const { exports } = await instantiate(source);
+    assert.equal(exports.answer(18), 42);
+    assert.equal(exports.answer(10), 26);
+
+    // Check record allocation with no core/custom constructors to turn on memory.
+    const artifact = await compile(`module Demo exposing (answer)
+type alias Empty = {}
+ignore : {} -> Int
+ignore rec = 1
+answer =
+    { value =
+        let
+            addOne n = n + 1
+        in
+        addOne 40
+    }.value + ignore Empty
+`, listCore, 'module Prelude exposing (..)', []);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.answer(), 42);
+});
+
+test('record diagnostics reject invalid fields, updates, alias uses and exports', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, message, token] of [
+        ['answer = { x = 1, x = 2 }.x', 'Duplicate record field: x', 'x'],
+        ['answer = { x = 1 }.absent', 'Record has no field: absent', 'absent'],
+        ['answer = .x 1', 'Expected a record, got Int', '1'],
+        ['answer n = n.x', 'Expected a record, got Int', 'n'],
+        ['answer = { missing | x = 1 }.x', 'Unknown name: missing', 'missing'],
+        ['answer =\n    let r = { x = 1 } in { r | y = 2 }.x', 'Record has no field: y', 'y'],
+        ['answer =\n    let r = { x = 1 } in { r | x = True }.x', 'Expected Int, got Bool', 'True'],
+        ['type alias Point = { x : Int, y : Int }\nanswer = (Point 1).x', 'Point expects 2 argument(s), got 1', 'Point'],
+        ['type alias Pair a = { a1 : a, a2 : a }\nanswer = (Pair 1 True).a1', 'Expected Int, got Bool', 'True'],
+        ['answer = get { y = 42 }\nget : { x : Int } -> Int\nget = .x', 'Expected { x : Int }, got { y : Int }', '{ y = 42 }'],
+        ['type alias Bad = { bad : Bad }\nanswer = 0', 'Recursive record alias: Bad', 'Bad'],
+        ['type alias Bad = { x : Int, x : Int }\nanswer = 0', 'Duplicate record field: x', 'x'],
+        ['answer : { value : Int }\nanswer = { value = 42 }', 'Export answer must take and return only Int', 'answer'],
+    ]) {
+        const source = header + body;
+        const { error, bytes } = await compile(source);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
         assert.deepEqual(bytes, []);
     }
 });
@@ -801,7 +1028,7 @@ test('rejects partial, unannotated recursive, or out-of-scope local calls with a
     const header = 'module Demo exposing (..)\n';
     for (const [body, startOf, token, message] of [
         ['answer = let helper a b = a + b in helper 1', 'helper 1', 'helper', 'expects 2 argument(s), got 1'],
-        ['answer = let helper a = a in helper', 'helper', 'helper', 'expects 1 argument(s), got 0'],
+        ['answer = let helper a = a in helper', 'let helper a = a in helper', 'let helper a = a in helper', 'Expected Int, got (Int -> Int)'],
         ['answer = let helper a = helper a in 0', 'helper a in', 'helper', 'Recursive local function needs a type annotation'],
         ['first = let helper a = a in helper 1\nanswer = helper 2', 'helper 2', 'helper', 'Unknown name: helper'],
         ['answer base = let helper base = base in helper 1', 'base = base', 'base', 'Local parameter shadows'],

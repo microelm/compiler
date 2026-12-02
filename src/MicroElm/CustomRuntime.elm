@@ -1,8 +1,9 @@
-module MicroElm.CustomRuntime exposing (attach, loadField, loadTag)
+module MicroElm.CustomRuntime exposing (attach, loadField, loadTag, storeField)
 
 {-| Custom values are private pointers to a tag followed by zero or more
-32-bit fields. The arena is shared by internal calls but reset at every host entry
-point. No pointer crosses the exported Int-only ABI.
+32-bit fields. Records use the same field offsets but leave the tag slot unused.
+The arena is shared by internal calls but reset at every host entry point.
+No pointer crosses the exported Int-only ABI.
 -}
 
 import Wasm.Core as Core exposing (External(..))
@@ -52,7 +53,7 @@ construct : Int -> Int -> { tag : Int, arity : Int } -> Core.Function
 construct allocatorIndex index { tag, arity } =
     let
         store slot =
-            [ LocalGet arity, LocalGet slot, I32Store (field (4 * (slot + 1))) ]
+            [ LocalGet arity, LocalGet slot, storeField slot ]
     in
     { typeIndex = index
     , locals = [ Type.I32 ]
@@ -102,6 +103,11 @@ field offset =
 loadTag : Instruction
 loadTag =
     I32Load (field 0)
+
+
+storeField : Int -> Instruction
+storeField index =
+    I32Store (field (4 * (index + 1)))
 
 
 loadField : Int -> Instruction

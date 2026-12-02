@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), RecordAlias, Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -19,6 +19,8 @@ type alias Source =
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
+    , recordAliases : List RecordAlias
+    , usesRecords : Bool
     , tuples : List ( Name, Int )
     , usesLists : Bool
     , consOperator : Maybe Name
@@ -33,8 +35,14 @@ type alias Variant =
     { name : Name, fields : List TypeRef }
 
 
+type alias RecordAlias =
+    { name : Name, params : List Name, fields : List ( Name, TypeRef ) }
+
+
 type TypeRef
     = TypeRef Name (List TypeRef)
+    | RecordType Span (List ( Name, TypeRef ))
+    | FunctionType Span (List TypeRef) TypeRef
 
 
 type Exports
@@ -54,6 +62,8 @@ type Expression
     = IntLiteral Int
     | BoolLiteral Bool
     | Apply Name (List Expr)
+    | RecordExpr (Maybe Name) (List ( Name, Expr ))
+    | FieldAccess Expr Name
     | Binary Operator Expr Expr
     | If Expr Expr Expr
     | Let (List ( Name, List TypeRef )) (List Binding) Expr
@@ -113,9 +123,10 @@ Header        <- ModuleHeader '(' Gap Exports Gap ')'
 ModuleHeader  <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export}
-Declaration   <- &{topLevel} (CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
+Declaration   <- &{topLevel} (RecordAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
 CoreInfix     <- &{trusted} 'infix' H1 'right' H1 '5' H1 '(::)' H '=' H <Name> {consOperator}
 CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) (H1 <Name> {typeParam})* Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
+RecordAlias   <- 'type' H1 'alias' H1 <Upper> {typeName} (H1 <Name> {typeParam})* Gap '=' Gap RecordType {recordAliasEnd}
 Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeAtom {variantField})* {variantEnd}
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
@@ -137,8 +148,12 @@ LocalEntry    <- LocalSignature / LocalBinding
 LocalSignature <- <Name> {localName} H ':' H LocalType (H '->' H LocalType)* {localSignatureEnd}
 LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
 TypeExpr      <- TypeAtom {typeRefStart} (H1 TypeAtom {typeArg})* {typeRefEnd}
-TypeAtom      <- '(' Gap TypeExpr Gap TypeTuple? ')' / <(Upper / Name)> {simpleType}
-TypeTuple     <- ',' Gap (TypeExpr / {expectedTupleType}) Gap (',' Gap (TypeExpr / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
+ArrowType     <- TypeExpr (Gap '->' {typeRefStart} Gap ArrowPart (Gap '->' Gap ArrowPart)* {arrowEnd})?
+ArrowPart     <- (TypeExpr / {expectedSignatureType}) {typeArg}
+TypeAtom      <- '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(Upper / Name)> {simpleType}
+RecordType    <- <'{'> {recordTypeStart} Gap (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
+TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
+TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
 LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam})* H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 InKeyword     <- 'in' !IdentTail
 Comparison    <- Cons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
@@ -147,8 +162,12 @@ Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
 Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
 Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
-Application   <- (<(Name / ConstructorName)> / <('(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
-Atom          <- Group / ListExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName)> {reference}
+Application   <- (<(Name / ConstructorName)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
+Atom          <- Primary ('.' <Name> {fieldAccess})*
+Primary       <- Group / ListExpr / RecordExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName / '.' Name)> {reference}
+RecordExpr    <- <'{'> {recordStart} Gap ((<Name> {updateBase} Gap '|' Gap) RecordFields / RecordFields?) '}' {recordEnd}
+RecordFields  <- ExprField (',' Gap ExprField)*
+ExprField     <- <Name> {fieldName} Gap '=' Gap Expr {exprField} Gap
 Group         <- <'('> {groupStart} Gap Expr Gap ExprTuple? ')' {groupEnd}
 ExprTuple     <- ',' Gap (Expr / {expectedTupleExpr}) Gap (',' Gap (Expr / {expectedTupleExpr}) Gap {exprTriple} / {exprPair}) TupleEnd
 TupleEnd      <- (&',' {tupleTooWide}) / !','
@@ -203,6 +222,10 @@ type alias TypeDecl =
     { name : Name, params : List Name, pending : Maybe Variant, variants : List Variant }
 
 
+type alias RecordFrame a =
+    { start : Int, base : Maybe Name, fields : List ( Name, a ) }
+
+
 type alias State =
     { all : Bool
     , exports : List Name
@@ -222,6 +245,11 @@ type alias State =
     , typeDecl : Maybe TypeDecl
     , types : List TypeRef
     , typeFrames : List ( TypeRef, List TypeRef )
+    , recordAliases : List RecordAlias
+    , usesRecords : Bool
+    , recordTypes : List (RecordFrame TypeRef)
+    , records : List (RecordFrame Expr)
+    , fieldNames : List Name
     , customTypes : List CustomType
     , tuples : List ( Name, Int )
     , usesLists : Bool
@@ -251,6 +279,11 @@ initial =
     , typeDecl = Nothing
     , types = []
     , typeFrames = []
+    , recordAliases = []
+    , usesRecords = False
+    , recordTypes = []
+    , records = []
+    , fieldNames = []
     , customTypes = []
     , tuples = []
     , usesLists = False
@@ -374,6 +407,8 @@ parseWithTrust trusted source =
                 , signatures = List.reverse state.signatures
                 , customTypes = List.reverse state.customTypes
                 , tuples = List.reverse state.tuples
+                , recordAliases = List.reverse state.recordAliases
+                , usesRecords = state.usesRecords
                 , usesLists = state.usesLists
                 , consOperator = state.consOperator
                 }
@@ -556,6 +591,9 @@ action source lines event value offset state =
 
                 [] ->
                     Err "Missing type expression"
+
+        recordFrame =
+            { start = token.start, base = Nothing, fields = [] }
     in
     case event of
         "exportAll" ->
@@ -596,8 +634,59 @@ action source lines event value offset state =
                 ( TypeRef head previous, args ) :: rest ->
                     Ok { state | typeFrames = rest, types = TypeRef head (previous ++ List.reverse args) :: state.types }
 
+                ( ref, [] ) :: rest ->
+                    Ok { state | typeFrames = rest, types = ref :: state.types }
+
+                ( RecordType _ _, _ ) :: _ ->
+                    Err "A record type cannot take type arguments"
+
+                ( FunctionType _ _ _, _ ) :: _ ->
+                    Err "A function type cannot take type arguments"
+
                 [] ->
                     Err "Missing type application"
+
+        "arrowEnd" ->
+            case state.typeFrames of
+                ( first, result :: params ) :: rest ->
+                    let
+                        span =
+                            { start = (typeSpan first).start, end = offset }
+                    in
+                    Ok { state | typeFrames = rest, types = FunctionType span (first :: List.reverse params) result :: state.types }
+
+                _ ->
+                    Err "Missing function type"
+
+        "fieldName" ->
+            Ok { state | fieldNames = name :: state.fieldNames }
+
+        "recordTypeStart" ->
+            Ok { state | recordTypes = recordFrame :: state.recordTypes, usesRecords = True }
+
+        "typeField" ->
+            case ( state.recordTypes, state.fieldNames ) of
+                ( frame :: frames, field :: names ) ->
+                    popType (\ref -> Ok { state | recordTypes = { frame | fields = ( field, ref ) :: frame.fields } :: frames, fieldNames = names })
+
+                _ ->
+                    Err "Missing record type field"
+
+        "recordTypeEnd" ->
+            case state.recordTypes of
+                frame :: rest ->
+                    Ok { state | recordTypes = rest, types = RecordType { start = frame.start, end = offset } (List.reverse frame.fields) :: state.types }
+
+                [] ->
+                    Err "Missing record type"
+
+        "recordAliasEnd" ->
+            case ( state.typeDecl, state.types ) of
+                ( Just decl, RecordType _ fields :: rest ) ->
+                    Ok { state | typeDecl = Nothing, types = rest, recordAliases = { name = decl.name, params = List.reverse decl.params, fields = fields } :: state.recordAliases }
+
+                _ ->
+                    Err "Expected a record alias"
 
         "typePair" ->
             finishTypeTuple 2 offset state
@@ -648,7 +737,11 @@ action source lines event value offset state =
         "definition" ->
             case state.expressions of
                 [ body ] ->
-                    Ok { state | definitions = { name = state.name, params = List.reverse state.params, body = body } :: state.definitions, expressions = [] }
+                    let
+                        ( params, expanded ) =
+                            expandAccessor (List.reverse state.params) body
+                    in
+                    Ok { state | definitions = { name = state.name, params = params, body = expanded } :: state.definitions, expressions = [] }
 
                 _ ->
                     Err "Expected one function body"
@@ -689,6 +782,41 @@ action source lines event value offset state =
 
                 [] ->
                     Err "Missing call target"
+
+        "fieldAccess" ->
+            case state.expressions of
+                base :: rest ->
+                    push { start = base.span.start, end = offset } (FieldAccess base name) { state | expressions = rest }
+
+                [] ->
+                    Err "Missing record expression before field access"
+
+        "recordStart" ->
+            Ok { state | records = recordFrame :: state.records, usesRecords = True }
+
+        "updateBase" ->
+            case state.records of
+                frame :: rest ->
+                    Ok { state | records = { frame | base = Just name } :: rest }
+
+                [] ->
+                    Err "Missing record update"
+
+        "exprField" ->
+            case ( state.records, state.fieldNames, state.expressions ) of
+                ( frame :: frames, field :: names, expr :: rest ) ->
+                    Ok { state | records = { frame | fields = ( field, expr ) :: frame.fields } :: frames, fieldNames = names, expressions = rest }
+
+                _ ->
+                    Err "Missing record field expression"
+
+        "recordEnd" ->
+            case state.records of
+                frame :: rest ->
+                    push { start = frame.start, end = offset } (RecordExpr frame.base (List.reverse frame.fields)) { state | records = rest }
+
+                [] ->
+                    Err "Missing record expression"
 
         "groupStart" ->
             Ok { state | groups = token.start :: state.groups }
@@ -785,9 +913,13 @@ action source lines event value offset state =
                 ( layout :: lets, expr :: rest ) ->
                     case layout.pending of
                         Just bindingName ->
+                            let
+                                ( params, expanded ) =
+                                    expandAccessor (List.reverse layout.params) expr
+                            in
                             Ok
                                 { state
-                                    | lets = { layout | pending = Nothing, bindings = { name = bindingName, params = List.reverse layout.params, value = expr } :: layout.bindings, bindingEnd = offset } :: lets
+                                    | lets = { layout | pending = Nothing, bindings = { name = bindingName, params = params, value = expanded } :: layout.bindings, bindingEnd = offset } :: lets
                                     , expressions = rest
                                 }
 
@@ -1098,11 +1230,43 @@ finishExprTuple arity offset state =
         state
 
 
+-- shortcut: expand accessor bindings into one-argument functions until functions can be values.
+expandAccessor : List Name -> Expr -> ( List Name, Expr )
+expandAccessor params body =
+    case ( params, body.node ) of
+        ( [], Apply name [] ) ->
+            if String.startsWith "." name.text then
+                let
+                    param =
+                        { name | text = "$record" }
+                in
+                ( [ param ], { body | node = Apply name [ { span = name.span, node = Apply param [] } ] } )
+
+            else
+                ( params, body )
+
+        _ ->
+            ( params, body )
+
+
+typeSpan : TypeRef -> Span
+typeSpan ref =
+    case ref of
+        TypeRef name _ ->
+            name.span
+
+        RecordType span _ ->
+            span
+
+        FunctionType span _ _ ->
+            span
+
+
 finishTypeTuple : Int -> Int -> State -> Result String State
 finishTypeTuple arity offset state =
     finishTuple arity
         offset
-        (\(TypeRef name _) -> name.span)
+        typeSpan
         TypeRef
         state.types
         (\items current -> { current | types = items })

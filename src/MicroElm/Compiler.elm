@@ -3,8 +3,9 @@ module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport,
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
 import MicroElm.CustomRuntime as CustomRuntime
+import MicroElm.Infer as Infer exposing (Signature)
 import MicroElm.Kind as Kind exposing (Kind(..))
-import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Source, Span, TypeRef(..))
+import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), RecordAlias, Source, Span, TypeRef(..))
 import MicroElm.Patterns as Patterns exposing (Pattern(..))
 import Set exposing (Set)
 import Wasm.Core as Core exposing (External(..))
@@ -44,9 +45,13 @@ type alias TypeInfo =
     { arity : Int, constructors : List String }
 
 
+type alias TypeContext =
+    { variants : Dict String TypeInfo, aliases : Dict String RecordAlias }
+
+
 type alias DataContext =
     { constructors : Dict String Constructor
-    , variants : Dict String TypeInfo
+    , types : TypeContext
     , allocatorIndex : Int
     }
 
@@ -82,7 +87,7 @@ type alias LetSetup =
 
 
 type alias CallTarget =
-    { params : List Kind, kind : Kind, prefix : List Instruction, instruction : Instruction }
+    { params : List Kind, kind : Kind, prefix : List Instruction, suffix : List Instruction }
 
 
 compile : CoreSources -> String -> Result Error Artifact
@@ -171,7 +176,7 @@ lower source core importedTypes =
             appTypes =
                 source.customTypes ++ List.map builtinTuple source.tuples
         in
-        collectDataContext (appCount + coreCount + Dict.size appLifts + Dict.size coreLifts) appTypes coreTypes
+        collectDataContext (appCount + coreCount + Dict.size appLifts + Dict.size coreLifts) appTypes coreTypes source.recordAliases
             |> Result.andThen
                 (\dataContext ->
                     prepareFunctions dataContext 0 source
@@ -183,8 +188,12 @@ lower source core importedTypes =
                                             lowerCore dataContext coreLifts appCount core
                                                 |> Result.andThen
                                                     (\( operators, coreGroups ) ->
-                                                        traverse (lowerFunction (Dict.union operators functions) appLifts dataContext) (List.sortBy .index (Dict.values functions))
-                                                            |> Result.map (\groups -> assemble dataContext (groups ++ coreGroups) exports)
+                                                        let
+                                                            inferred =
+                                                                inferPrivateFunctions dataContext operators source functions
+                                                        in
+                                                        traverse (lowerFunction (Dict.union operators inferred) appLifts dataContext) (List.sortBy .index (Dict.values inferred))
+                                                            |> Result.map (\groups -> assemble (source.usesRecords || (Maybe.map .usesRecords core == Just True)) dataContext (groups ++ coreGroups) exports)
                                                     )
                                         )
                             )
@@ -207,11 +216,71 @@ prepareFunctions dataContext start source =
             (\definitions ->
                 validateSignatures "signature"
                     isOrdinaryTypeVariable
-                    dataContext.variants
+                    dataContext.types
                     (\name -> Dict.get name definitions |> Maybe.map (Tuple.second >> .params >> List.length))
                     source.signatures
                     |> Result.map (\annotations -> Dict.map (\_ -> toTopFunction annotations) definitions)
             )
+
+
+inferPrivateFunctions : DataContext -> Functions -> Source -> Functions -> Functions
+inferPrivateFunctions dataContext operators source defaults =
+    let
+        fixed =
+            Set.fromList (List.map .text (exportNames source) ++ List.map (Tuple.first >> .text) source.signatures)
+
+        candidates =
+            Dict.filter (\name _ -> not (Set.member name fixed)) defaults
+
+        lookup functions name =
+            case Dict.get name.text dataContext.types.aliases of
+                Just alias_ ->
+                    recordConstructorFields dataContext.types alias_
+                        |> Result.toMaybe
+                        |> Maybe.map (\fields -> { params = List.map Tuple.second fields, result = Record (Dict.fromList fields) })
+
+                Nothing ->
+                    resolveGlobal (Dict.union operators functions) dataContext name
+                        |> Result.toMaybe
+                        |> Maybe.map (\target -> { params = target.params, result = target.kind })
+
+        visit active name (( functions, visited ) as current) =
+            case Dict.get name candidates of
+                Nothing ->
+                    current
+
+                Just function ->
+                    if Dict.member name visited then
+                        current
+
+                    else if Set.member name active then
+                        ( functions, Dict.insert name False visited )
+
+                    else
+                        let
+                            dependencies =
+                                Bindings.free function.definition.params function.definition.body |> List.map .text
+
+                            ( ready, seen ) =
+                                List.foldl (visit (Set.insert name active)) current dependencies
+
+                            acyclic =
+                                List.all (\dependency -> Dict.get dependency seen /= Just False) dependencies
+
+                            inferred =
+                                if acyclic then
+                                    -- Lowering still checks every body and reports source diagnostics.
+                                    Infer.signature (lookup ready) function.definition
+                                        |> Maybe.map (\signature -> Dict.insert name { function | signature = signature } ready)
+                                        |> Maybe.withDefault ready
+
+                                else
+                                    ready
+                        in
+                        ( inferred, Dict.insert name acyclic seen )
+    in
+    -- shortcut: cycles retain the existing default signatures until we infer recursive groups.
+    List.foldl (visit Set.empty) ( defaults, Dict.empty ) (Dict.keys candidates) |> Tuple.first
 
 
 lowerCore : DataContext -> Dict Int Int -> Int -> Maybe Source -> Result Error ( Functions, List (List IndexedFunction) )
@@ -227,7 +296,7 @@ lowerCore dataContext liftIndices start core =
 
                 scope =
                     { dataContext
-                        | variants = Dict.filter (\name _ -> Set.member name ownTypes) dataContext.variants
+                        | types = { variants = Dict.filter (\name _ -> Set.member name ownTypes) dataContext.types.variants, aliases = Dict.empty }
                         , constructors = Dict.filter (\_ constructor -> Set.member constructor.owner ownTypes) dataContext.constructors
                     }
             in
@@ -262,8 +331,8 @@ builtinTuple ( name, arity ) =
     { name = name, params = params, variants = [ { name = name, fields = List.map (\param -> TypeRef param []) params } ] }
 
 
-collectDataContext : Int -> List CustomType -> List CustomType -> Result Error DataContext
-collectDataContext allocatorIndex declarations coreTypes =
+collectDataContext : Int -> List CustomType -> List CustomType -> List RecordAlias -> Result Error DataContext
+collectDataContext allocatorIndex declarations coreTypes aliases =
     let
         types =
             coreTypes ++ declarations
@@ -287,29 +356,44 @@ collectDataContext allocatorIndex declarations coreTypes =
                 |> Result.andThen (\_ -> traverse identity (List.indexedMap variant decl.variants))
 
         collectCore decl =
-            collect (Dict.singleton decl.name.text (typeInfo decl)) decl
+            collect { variants = Dict.singleton decl.name.text (typeInfo decl), aliases = Dict.empty } decl
                 |> Result.mapError (.message >> coreError decl.name.text)
 
-        checkType decl =
-            if List.member decl.name.text [ "Int", "Bool", "List" ] then
-                Err (at decl.name.span ("Cannot redefine built-in type: " ++ decl.name.text))
+        checkType name =
+            if List.member name.text [ "Int", "Bool", "List" ] then
+                Err (at name.span ("Cannot redefine built-in type: " ++ name.text))
 
             else
                 Ok ()
+
+        context =
+            { variants = variants, aliases = Dict.fromList (List.map (\alias_ -> ( alias_.name.text, alias_ )) aliases) }
+
+        validateAlias constructors alias_ =
+            if Dict.member alias_.name.text constructors then
+                Err (at alias_.name.span ("Duplicate constructor: " ++ alias_.name.text))
+
+            else
+                unique "type parameter" (List.map (\param -> ( param, () )) alias_.params)
+                    |> Result.andThen (\_ -> resolveKind context (\param -> List.any (.text >> (==) param) alias_.params) (TypeRef alias_.name (List.map (\param -> TypeRef param []) alias_.params)))
     in
-    traverse checkType declarations
-        |> Result.andThen (\_ -> unique "custom type" (List.map (\decl -> ( decl.name, decl )) types))
-        |> Result.andThen (\_ -> Result.map2 (++) (traverse collectCore coreTypes) (traverse (collect variants) declarations))
+    traverse checkType (List.map .name declarations ++ List.map .name aliases)
+        |> Result.andThen (\_ -> unique "custom type" (List.map (\name -> ( name, () )) (List.map .name types ++ List.map .name aliases)))
+        |> Result.andThen (\_ -> Result.map2 (++) (traverse collectCore coreTypes) (traverse (collect context) declarations))
         |> Result.andThen (List.concat >> unique "constructor")
-        |> Result.map
+        |> Result.andThen
             (\constructors ->
-                { constructors =
-                    Dict.toList constructors
-                        |> List.indexedMap (\i ( name, constructor ) -> ( name, { constructor | index = allocatorIndex + 1 + i } ))
-                        |> Dict.fromList
-                , variants = variants
-                , allocatorIndex = allocatorIndex
-                }
+                traverse (validateAlias constructors) aliases
+                    |> Result.map
+                        (\_ ->
+                            { constructors =
+                                Dict.toList constructors
+                                    |> List.indexedMap (\i ( name, constructor ) -> ( name, { constructor | index = allocatorIndex + 1 + i } ))
+                                    |> Dict.fromList
+                            , types = context
+                            , allocatorIndex = allocatorIndex
+                            }
+                        )
             )
 
 
@@ -319,43 +403,79 @@ isOrdinaryTypeVariable name =
         && not (List.any (\constraint -> String.startsWith constraint name) [ "number", "comparable", "appendable", "compappend" ])
 
 
-resolveKind : Dict String TypeInfo -> (String -> Bool) -> TypeRef -> Result Error Kind
-resolveKind variants isParameter (TypeRef name args) =
+resolveKind : TypeContext -> (String -> Bool) -> TypeRef -> Result Error Kind
+resolveKind context =
+    resolveType context Set.empty
+
+
+resolveType : TypeContext -> Set String -> (String -> Bool) -> TypeRef -> Result Error Kind
+resolveType context expanding isParameter ref =
     let
-        check arity =
-            if List.length args == arity then
-                Ok ()
-
-            else
-                Err (at name.span (name.text ++ " expects " ++ String.fromInt arity ++ " type argument(s), got " ++ String.fromInt (List.length args)))
-
-        atom kind =
-            check 0 |> Result.map (always kind)
+        resolveRef =
+            resolveType context expanding isParameter
     in
-    case name.text of
-        "Int" ->
-            atom Integer
+    case ref of
+        RecordType _ fields ->
+            unique "record field" fields
+                |> Result.andThen (\_ -> traverse (\( field, fieldType ) -> resolveRef fieldType |> Result.map (Tuple.pair field.text)) fields)
+                |> Result.map (Dict.fromList >> Record)
 
-        "Bool" ->
-            atom Boolean
+        FunctionType _ params result ->
+            Result.map2 Function (traverse resolveRef params) (resolveRef result)
 
-        other ->
-            if isParameter other then
-                atom (Parameter other)
+        TypeRef name args ->
+            let
+                check arity =
+                    if List.length args == arity then
+                        Ok ()
 
-            else
-                case Dict.get other variants of
-                    Just info ->
-                        check info.arity
-                            |> Result.andThen (\_ -> traverse (resolveKind variants isParameter) args)
-                            |> Result.map (Custom other)
+                    else
+                        Err (at name.span (name.text ++ " expects " ++ String.fromInt arity ++ " type argument(s), got " ++ String.fromInt (List.length args)))
 
-                    Nothing ->
-                        Err (at name.span ("Unknown type: " ++ other))
+                atom kind =
+                    check 0 |> Result.map (always kind)
+            in
+            case name.text of
+                "Int" ->
+                    atom Integer
+
+                "Bool" ->
+                    atom Boolean
+
+                other ->
+                    if isParameter other then
+                        atom (Parameter other)
+
+                    else
+                        case ( Dict.get other context.variants, Dict.get other context.aliases ) of
+                            ( Just info, _ ) ->
+                                check info.arity
+                                    |> Result.andThen (\_ -> traverse resolveRef args)
+                                    |> Result.map (Custom other)
+
+                            ( _, Just alias_ ) ->
+                                if Set.member other expanding then
+                                    Err (at name.span ("Recursive record alias: " ++ other))
+
+                                else
+                                    let
+                                        params =
+                                            List.map .text alias_.params
+                                    in
+                                    check (List.length params)
+                                        |> Result.andThen (\_ -> traverse resolveRef args)
+                                        |> Result.andThen
+                                            (\kinds ->
+                                                resolveType context (Set.insert other expanding) (\param -> List.member param params) (RecordType alias_.name.span alias_.fields)
+                                                    |> Result.map (Kind.instantiate (Dict.fromList (List.map2 Tuple.pair params kinds)))
+                                            )
+
+                            _ ->
+                                Err (at name.span ("Unknown type: " ++ other))
 
 
-assemble : DataContext -> List (List IndexedFunction) -> List ( Int, FunctionExport ) -> ( Core.Module, List FunctionExport )
-assemble dataContext groups exports =
+assemble : Bool -> DataContext -> List (List IndexedFunction) -> List ( Int, FunctionExport ) -> ( Core.Module, List FunctionExport )
+assemble usesRecords dataContext groups exports =
     let
         mod =
             Core.empty
@@ -364,29 +484,104 @@ assemble dataContext groups exports =
         functions =
             List.concat groups |> List.sortBy Tuple.first |> List.map Tuple.second
 
-        signature { arity } =
-            [ { final = True, supertype = Nothing, composite = Type.FunctionType (List.repeat arity Type.I32) [ Type.I32 ] } ]
-
         compiled =
             { mod
-                | types = List.map signature functions
+                | types = List.map (.arity >> wasmSignature) functions
                 , functions = List.map .function functions
                 , exports = List.map (\( index, info ) -> { name = info.name, description = FunctionRef index }) exports
             }
 
         entry ( index, info ) =
             { name = info.name, function = index, arity = List.length info.parameters }
-    in
-    ( if Dict.isEmpty dataContext.constructors then
-        compiled
 
-      else
-        CustomRuntime.attach dataContext.allocatorIndex
-            (Dict.values dataContext.constructors |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
-            (List.map entry exports)
-            compiled
-    , List.map Tuple.second exports
-    )
+        withArena =
+            if not usesRecords && Dict.isEmpty dataContext.constructors then
+                compiled
+
+            else
+                CustomRuntime.attach dataContext.allocatorIndex
+                    (Dict.values dataContext.constructors |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
+                    (List.map entry exports)
+                    compiled
+    in
+    ( linkFunctionTable dataContext.allocatorIndex withArena, List.map Tuple.second exports )
+
+
+wasmSignature : Int -> List Type.Subtype
+wasmSignature arity =
+    [ { final = True, supertype = Nothing, composite = Type.FunctionType (List.repeat arity Type.I32) [ Type.I32 ] } ]
+
+
+linkFunctionTable : Int -> Core.Module -> Core.Module
+linkFunctionTable functionCount mod =
+    let
+        base =
+            List.length mod.types
+
+        linkFunction function ( reversed, indices ) =
+            let
+                ( body, updated ) =
+                    linkIndirectCalls base function.body indices
+            in
+            ( { function | body = body } :: reversed, updated )
+
+        ( reversedFunctions, signatureIndices ) =
+            List.foldl linkFunction ( [], Dict.empty ) mod.functions
+
+        funcref =
+            { nullable = True, heap = Type.FuncHeap }
+    in
+    if Dict.isEmpty signatureIndices then
+        mod
+
+    else
+        { mod
+            | types = mod.types ++ (Dict.toList signatureIndices |> List.sortBy Tuple.second |> List.map (Tuple.first >> wasmSignature))
+            , functions = List.reverse reversedFunctions
+            , tables = [ { tableType = { element = funcref, limits = Type.Limits32 { minimum = functionCount, maximum = Just functionCount } }, initializer = Nothing } ]
+            , elements =
+                [ { mode = Core.ActiveElement 0 [ Wasm.I32Const 0 ]
+                  , elementType = funcref
+                  , initializers = List.map (Wasm.RefFunc >> List.singleton) (List.range 0 (functionCount - 1))
+                  }
+                ]
+        }
+
+
+{-| Lowering keys indirect calls by arity. Link each arity to one Wasm type
+index after the ordinary functions, arena helpers and export wrappers.
+-}
+linkIndirectCalls : Int -> List Instruction -> Dict Int Int -> ( List Instruction, Dict Int Int )
+linkIndirectCalls base instructions indices =
+    let
+        link instruction ( reversed, known ) =
+            case instruction of
+                Wasm.CallIndirect arity table ->
+                    case Dict.get arity known of
+                        Just index ->
+                            ( Wasm.CallIndirect index table :: reversed, known )
+
+                        Nothing ->
+                            let
+                                index =
+                                    base + Dict.size known
+                            in
+                            ( Wasm.CallIndirect index table :: reversed, Dict.insert arity index known )
+
+                Wasm.If block yes no ->
+                    let
+                        ( left, afterLeft ) =
+                            linkIndirectCalls base yes known
+
+                        ( right, afterRight ) =
+                            linkIndirectCalls base no afterLeft
+                    in
+                    ( Wasm.If block left right :: reversed, afterRight )
+
+                _ ->
+                    ( instruction :: reversed, known )
+    in
+    List.foldl link ( [], indices ) instructions |> Tuple.mapFirst List.reverse
 
 
 toTopFunction : Dict String Signature -> ( Int, Definition ) -> TopFunction
@@ -402,16 +597,21 @@ integerSignature arity =
     { params = List.repeat arity Integer, result = Integer }
 
 
+exportNames : Source -> List Name
+exportNames source =
+    case source.exports of
+        All ->
+            List.map .name source.definitions
+
+        Only declared ->
+            declared
+
+
 selectExports : Functions -> Source -> Result Error (List ( Int, FunctionExport ))
 selectExports functions source =
     let
         names =
-            case source.exports of
-                All ->
-                    List.map .name source.definitions
-
-                Only declared ->
-                    declared
+            exportNames source
 
         select name =
             case Dict.get name.text functions of
@@ -511,8 +711,28 @@ lowerExpr functions scope expr =
                 )
 
         Apply name args ->
-            resolve functions scope name
-                |> Result.andThen (lowerCall functions scope name args)
+            if String.startsWith "." name.text then
+                case args of
+                    [ base ] ->
+                        lowerField functions scope base { name | text = String.dropLeft 1 name.text }
+
+                    _ ->
+                        Err (arityError name 1 (List.length args))
+
+            else
+                case Dict.get name.text scope.dataContext.types.aliases of
+                    Just alias_ ->
+                        lowerRecordConstructor functions scope name args alias_
+
+                    Nothing ->
+                        resolve functions scope name (List.length args)
+                            |> Result.andThen (lowerCall functions scope name args)
+
+        RecordExpr base fields ->
+            lowerRecord functions scope base fields
+
+        FieldAccess base field ->
+            lowerField functions scope base field
 
         Binary operator left right ->
             let
@@ -550,10 +770,10 @@ lowerExpr functions scope expr =
             lowerCase functions scope expr.span subject arms
 
 
-emitCall : Int -> Kind -> List Instruction -> Instruction -> List Typed -> Typed
-emitCall nextSlot kind prefix instruction arguments =
+emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
+emitCall nextSlot kind prefix suffix arguments =
     { kind = kind
-    , code = List.concat (prefix :: List.map .code arguments ++ [ [ instruction ] ])
+    , code = List.concat (prefix :: List.map .code arguments ++ [ suffix ])
     , localLimit = List.foldl (.localLimit >> max) nextSlot arguments
     , lifted = List.concatMap .lifted arguments
     }
@@ -561,6 +781,15 @@ emitCall nextSlot kind prefix instruction arguments =
 
 lowerCall : Functions -> Scope -> Name -> List Expr -> CallTarget -> Result Error Typed
 lowerCall functions scope name args target =
+    checkArguments functions scope name target.params args
+        |> Result.map
+            (\( substitutions, values ) ->
+                emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) target.prefix target.suffix values
+            )
+
+
+checkArguments : Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
+checkArguments functions scope name params args =
     let
         check ( template, arg ) ( substitutions, reversed ) =
             lowerExpr functions scope arg
@@ -570,17 +799,171 @@ lowerCall functions scope name args target =
                             |> Result.fromMaybe (typeMismatch arg.span (Kind.instantiate substitutions template) value.kind)
                             |> Result.map (\updated -> ( updated, value :: reversed ))
                     )
-
-        finish ( substitutions, reversed ) =
-            emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) target.prefix target.instruction (List.reverse reversed)
     in
-    checkArity name (List.length target.params) (List.length args)
+    checkArity name (List.length params) (List.length args)
         |> Result.andThen
             (\_ ->
-                List.map2 Tuple.pair target.params args
+                List.map2 Tuple.pair params args
                     |> List.foldl (\field -> Result.andThen (check field)) (Ok ( Dict.empty, [] ))
             )
-        |> Result.map finish
+        |> Result.map (Tuple.mapSecond List.reverse)
+
+
+recordFields : Span -> Kind -> Result Error (Dict String Kind)
+recordFields span kind =
+    case kind of
+        Record fields ->
+            Ok fields
+
+        _ ->
+            Err (at span ("Expected a record, got " ++ Kind.text kind))
+
+
+lookupField : Name -> Dict String Kind -> Result Error Kind
+lookupField field fields =
+    Dict.get field.text fields
+        |> Result.fromMaybe (at field.span ("Record has no field: " ++ field.text))
+
+
+lowerField : Functions -> Scope -> Expr -> Name -> Result Error Typed
+lowerField functions scope base field =
+    lowerExpr functions scope base
+        |> Result.andThen
+            (\value ->
+                recordFields base.span value.kind
+                    |> Result.andThen
+                        (\fields ->
+                            lookupField field fields
+                                |> Result.map
+                                    (\kind ->
+                                        let
+                                            index =
+                                                List.length (List.filter (\key -> key < field.text) (Dict.keys fields))
+                                        in
+                                        { value | kind = kind, code = value.code ++ [ CustomRuntime.loadField index ] }
+                                    )
+                        )
+            )
+
+
+lowerRecord : Functions -> Scope -> Maybe Name -> List ( Name, Expr ) -> Result Error Typed
+lowerRecord functions scope base fields =
+    let
+        slot =
+            scope.nextSlot
+
+        lowerItem fieldScope ( name, expr ) =
+            lowerExpr functions fieldScope expr |> Result.map (Tuple.pair name.text)
+
+        construct =
+            traverse (lowerItem { scope | nextSlot = slot + 1 }) fields
+                |> Result.map (emitRecord scope)
+
+        update name replacements =
+            lowerExpr functions scope { span = name.span, node = Apply name [] }
+                |> Result.andThen
+                    (\old ->
+                        recordFields name.span old.kind
+                            |> Result.andThen
+                                (\kinds ->
+                                    let
+                                        replace ( field, expr ) =
+                                            lookupField field kinds
+                                                |> Result.andThen (\kind -> lowerAs kind functions { scope | nextSlot = slot + 2 } expr)
+                                                |> Result.map (Tuple.pair field.text)
+
+                                        keep index ( field, kind ) =
+                                            if Dict.member field replacements then
+                                                Nothing
+
+                                            else
+                                                Just ( field, { kind = kind, code = [ Wasm.LocalGet slot, CustomRuntime.loadField index ], localLimit = slot + 2, lifted = [] } )
+
+                                        finish changed =
+                                            let
+                                                unchanged =
+                                                    List.indexedMap keep (Dict.toList kinds) |> List.filterMap identity
+
+                                                new =
+                                                    emitRecord { scope | nextSlot = slot + 1 } (changed ++ unchanged)
+                                            in
+                                            { new
+                                                | code = old.code ++ [ Wasm.LocalSet slot ] ++ new.code
+                                                , localLimit = max old.localLimit new.localLimit
+                                                , lifted = old.lifted ++ new.lifted
+                                            }
+                                    in
+                                    traverse replace fields |> Result.map finish
+                                )
+                    )
+    in
+    unique "record field" fields
+        |> Result.andThen
+            (\replacements ->
+                case base of
+                    Nothing ->
+                        construct
+
+                    Just name ->
+                        update name replacements
+            )
+
+
+recordConstructorFields : TypeContext -> RecordAlias -> Result Error (List ( String, Kind ))
+recordConstructorFields types alias_ =
+    let
+        isParameter param =
+            List.any (.text >> (==) param) alias_.params
+
+        resolveField ( field, ref ) =
+            resolveKind types isParameter ref |> Result.map (Tuple.pair field.text)
+    in
+    traverse resolveField alias_.fields
+
+
+lowerRecordConstructor : Functions -> Scope -> Name -> List Expr -> RecordAlias -> Result Error Typed
+lowerRecordConstructor functions scope name args alias_ =
+    recordConstructorFields scope.dataContext.types alias_
+        |> Result.andThen
+            (\fields ->
+                checkArguments functions { scope | nextSlot = scope.nextSlot + 1 } name (List.map Tuple.second fields) args
+                    |> Result.map
+                        (\( substitutions, values ) ->
+                            List.map2
+                                (\( field, template ) value -> ( field, { value | kind = Kind.instantiate substitutions template } ))
+                                fields
+                                values
+                                |> emitRecord scope
+                        )
+            )
+
+
+emitRecord : Scope -> List ( String, Typed ) -> Typed
+emitRecord scope items =
+    let
+        slot =
+            scope.nextSlot
+
+        store ( index, value ) =
+            [ Wasm.LocalGet slot ] ++ value.code ++ [ CustomRuntime.storeField index ]
+
+        -- Assign canonical offsets, but evaluate the field expressions in source order.
+        stores =
+            items
+                |> List.indexedMap (\order ( name, value ) -> ( name, order, value ))
+                |> List.sortBy (\( name, _, _ ) -> name)
+                |> List.indexedMap (\index ( _, order, value ) -> ( order, ( index, value ) ))
+                |> List.sortBy Tuple.first
+                |> List.concatMap (Tuple.second >> store)
+    in
+    { kind = Record (Dict.fromList (List.map (Tuple.mapSecond .kind) items))
+    , code =
+        [ Wasm.I32Const (4 * (List.length items + 1)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
+            ++ stores
+            ++ [ Wasm.LocalGet slot ]
+    , localLimit = List.foldl (Tuple.second >> .localLimit >> max) (slot + 1) items
+    , lifted = List.concatMap (Tuple.second >> .lifted) items
+    }
 
 
 type alias LoweredArm =
@@ -692,7 +1075,7 @@ namedConstructors : DataContext -> Kind -> List ( String, Constructor )
 namedConstructors dataContext kind =
     case kind of
         Custom owner _ ->
-            Dict.get owner dataContext.variants
+            Dict.get owner dataContext.types.variants
                 |> Maybe.map .constructors
                 |> Maybe.withDefault []
                 |> List.filterMap (\name -> Dict.get name dataContext.constructors |> Maybe.map (Tuple.pair name))
@@ -854,10 +1237,6 @@ testPattern checks =
             first ++ [ Wasm.If (Type.ResultBlock Type.I32) (testPattern rest) [ Wasm.I32Const 0 ] ]
 
 
-type alias Signature =
-    { params : List Kind, result : Kind }
-
-
 lowerLet : Functions -> Scope -> List ( Name, List TypeRef ) -> List Binding -> Expr -> Result Error Typed
 lowerLet functions outer signatures bindings body =
     unique "local binding" (List.map (\binding -> ( binding.name, binding )) bindings)
@@ -868,7 +1247,7 @@ lowerLet functions outer signatures bindings body =
                         (\_ ->
                             validateSignatures "local annotation"
                                 (always False)
-                                outer.dataContext.variants
+                                outer.dataContext.types
                                 (\name -> Dict.get name byName |> Maybe.map (.params >> List.length))
                                 signatures
                         )
@@ -893,7 +1272,7 @@ lowerLet functions outer signatures bindings body =
             )
 
 
-validateSignatures : String -> (String -> Bool) -> Dict String TypeInfo -> (String -> Maybe Int) -> List ( Name, List TypeRef ) -> Result Error (Dict String Signature)
+validateSignatures : String -> (String -> Bool) -> TypeContext -> (String -> Maybe Int) -> List ( Name, List TypeRef ) -> Result Error (Dict String Signature)
 validateSignatures label isParameter variants arityOf signatures =
     let
         check ( name, names ) =
@@ -1093,51 +1472,91 @@ lookupCapture scope callee name =
         |> Result.fromMaybe (at callee.span ("Missing captured value: " ++ name))
 
 
-resolve : Functions -> Scope -> Name -> Result Error CallTarget
-resolve functions scope name =
-    let
-        target arity kind instruction =
-            { params = List.repeat arity Integer, kind = kind, instruction = instruction, prefix = [] }
-    in
+resolve : Functions -> Scope -> Name -> Int -> Result Error CallTarget
+resolve functions scope name argumentCount =
     case Dict.get name.text scope.locals of
         Just local ->
-            Ok (target 0 local.kind (Wasm.LocalGet local.index))
+            case ( argumentCount, local.kind ) of
+                ( 0, _ ) ->
+                    Ok { params = [], kind = local.kind, suffix = [ Wasm.LocalGet local.index ], prefix = [] }
+
+                ( _, Function params result ) ->
+                    Ok { params = params, kind = result, suffix = [ Wasm.LocalGet local.index, Wasm.CallIndirect (List.length params) 0 ], prefix = [] }
+
+                _ ->
+                    Err (arityError name 0 argumentCount)
 
         Nothing ->
             case Dict.get name.text scope.localFunctions of
                 Just local ->
-                    traverse (lookupCapture scope name) local.captures
-                        |> Result.map
-                            (\captures ->
-                                { params = local.params
-                                , kind = local.kind
-                                , instruction = Wasm.Call local.index
-                                , prefix = List.map (.index >> Wasm.LocalGet) captures
-                                }
-                            )
+                    if argumentCount == 0 then
+                        if List.isEmpty local.captures then
+                            functionValue name local.index local.params local.kind
+
+                        else
+                            Err (at name.span ("Cannot use a local function that captures values as a callback: " ++ name.text))
+
+                    else
+                        traverse (lookupCapture scope name) local.captures
+                            |> Result.map
+                                (\captures ->
+                                    { params = local.params
+                                    , kind = local.kind
+                                    , suffix = [ Wasm.Call local.index ]
+                                    , prefix = List.map (.index >> Wasm.LocalGet) captures
+                                    }
+                                )
 
                 Nothing ->
-                    case prefixOperator name.text of
-                        Just instruction ->
-                            Ok (target 2 Integer instruction)
+                    case Dict.get name.text functions of
+                        Just function ->
+                            if argumentCount == 0 && not (List.isEmpty function.signature.params) then
+                                functionValue name function.index function.signature.params function.signature.result
+
+                            else
+                                resolveGlobal functions scope.dataContext name
 
                         Nothing ->
-                            case Dict.get name.text functions of
-                                Just function ->
-                                    Ok { params = function.signature.params, kind = function.signature.result, prefix = [], instruction = Wasm.Call function.index }
+                            resolveGlobal functions scope.dataContext name
 
-                                Nothing ->
-                                    case Dict.get name.text scope.dataContext.constructors of
-                                        Just constructor ->
-                                            Ok
-                                                { params = constructor.fields
-                                                , kind = Custom constructor.owner (List.map Parameter constructor.params)
-                                                , prefix = []
-                                                , instruction = Wasm.Call constructor.index
-                                                }
 
-                                        Nothing ->
-                                            Err (at name.span ("Unknown name: " ++ name.text))
+functionValue : Name -> Int -> List Kind -> Kind -> Result Error CallTarget
+functionValue name index params result =
+    let
+        kind =
+            Function params result
+    in
+    -- shortcut: instantiate polymorphic function references when calls can check them bidirectionally.
+    if Kind.isResolved kind then
+        Ok { params = [], kind = kind, suffix = [ Wasm.I32Const index ], prefix = [] }
+
+    else
+        Err (at name.span ("A callback needs a concrete signature: " ++ name.text))
+
+
+resolveGlobal : Functions -> DataContext -> Name -> Result Error CallTarget
+resolveGlobal functions dataContext name =
+    case prefixOperator name.text of
+        Just instruction ->
+            Ok { params = [ Integer, Integer ], kind = Integer, suffix = [ instruction ], prefix = [] }
+
+        Nothing ->
+            case Dict.get name.text functions of
+                Just function ->
+                    Ok { params = function.signature.params, kind = function.signature.result, prefix = [], suffix = [ Wasm.Call function.index ] }
+
+                Nothing ->
+                    case Dict.get name.text dataContext.constructors of
+                        Just constructor ->
+                            Ok
+                                { params = constructor.fields
+                                , kind = Custom constructor.owner (List.map Parameter constructor.params)
+                                , prefix = []
+                                , suffix = [ Wasm.Call constructor.index ]
+                                }
+
+                        Nothing ->
+                            Err (at name.span ("Unknown name: " ++ name.text))
 
 
 prefixOperator : String -> Maybe Instruction
@@ -1193,7 +1612,12 @@ checkArity name expected actual =
         Ok ()
 
     else
-        Err (at name.span (name.text ++ " expects " ++ String.fromInt expected ++ " argument(s), got " ++ String.fromInt actual))
+        Err (arityError name expected actual)
+
+
+arityError : Name -> Int -> Int -> Error
+arityError name expected actual =
+    at name.span (name.text ++ " expects " ++ String.fromInt expected ++ " argument(s), got " ++ String.fromInt actual)
 
 
 unique : String -> List ( Name, a ) -> Result Error (Dict String a)

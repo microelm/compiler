@@ -1,0 +1,13 @@
+module Demo exposing (score)
+
+score input =
+    if relay (input > 0) then
+        relay input + 2
+    else
+        0
+
+relay value =
+    identity value
+
+identity value =
+    value

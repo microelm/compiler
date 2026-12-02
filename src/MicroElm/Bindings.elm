@@ -102,6 +102,21 @@ references bound expr found =
                 )
                 args
 
+        RecordExpr base fields ->
+            let
+                initial =
+                    case base of
+                        Just name ->
+                            references bound { span = name.span, node = Apply name [] } found
+
+                        Nothing ->
+                            found
+            in
+            List.foldl (Tuple.second >> references bound) initial fields
+
+        FieldAccess base _ ->
+            references bound base found
+
         Binary _ left right ->
             references bound right (references bound left found)
 
@@ -148,6 +163,12 @@ localFunctionOffsets expr found =
 
         Apply _ args ->
             List.foldl localFunctionOffsets found args
+
+        RecordExpr _ fields ->
+            List.foldl (Tuple.second >> localFunctionOffsets) found fields
+
+        FieldAccess base _ ->
+            localFunctionOffsets base found
 
         Binary _ left right ->
             localFunctionOffsets right (localFunctionOffsets left found)

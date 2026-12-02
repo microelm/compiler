@@ -1,0 +1,14 @@
+module Demo exposing (score)
+
+apply : (Int -> Int) -> Int -> Int
+apply callback value =
+    callback value
+
+increment value =
+    value + 1
+
+double value =
+    value * 2
+
+score value =
+    apply (if value > 0 then increment else double) value

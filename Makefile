@@ -13,7 +13,7 @@ SCRIPTS := $(patsubst $(SRC)/%,$(BUILD_DIR)/%,$(wildcard $(SRC)/script/playgroun
 EXAMPLES := $(patsubst $(SRC)/%,$(BUILD_DIR)/%,$(wildcard $(SRC)/examples/workbench/*.txt))
 CORE_FILES := $(addprefix $(BUILD_DIR)/core/, Prelude.elm List.elm Maybe.elm Result.elm)
 PEG_SRCS := $(shell find deps/elm-peg/src -name '*.elm')
-WORKBENCH_SRCS := $(addprefix $(SRC)/MicroElm/, Workbench.elm Compiler.elm Parser.elm Bindings.elm CustomRuntime.elm Kind.elm Patterns.elm) \
+WORKBENCH_SRCS := $(addprefix $(SRC)/MicroElm/, Workbench.elm Compiler.elm Parser.elm Bindings.elm CustomRuntime.elm Infer.elm Kind.elm Patterns.elm) \
 	$(SRC)/Wasm/Core.elm $(wildcard $(SRC)/Wasm/Core/*.elm) $(PEG_SRCS) elm.json
 
 run: build
