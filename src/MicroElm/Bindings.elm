@@ -72,6 +72,9 @@ bindingNames binding =
                 Alias inner name ->
                     name :: names inner
 
+                RecordPattern _ fields ->
+                    fields
+
                 Ignore _ ->
                     []
     in
@@ -180,6 +183,9 @@ bindPattern pattern bound =
 
         Alias inner name ->
             Set.insert name.text (bindPattern inner bound)
+
+        RecordPattern _ fields ->
+            bindNames fields bound
 
         Ignore _ ->
             bound

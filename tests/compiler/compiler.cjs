@@ -1745,6 +1745,38 @@ answer = ignore ${callback}
     }
 });
 
+test('record patterns bind selected fields by name in parameters, let, and case', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type alias Word = { high : Int, low : Int, unused : Bool }
+type Box = Box Word | Empty
+
+pack : Word -> Box
+pack { low, high } = Box (Word low high True)
+
+answer n =
+    let
+        { high } = Word n 9 False
+    in
+    case pack (Word 2 high False) of
+        Box ({ unused, low } as word) -> if unused then word.high + low else 0
+        Empty -> 0
+`);
+    assert.equal(exports.answer(40), 42);
+});
+
+test('record patterns reject missing fields, duplicates, and non-record subjects', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, message] of [
+        ['answer = let { missing } = { known = 1 } in missing', /no field: missing/],
+        ['answer = let { known, known } = { known = 1 } in known', /Duplicate local binding/],
+        ['answer = let { known } = 1 in known', /Expected a record/],
+    ]) {
+        const { error } = await compile(header + body);
+        assert.equal(error?.stage, 'Compile', JSON.stringify(error));
+        assert.match(error.message, message);
+    }
+});
+
 test('record diagnostics reject invalid fields, updates, alias uses and exports', async () => {
     const header = 'module Demo exposing (answer)\n';
     for (const [body, message, token] of [

@@ -94,6 +94,7 @@ type Pattern
     = Match Name (List Pattern)
     | Bind Name
     | Alias Pattern Name
+    | RecordPattern Span (List Name)
     | Ignore Span
 
 
@@ -108,6 +109,9 @@ patternSpan pattern =
 
         Alias inner name ->
             { start = (patternSpan inner).start, end = name.span.end }
+
+        RecordPattern span _ ->
+            span
 
         Ignore span ->
             span
@@ -164,7 +168,7 @@ Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {sign
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 Parameter)* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
 Parameter     <- <Name> {param} / Destructured {patternParam}
-Destructured  <- <'('> {patternArgumentStart} Gap Pattern Gap PatternTuple? ')'
+Destructured  <- {patternArgumentStart} ('(' Gap Pattern Gap PatternTuple? ')' / RecordPattern)
 Expr          <- Case / If / Let / Lambda / Pipe
 Pipe          <- {pipeStart} LogicalOr (RightPipe / LeftPipes)? {pipeEnd}
 LeftPipes     <- LeftStep+ (&RightPipeOp {mixedPipes})?
@@ -180,14 +184,16 @@ CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArm
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
 ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
-PatternHead   <- ConstructorRef / Name / '_' / '(' / '['
+RecordPattern <- <'{'> {recordPatternStart} Gap RecordPatField (',' Gap RecordPatField)* '}' {recordPatternEnd}
+RecordPatField <- <Name> {recordPatternField} Gap
+PatternHead   <- ConstructorRef / Name / '_' / '(' / '[' / '{'
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
-Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
+Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
 LocalEntry    <- LocalSignature / LocalBinding
 LocalSignature <- <Name> {localName} H ':' H LocalType (H '->' H LocalType)* {localSignatureEnd}
 LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
@@ -308,6 +314,7 @@ type alias State =
     , patterns : List Pattern
     , patternArguments : List Int
     , patternFrames : List ( Name, List Pattern )
+    , recordPattern : Maybe ( Int, List Name )
     , typeDecl : Maybe TypeDecl
     , types : List TypeRef
     , typeFrames : List ( TypeRef, List TypeRef )
@@ -350,6 +357,7 @@ initial =
     , patterns = []
     , patternArguments = []
     , patternFrames = []
+    , recordPattern = Nothing
     , typeDecl = Nothing
     , types = []
     , typeFrames = []
@@ -818,7 +826,7 @@ action source lines event value offset state =
             Ok { state | params = named :: state.params }
 
         "patternArgumentStart" ->
-            Ok { state | patternArguments = token.start :: state.patternArguments }
+            Ok { state | patternArguments = offset :: state.patternArguments }
 
         "patternParam" ->
             patterned (\parameter current -> Ok { current | params = parameter :: current.params })
@@ -1309,6 +1317,20 @@ action source lines event value offset state =
 
         "expectedPatternAlias" ->
             Err "Expected a name after 'as'"
+
+        "recordPatternStart" ->
+            Ok { state | recordPattern = Just ( token.start, [] ) }
+
+        "recordPatternField" ->
+            Ok { state | recordPattern = Maybe.map (Tuple.mapSecond ((::) name)) state.recordPattern }
+
+        "recordPatternEnd" ->
+            case state.recordPattern of
+                Just ( start, fields ) ->
+                    Ok { state | recordPattern = Nothing, patterns = RecordPattern { start = start, end = offset } (List.reverse fields) :: state.patterns }
+
+                Nothing ->
+                    Err "Missing record pattern"
 
         "patternField" ->
             case ( state.patterns, state.patternFrames ) of

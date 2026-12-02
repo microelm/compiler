@@ -9,6 +9,7 @@ type Pattern
     = Ignore
     | Bind Name Kind
     | Alias Pattern Name Kind
+    | Fields (List ( Int, Name, Kind ))
     | Match Int (List Pattern)
 
 
@@ -23,17 +24,20 @@ custom types from expanding beyond the patterns in the source.
 -}
 useful : (Kind -> List Constructor) -> Kind -> List Pattern -> Pattern -> Bool
 useful constructors kind previous candidate =
-    search constructors [ kind ] (List.map (withoutAliases >> List.singleton) previous) [ withoutAliases candidate ]
+    search constructors [ kind ] (List.map (coveragePattern >> List.singleton) previous) [ coveragePattern candidate ]
 
 
-withoutAliases : Pattern -> Pattern
-withoutAliases pattern =
+coveragePattern : Pattern -> Pattern
+coveragePattern pattern =
     case pattern of
         Alias inner _ _ ->
-            withoutAliases inner
+            coveragePattern inner
+
+        Fields _ ->
+            Ignore
 
         Match tag fields ->
-            Match tag (List.map withoutAliases fields)
+            Match tag (List.map coveragePattern fields)
 
         _ ->
             pattern

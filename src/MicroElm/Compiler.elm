@@ -2298,6 +2298,16 @@ resolvePattern dataContext kind pattern =
             resolvePattern dataContext kind inner
                 |> Result.map (\resolved -> Alias resolved name kind)
 
+        Parser.RecordPattern span names ->
+            recordFields span kind
+                |> Result.andThen
+                    (\fields ->
+                        traverse
+                            (\name -> lookupField name fields |> Result.map (\fieldKind -> ( fieldIndex name.text fields, name, fieldKind )))
+                            names
+                    )
+                |> Result.map Fields
+
         Parser.Match name fields ->
             case ( kind, Dict.get name.text dataContext.constructors ) of
                 ( _, Nothing ) ->
@@ -2357,6 +2367,12 @@ planPattern access pattern plan =
 
         Alias inner name kind ->
             planPattern access inner (planPattern access (Bind name kind) plan)
+
+        Fields fields ->
+            List.foldr
+                (\( index, name, kind ) -> planPattern (access ++ CustomRuntime.loadField index) (Bind name kind))
+                plan
+                fields
 
         Match tag fields ->
             let
