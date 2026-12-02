@@ -178,7 +178,7 @@ RightOperand  <- {pipeStart} LogicalOr (RightPipe / (&LeftPipeOp {mixedPipes}))?
 LeftPipeOp    <- H '|>' / Gap &{pipeIndent} '|>'
 RightPipeOp   <- H '<|' / Gap &{pipeIndent} '<|'
 Lambda        <- <'\\\\'> {lambdaStart} H (LambdaParam / {expectedLambdaParam}) (H1 LambdaParam)* H ('->' / {expectedLambdaArrow}) Gap (Expr / {expectedLambdaBody}) {lambdaEnd}
-LambdaParam   <- <Name> {lambdaParam} / Destructured {lambdaPattern}
+LambdaParam   <- <Name> {lambdaParam} / <'_'> !IdentTail {ignoredLambdaParam} / Destructured {lambdaPattern}
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
@@ -665,6 +665,9 @@ action source lines event value offset state =
             { text = value, span = token }
 
         -- Give the core list constructors the same private names used by list syntax.
+        implicitListCall =
+            String.startsWith "List." value && not (List.any (\item -> item.qualifier.text == "List") state.imports)
+
         constructorName =
             if state.trusted && value == "Nil" then
                 { name | text = "[]" }
@@ -1036,10 +1039,10 @@ action source lines event value offset state =
             Err "Unterminated character literal"
 
         "reference" ->
-            push token (Apply constructorName []) state
+            push token (Apply constructorName []) { state | usesLists = state.usesLists || implicitListCall }
 
         "callStart" ->
-            Ok { state | calls = ( constructorName, [] ) :: state.calls, usesLists = state.usesLists || value == "(::)" }
+            Ok { state | calls = ( constructorName, [] ) :: state.calls, usesLists = state.usesLists || value == "(::)" || implicitListCall }
 
         "callArg" ->
             case ( state.calls, state.expressions ) of
@@ -1119,6 +1122,9 @@ action source lines event value offset state =
 
         "lambdaParam" ->
             addLambdaParam named state
+
+        "ignoredLambdaParam" ->
+            addLambdaParam { name = hiddenName "$ignore" token, pattern = Nothing } state
 
         "lambdaPattern" ->
             patterned addLambdaParam

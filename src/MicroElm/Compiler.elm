@@ -152,7 +152,7 @@ compileWithModules core applicationModules source =
                             Ok Nothing
 
                         else if List.member "List" imports then
-                            load Parser.parseCore "List" |> Result.map Just
+                            load readList "List" |> Result.map Just
 
                         else
                             Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
@@ -184,6 +184,91 @@ compileWithModules core applicationModules source =
                     |> Result.map (\bytes -> { bytes = bytes, exports = exports })
                     |> Result.mapError (problem "Encode" Nothing)
             )
+
+
+listHelpers : List String
+listHelpers =
+    [ "foldl", "foldr", "length", "map", "reverse" ]
+
+
+readList : String -> Result { message : String } Source
+readList source =
+    let
+        parse =
+            Parser.parseCore >> Result.mapError (\error -> { message = error.message })
+
+        header =
+            String.split "{-|" source
+                |> List.head
+                |> Maybe.withDefault ""
+                |> String.replace "," " "
+                |> String.words
+
+        indented line =
+            String.isEmpty line || String.startsWith " " line || String.startsWith "\t" line
+
+        takeBody lines =
+            case lines of
+                line :: rest ->
+                    if indented line then
+                        line :: takeBody rest
+
+                    else
+                        []
+
+                [] ->
+                    []
+
+        -- shortcut: the pinned List contains unsupported declarations; project only the required declarations.
+        declaration name =
+            let
+                prefix =
+                    name ++ " : "
+
+                missing =
+                    Err { message = "Expected the upstream List declaration for " ++ name }
+            in
+            case String.split ("\n" ++ prefix) source of
+                [ _, tail ] ->
+                    case String.lines tail of
+                        signature :: definition :: rest ->
+                            if String.startsWith (name ++ " ") definition then
+                                Ok (String.join "\n" ((prefix ++ signature) :: definition :: takeBody rest))
+
+                            else
+                                missing
+
+                        _ ->
+                            missing
+
+                _ ->
+                    missing
+    in
+    if not (String.contains "\nimport Elm.Kernel.List\n" source) then
+        -- Continue accepting an explicit trusted list implementation supplied by the caller.
+        parse source
+
+    else if List.take 3 header /= [ "module", "List", "exposing" ] || not (List.all (\name -> List.member name header) ("(::)" :: listHelpers)) then
+        Err { message = "Expected the upstream List module and its exports" }
+
+    else if not (String.contains "\ninfix right 5 (::) = cons\n" source && usesKernel "List" "cons" source) then
+        Err { message = "Expected the upstream (::) fixity and kernel binding" }
+
+    else
+        traverse declaration ("foldrHelper" :: listHelpers)
+            |> Result.andThen
+                (\bodies ->
+                    -- Wasm supplies the list constructors and the body of the native cons function.
+                    parse
+                        (String.join "\n\n"
+                            ("module List exposing (..)"
+                                :: "type List a = Nil | Cons a (List a)"
+                                :: "infix right 5 (::) = cons"
+                                :: "cons : a -> List a -> List a\ncons head tail = Cons head tail"
+                                :: bodies
+                            )
+                        )
+                )
 
 
 type alias PreludeData =
@@ -900,7 +985,7 @@ lowerApplication isEntry context operators modules source lifts functions =
             (\imported ->
                 let
                     environment =
-                        Dict.union operators imported
+                        Dict.union imported operators
 
                     inferred =
                         inferPrivateFunctions isEntry context environment source functions
@@ -1028,7 +1113,13 @@ lowerCore dataContext liftIndices start core =
                                             Dict.singleton "(::)" cons
                                     in
                                     traverse (lowerFunction (Dict.union operators functions) liftIndices scope) (Dict.values functions)
-                                        |> Result.map (Tuple.pair operators)
+                                        |> Result.map
+                                            (Tuple.pair
+                                                (List.filterMap (\name -> Dict.get name functions |> Maybe.map (Tuple.pair ("List." ++ name))) listHelpers
+                                                    |> Dict.fromList
+                                                    |> Dict.union operators
+                                                )
+                                            )
                                 )
                     )
                 |> Result.mapError (.message >> coreError "List")

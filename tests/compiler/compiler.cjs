@@ -8,6 +8,12 @@ const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', 
 
 const readCore = file => fs.readFileSync(path.join(__dirname, '../../src/core', file), 'utf8');
 const listCore = readCore('List.elm');
+const customList = `module List exposing (..)
+type List a = Nil | Cons a (List a)
+infix right 5 (::) = cons
+cons : a -> List a -> List a
+cons head tail = Cons head tail
+`;
 const preludeCore = readCore('Prelude.elm');
 const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
@@ -1917,6 +1923,20 @@ count items =
     assert.equal(result.exports.lengths(42), 3);
 });
 
+test('the upstream List helpers preserve order and use qualified names', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+answer n =
+    let
+        values = List.map (\\item -> item + 1) (List.reverse [ n, 3 ])
+    in
+    case values of
+        [ ten, one ] -> ten * 10 + one
+        _ -> 0
+`);
+    assert.equal(exports.answer(1), 42);
+});
+
 test('list operators call the trusted core target without changing literals or patterns', async () => {
     const source = `module Demo exposing (infixValue, prefixValue, literal, marker)
 
@@ -1937,7 +1957,7 @@ count items =
         [] -> 0
         _ :: rest -> 1 + count rest
 `;
-    const modifiedCore = listCore.replace('= cons', '= twice') + `
+    const modifiedCore = customList.replace('= cons', '= twice') + `
 twice : a -> List a -> List a
 twice head tail =
     cons head (cons head tail)
@@ -1959,7 +1979,7 @@ test('only trusted core source can declare the list operator', async () => {
     const app = await compile(source + 'infix right 5 (::) = answer\n');
     assert.equal(app.error?.stage, 'Parse');
 
-    const missing = await compile(read('workbench/lists.txt'), listCore.replace('= cons', '= missing'));
+    const missing = await compile(read('workbench/lists.txt'), customList.replace('= cons', '= missing'));
     assert.equal(missing.error?.stage, 'Core');
     assert.match(missing.error.message, /define its target function/);
 
@@ -2010,7 +2030,7 @@ test('Maybe and Result come from ordinary prelude imports', async () => {
     assert.equal(absent.error?.stage, 'Core');
     assert.match(absent.error.message, /^Maybe\.elm: Module source was not provided/);
 
-    const isolated = await compile(read('workbench/lists.txt'), listCore.replace('Cons head tail', 'Just head'));
+    const isolated = await compile(read('workbench/lists.txt'), customList.replace('Cons head tail', 'Just head'));
     assert.equal(isolated.error?.stage, 'Core');
     assert.match(isolated.error.message, /^List\.elm: .*Unknown name: Just/);
 });
