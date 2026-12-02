@@ -741,6 +741,37 @@ test('destructuring checks names, dependencies, and pattern exhaustiveness', asy
     }
 });
 
+test('composition captures partial applications and calls unary functions in either direction', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+minus a b = a - b
+
+double n = n * 2
+positive n = n > 0
+
+apply : (Int -> Bool) -> Int -> Int
+apply callback n = if callback n then 1 else 0
+
+answer n =
+    let
+        forward = minus 21
+            >> double >> positive
+        backward = positive << minus 43 << double
+    in
+    2 * apply forward n + apply backward n
+`);
+    assert.deepEqual([20, 21, 22].map(exports.answer), [3, 1, 0]);
+});
+
+test('composition rejects incompatible intermediate types', async () => {
+    const { error } = await compile(`module Demo exposing (answer)
+positive n = n > 0
+double n = n * 2
+answer = let mismatch = positive >> double in 0
+`);
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Expected \(Bool -> \?\), got \(Int -> Int\)/);
+});
+
 test('multiline, nested and inline conditionals execute both branches', async () => {
     const { exports } = await instantiate(read('workbench/conditionals.txt'));
     assert.equal(exports.maxInt(7, 3), 7);

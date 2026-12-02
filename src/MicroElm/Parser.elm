@@ -80,6 +80,7 @@ type Expression
     | RecordExpr (Maybe Name) (List ( Name, Expr ))
     | FieldAccess Expr Name
     | Binary Operator Expr Expr
+    | Compose Bool Expr Expr
     | If Expr Expr Expr
     | Let (List ( Name, List TypeRef )) (List Binding) Expr
     | Case Expr (List CaseArm)
@@ -202,11 +203,15 @@ LocalParam    <- <Name> {localParam} / Destructured {localParamPattern}
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (H '||' H (LogicalOr / {expectedOperand}) {logicalOr})?
 LogicalAnd    <- Comparison (H '&&' H (LogicalAnd / {expectedOperand}) {logicalAnd})?
-Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !'|' H Compared {less} / '>' H Compared {greater} ))?
+Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !('|' / '<') H Compared {less} / '>' !'>' H Compared {greater} ))?
 Compared      <- AppendOrCons / {expectedOperand}
 AppendOrCons  <- Sum (H ('::' H (AppendOrCons / {expectedListExpr}) {exprCons} / '++' H (AppendOrCons / {expectedOperand}) {append}))?
 Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
-Product       <- Value (H ('*' H (Value / {expectedOperand}) {multiply} / '//' H (Value / {expectedOperand}) {divide}))*
+Product       <- Composition (H ('*' H (Composition / {expectedOperand}) {multiply} / '//' H (Composition / {expectedOperand}) {divide}))*
+Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOperand}) {composeBackward})+)?
+ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
+ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
+ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Qualified     <- ModuleName '.' Name
 Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (Gap1 &{callArgIndent} Atom {callArg})* {callEnd}
@@ -1370,6 +1375,12 @@ action source lines event value offset state =
         "append" ->
             binary Append state
 
+        "composeForward" ->
+            binaryNode (Compose True) state
+
+        "composeBackward" ->
+            binaryNode (Compose False) state
+
         "logicalAnd" ->
             binary And state
 
@@ -1793,10 +1804,15 @@ push span node state =
 
 
 binary : Operator -> State -> Result String State
-binary operator state =
+binary operator =
+    binaryNode (Binary operator)
+
+
+binaryNode : (Expr -> Expr -> Expression) -> State -> Result String State
+binaryNode node state =
     case state.expressions of
         right :: left :: rest ->
-            push { start = left.span.start, end = right.span.end } (Binary operator left right) { state | expressions = rest }
+            push { start = left.span.start, end = right.span.end } (node left right) { state | expressions = rest }
 
         _ ->
             Err "Missing operator operand"

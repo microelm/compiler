@@ -223,6 +223,17 @@ readBasics source =
             else
                 Err { message = "Expected " ++ target ++ " to use Elm.Kernel.Basics." ++ target }
 
+        verifyComposition =
+            traverse check [ ( "<<", [ "left", "9" ], "composeL" ), ( ">>", [ "right", "9" ], "composeR" ) ]
+                |> Result.andThen
+                    (\_ ->
+                        if String.contains "\ncomposeL g f x =\n  g (f x)\n" source && String.contains "\ncomposeR f g x =\n  g (f x)\n" source then
+                            Ok ()
+
+                        else
+                            Err { message = "Expected the upstream << and >> implementations" }
+                    )
+
         verifyPipeDefinitions =
             traverse check [ ( "|>", [ "left", "0" ], "apR" ), ( "<|", [ "right", "0" ], "apL" ) ]
                 |> Result.andThen
@@ -241,7 +252,7 @@ readBasics source =
             |> Result.andThen
                 (\target ->
                     if usesKernel "Utils" target source then
-                        verifyPipeDefinitions
+                        verifyPipeDefinitions |> Result.andThen (\_ -> verifyComposition)
 
                     else
                         Err { message = "Expected append to use Elm.Kernel.Utils.append" }
@@ -1577,6 +1588,13 @@ lowerWithExpected expected functions scope expr =
         Binary operator left right ->
             lowerBinary functions scope expr.span operator left right
 
+        Compose forward left right ->
+            if scope.dataContext.basics then
+                lowerComposition expected functions scope forward left right
+
+            else
+                Err (at expr.span "Composition requires a Basics import in Prelude.elm")
+
         If condition yes no ->
             lowerAs Boolean functions scope condition
                 |> Result.andThen
@@ -1629,6 +1647,85 @@ lowerLambda expected functions scope marker params body =
         _ ->
             -- shortcut: infer standalone lambda parameters when inference supports function bodies.
             Err (at marker.span "Lambda needs an expected function type")
+
+
+lowerComposition : Kind -> Functions -> Scope -> Bool -> Expr -> Expr -> Result Error Typed
+lowerComposition expected functions scope forward left right =
+    let
+        ( input, output ) =
+            case expected of
+                Function [ param ] result ->
+                    ( param, result )
+
+                _ ->
+                    ( Unresolved, Unresolved )
+
+        ( first, second, firstField ) =
+            if forward then
+                ( left, right, 0 )
+
+            else
+                ( right, left, 1 )
+
+        secondField =
+            1 - firstField
+
+        operands =
+            { scope | nextSlot = scope.nextSlot + 1 }
+
+        readAdapterField index =
+            [ Wasm.LocalGet 0, CustomRuntime.loadField index ]
+
+        callUnary field =
+            readAdapterField field ++ [ CustomRuntime.loadTag, Wasm.CallIndirect 2 0 ]
+
+        body =
+            readAdapterField secondField
+                ++ readAdapterField firstField
+                ++ [ Wasm.LocalGet 1 ]
+                ++ callUnary firstField
+                ++ callUnary secondField
+
+        -- The named adapter indices are strictly below the allocator index.
+        key =
+            -(4 * (scope.dataContext.allocatorIndex + firstField) + 3)
+
+        finish param a b =
+            case b.kind of
+                Function [ _ ] result ->
+                    let
+                        captures =
+                            if forward then
+                                [ a, b ]
+
+                            else
+                                [ b, a ]
+
+                        closure =
+                            generatedCallback scope key (Function [ param ] result) 2 (List.map .code captures)
+                                { kind = result, code = body, localLimit = 2, lifted = [] }
+                    in
+                    Ok
+                        { closure
+                            | localLimit = max closure.localLimit (max a.localLimit b.localLimit)
+                            , lifted = closure.lifted ++ a.lifted ++ b.lifted
+                        }
+
+                _ ->
+                    Err (at second.span "Expected a unary function for composition")
+    in
+    -- shortcut: the first operand must resolve its result from its inputs or context.
+    lowerAs (Function [ input ] Unresolved) functions operands first
+        |> Result.andThen
+            (\a ->
+                case a.kind of
+                    Function [ param ] middle ->
+                        lowerAs (Function [ middle ] output) functions operands second
+                            |> Result.andThen (finish param a)
+
+                    _ ->
+                        Err (at first.span "Expected a unary function for composition")
+            )
 
 
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
@@ -1758,6 +1855,9 @@ checkArgumentsFrom initial functions scope name params args =
         needsContext ( _, ( _, arg ) ) =
             case arg.node of
                 Lambda _ _ _ ->
+                    True
+
+                Compose _ _ _ ->
                     True
 
                 Apply callee [] ->

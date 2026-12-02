@@ -149,6 +149,9 @@ references bound expr found =
         Binary _ left right ->
             references bound right (references bound left found)
 
+        Compose _ left right ->
+            references bound right (references bound left found)
+
         If condition yes no ->
             references bound no (references bound yes (references bound condition found))
 
@@ -212,6 +215,9 @@ localFunctionOffsets expr found =
             localFunctionOffsets base found
 
         Binary _ left right ->
+            localFunctionOffsets right (localFunctionOffsets left found)
+
+        Compose _ left right ->
             localFunctionOffsets right (localFunctionOffsets left found)
 
         If condition yes no ->
