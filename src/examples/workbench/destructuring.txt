@@ -1,0 +1,13 @@
+module Demo exposing (answer)
+
+type Chunk = Chunk (Int, Int)
+
+sum : Chunk -> Int
+sum (Chunk (left, right)) =
+    left + right
+
+answer input =
+    let
+        (base, offset) = (input, 2)
+    in
+    sum (Chunk (base, offset))

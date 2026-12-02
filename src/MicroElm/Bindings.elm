@@ -1,4 +1,4 @@
-module MicroElm.Bindings exposing (free, localFunctionOffsets, order)
+module MicroElm.Bindings exposing (bindingNames, free, localFunctionOffsets, order)
 
 import Dict exposing (Dict)
 import MicroElm.Parser exposing (Binding, Expr, Expression(..), Name, Pattern(..))
@@ -16,26 +16,26 @@ order : Dict String Binding -> List Binding -> Result Name (List Binding)
 order bindings sourceOrder =
     let
         visit active reference state =
-            if Set.member reference.text active then
-                Err reference
+            case Dict.get reference.text bindings of
+                Nothing ->
+                    Ok state
 
-            else if Set.member reference.text state.done then
-                Ok state
+                Just binding ->
+                    let
+                        key =
+                            binding.name.text
+                    in
+                    if Set.member key active then
+                        Err reference
 
-            else
-                case Dict.get reference.text bindings of
-                    Nothing ->
+                    else if Set.member key state.done then
                         Ok state
 
-                    Just binding ->
-                        let
-                            next =
-                                Set.insert reference.text active
-                        in
-                        walk next (dependencies binding) state
+                    else
+                        walk (Set.insert key active) (dependencies binding) state
                             |> Result.map
                                 (\ordered ->
-                                    { done = Set.insert reference.text ordered.done
+                                    { done = Set.insert key ordered.done
                                     , reversed = binding :: ordered.reversed
                                     }
                                 )
@@ -56,6 +56,23 @@ order bindings sourceOrder =
     in
     walk Set.empty (List.map .name sourceOrder) { done = Set.empty, reversed = [] }
         |> Result.map (.reversed >> List.reverse)
+
+
+bindingNames : Binding -> List Name
+bindingNames binding =
+    let
+        names pattern =
+            case pattern of
+                Bind name ->
+                    [ name ]
+
+                Match _ fields ->
+                    List.concatMap names fields
+
+                Ignore _ ->
+                    []
+    in
+    binding.name :: (Maybe.map names binding.pattern |> Maybe.withDefault [])
 
 
 dependencies : Binding -> List Name
@@ -135,7 +152,7 @@ references bound expr found =
         Let _ locals body ->
             let
                 nested =
-                    bindNames (List.map .name locals) bound
+                    bindNames (List.concatMap bindingNames locals) bound
 
                 inBindings =
                     List.foldl (\binding -> references (bindNames binding.params nested) binding.value) found locals

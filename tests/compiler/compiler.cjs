@@ -638,6 +638,49 @@ test('pipes reject mixed grouping, missing operands, and invalid targets', async
     assert.match(missing.error?.message, /require a Basics import/);
 });
 
+test('irrefutable destructuring works in named parameters, lambdas, and dependency-ordered let bindings', async () => {
+    const example = await instantiate(read('workbench/destructuring.txt'));
+    assert.equal(example.exports.answer(40), 42);
+
+    const { exports } = await instantiate(String.raw`module Demo exposing (answer)
+type Chunk = Chunk (Int, Int)
+
+apply : (Chunk -> Int) -> Chunk -> Int
+apply callback value = callback value
+
+answer n =
+    let
+        result = fromPair (left, right)
+        (left, right) = (n, 2)
+
+        fromPair : (Int, Int) -> Int
+        fromPair (x, y) =
+            apply (\(Chunk (a, b)) -> a + b + right) (Chunk (x, y))
+
+        (Chunk (_, extra)) = Chunk (0, 3)
+    in
+    result + extra
+`);
+    assert.deepEqual([35, 0].map(exports.answer), [42, 7]);
+});
+
+test('destructuring checks names, dependencies, and pattern exhaustiveness', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, message, token] of [
+        ['answer = let (x, x) = (1, 2) in x', 'Duplicate local binding: x', 'x'],
+        ['answer = let (x, y) = (y, 2) in x', 'Cyclic local binding: y', 'y'],
+        ['answer n = let (n, x) = (1, 2) in x', 'Local binding shadows an existing name: n', 'n'],
+        ['answer = let (Just x) = Just 42 in x', 'Destructuring pattern must match every value', 'Just'],
+        ['answer = let (x, y) = (1, 2, 3) in x', 'Tuple pattern has 2 fields', 'x, y'],
+    ]) {
+        const { error, bytes } = await compile(header + body);
+        assert.equal(error?.stage, 'Compile', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal((header + body).slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('multiline, nested and inline conditionals execute both branches', async () => {
     const { exports } = await instantiate(read('workbench/conditionals.txt'));
     assert.equal(exports.maxInt(7, 3), 7);

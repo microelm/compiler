@@ -109,7 +109,11 @@ patternSpan pattern =
 
 
 type alias Binding =
-    { name : Name, params : List Name, value : Expr }
+    { name : Name, params : List Name, pattern : Maybe Pattern, value : Expr }
+
+
+type alias Parameter =
+    { name : Name, pattern : Maybe Pattern }
 
 
 type Operator
@@ -152,7 +156,9 @@ TypeAlias     <- 'type' H1 'alias' H1 <Upper> {typeName} (H1 <Name> {typeParam})
 Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeAtom {variantField})* {variantEnd}
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
-Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
+Definition    <- <Name> {name} (H1 Parameter)* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
+Parameter     <- <Name> {param} / Destructured {patternParam}
+Destructured  <- <'('> {patternArgumentStart} Gap Pattern Gap PatternTuple? ')'
 Expr          <- Case / If / Let / Lambda / Pipe
 Pipe          <- {pipeStart} LogicalOr (RightPipe / LeftPipes)? {pipeEnd}
 LeftPipes     <- LeftStep+ (&RightPipeOp {mixedPipes})?
@@ -161,7 +167,8 @@ RightPipe     <- RightPipeOp Gap (Case / If / Let / Lambda / RightOperand / {exp
 RightOperand  <- {pipeStart} LogicalOr (RightPipe / (&LeftPipeOp {mixedPipes}))? {pipeEnd}
 LeftPipeOp    <- H '|>' / Gap &{pipeIndent} '|>'
 RightPipeOp   <- H '<|' / Gap &{pipeIndent} '<|'
-Lambda        <- <'\\\\'> {lambdaStart} H (<Name> {lambdaParam} / {expectedLambdaParam}) (H1 <Name> {lambdaParam})* H ('->' / {expectedLambdaArrow}) Gap (Expr / {expectedLambdaBody}) {lambdaEnd}
+Lambda        <- <'\\\\'> {lambdaStart} H (LambdaParam / {expectedLambdaParam}) (H1 LambdaParam)* H ('->' / {expectedLambdaArrow}) Gap (Expr / {expectedLambdaBody}) {lambdaEnd}
+LambdaParam   <- <Name> {lambdaParam} / Destructured {lambdaPattern}
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
 Pattern       <- ConstructorPattern (H '::' H (Pattern / {expectedListPattern}) {patternCons})?
@@ -173,7 +180,7 @@ ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPatter
 PatternHead   <- ConstructorRef / Name / '_' / '(' / '['
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
-Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &Name (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
+Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
 LocalEntry    <- LocalSignature / LocalBinding
 LocalSignature <- <Name> {localName} H ':' H LocalType (H '->' H LocalType)* {localSignatureEnd}
 LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
@@ -184,7 +191,8 @@ TypeAtom      <- '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(ModuleNam
 RecordType    <- <'{'> {recordTypeStart} Gap (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
 TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
-LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam})* H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
+LocalBinding  <- (<Name> {localName} (H1 LocalParam)* / Destructured {localPattern} / {expectedBinding}) H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
+LocalParam    <- <Name> {localParam} / Destructured {localParamPattern}
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (H '||' H (LogicalOr / {expectedOperand}) {logicalOr})?
 LogicalAnd    <- Comparison (H '&&' H (LogicalAnd / {expectedOperand}) {logicalAnd})?
@@ -238,7 +246,8 @@ type alias LetLayout =
     , bindingEnd : Int
     , afterIn : Int
     , pending : Maybe Name
-    , params : List Name
+    , pendingPattern : Maybe Pattern
+    , params : List Parameter
     , signatureTypes : List TypeRef
     , signatures : List ( Name, List TypeRef )
     , bindings : List Binding
@@ -273,18 +282,19 @@ type alias State =
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , name : Name
-    , params : List Name
+    , params : List Parameter
     , signatureTypes : List TypeRef
     , expressions : List Expr
     , calls : List ( Name, List Expr )
     , pipeColumns : List Int
     , firstPipe : Maybe Span
-    , lambdas : List ( Name, List Name )
+    , lambdas : List ( Name, List Parameter )
     , groups : List Int
     , ifs : List IfLayout
     , lets : List LetLayout
     , cases : List CaseLayout
     , patterns : List Pattern
+    , patternArguments : List Int
     , patternFrames : List ( Name, List Pattern )
     , typeDecl : Maybe TypeDecl
     , types : List TypeRef
@@ -325,6 +335,7 @@ initial =
     , lets = []
     , cases = []
     , patterns = []
+    , patternArguments = []
     , patternFrames = []
     , typeDecl = Nothing
     , types = []
@@ -658,6 +669,35 @@ action source lines event value offset state =
 
         recordFrame =
             { start = token.start, base = Nothing, fields = [] }
+
+        patterned consume =
+            case ( state.patterns, state.patternArguments ) of
+                ( pattern :: rest, start :: starts ) ->
+                    consume
+                        { name = hiddenName "$pattern" { start = start, end = offset }, pattern = Just pattern }
+                        { state | patterns = rest, patternArguments = starts }
+
+                _ ->
+                    Err "Missing destructuring pattern"
+
+        named =
+            { name = name, pattern = Nothing }
+
+        addLambdaParam parameter current =
+            case current.lambdas of
+                ( marker, params ) :: rest ->
+                    Ok { current | lambdas = ( marker, parameter :: params ) :: rest }
+
+                [] ->
+                    Err "Missing lambda"
+
+        addLocalParam parameter current =
+            case current.lets of
+                layout :: rest ->
+                    Ok { current | lets = { layout | params = parameter :: layout.params } :: rest }
+
+                [] ->
+                    Err "Missing let layout"
     in
     case event of
         "moduleName" ->
@@ -737,7 +777,13 @@ action source lines event value offset state =
             Ok { state | name = name, params = [], signatureTypes = [] }
 
         "param" ->
-            Ok { state | params = name :: state.params }
+            Ok { state | params = named :: state.params }
+
+        "patternArgumentStart" ->
+            Ok { state | patternArguments = token.start :: state.patternArguments }
+
+        "patternParam" ->
+            patterned (\parameter current -> Ok { current | params = parameter :: current.params })
 
         "simpleType" ->
             Ok { state | types = TypeRef name [] :: state.types, usesLists = state.usesLists || value == "List" }
@@ -866,7 +912,7 @@ action source lines event value offset state =
                 [ body ] ->
                     let
                         ( params, expanded ) =
-                            expandAccessor (List.reverse state.params) body
+                            expandParameters (List.reverse state.params) body
                     in
                     Ok { state | definitions = { name = state.name, params = params, body = expanded } :: state.definitions, expressions = [] }
 
@@ -995,17 +1041,19 @@ action source lines event value offset state =
             Ok { state | lambdas = ( { name | text = "$lambda" }, [] ) :: state.lambdas }
 
         "lambdaParam" ->
-            case state.lambdas of
-                ( marker, params ) :: rest ->
-                    Ok { state | lambdas = ( marker, name :: params ) :: rest }
+            addLambdaParam named state
 
-                [] ->
-                    Err "Missing lambda"
+        "lambdaPattern" ->
+            patterned addLambdaParam
 
         "lambdaEnd" ->
             case ( state.lambdas, state.expressions ) of
                 ( ( marker, params ) :: lambdas, body :: rest ) ->
-                    push { start = marker.span.start, end = offset } (Lambda marker (List.reverse params) body) { state | lambdas = lambdas, expressions = rest }
+                    let
+                        ( names, expanded ) =
+                            expandParameters (List.reverse params) body
+                    in
+                    push { start = marker.span.start, end = offset } (Lambda marker names expanded) { state | lambdas = lambdas, expressions = rest }
 
                 _ ->
                     Err "Missing lambda body"
@@ -1067,6 +1115,7 @@ action source lines event value offset state =
                     , bindingEnd = offset
                     , afterIn = offset
                     , pending = Nothing
+                    , pendingPattern = Nothing
                     , params = []
                     , signatureTypes = []
                     , signatures = []
@@ -1076,7 +1125,22 @@ action source lines event value offset state =
             Ok { state | lets = layout :: state.lets }
 
         "localName" ->
-            updateLet (\layout -> { layout | pending = Just name, params = [], signatureTypes = [], bindingColumn = token.start - startOfLine lines token.start })
+            updateLet (\layout -> { layout | pending = Just name, pendingPattern = Nothing, params = [], signatureTypes = [], bindingColumn = token.start - startOfLine lines token.start })
+
+        "localPattern" ->
+            patterned
+                (\parameter current ->
+                    case current.lets of
+                        layout :: rest ->
+                            let
+                                start =
+                                    parameter.name.span.start
+                            in
+                            Ok { current | lets = { layout | pending = Just parameter.name, pendingPattern = parameter.pattern, params = [], bindingColumn = start - startOfLine lines start } :: rest }
+
+                        [] ->
+                            Err "Missing let layout"
+                )
 
         "localType" ->
             popType (\ref -> updateLet (\layout -> { layout | signatureTypes = ref :: layout.signatureTypes }))
@@ -1095,7 +1159,10 @@ action source lines event value offset state =
                     Err "Missing let layout"
 
         "localParam" ->
-            updateLet (\layout -> { layout | params = name :: layout.params })
+            addLocalParam named state
+
+        "localParamPattern" ->
+            patterned addLocalParam
 
         "localValueStart" ->
             updateLet (\layout -> { layout | valueStart = offset })
@@ -1107,11 +1174,15 @@ action source lines event value offset state =
                         Just bindingName ->
                             let
                                 ( params, expanded ) =
-                                    expandAccessor (List.reverse layout.params) expr
+                                    if layout.pendingPattern == Nothing then
+                                        expandParameters (List.reverse layout.params) expr
+
+                                    else
+                                        ( [], expr )
                             in
                             Ok
                                 { state
-                                    | lets = { layout | pending = Nothing, bindings = { name = bindingName, params = params, value = expanded } :: layout.bindings, bindingEnd = offset } :: lets
+                                    | lets = { layout | pending = Nothing, bindings = { name = bindingName, params = params, pattern = layout.pendingPattern, value = expanded } :: layout.bindings, bindingEnd = offset } :: lets
                                     , expressions = rest
                                 }
 
@@ -1571,6 +1642,36 @@ finishExprTuple arity offset state =
         state.expressions
         (\items current -> { current | expressions = items })
         state
+
+
+hiddenName : String -> Span -> Name
+hiddenName prefix span =
+    { text = prefix ++ String.fromInt span.start, span = span }
+
+
+expandParameters : List Parameter -> Expr -> ( List Name, Expr )
+expandParameters parameters body =
+    let
+        bind parameter =
+            parameter.pattern
+                |> Maybe.map
+                    (\pattern ->
+                        { name = hiddenName "$destructure" parameter.name.span
+                        , params = []
+                        , pattern = Just pattern
+                        , value = { span = parameter.name.span, node = Apply parameter.name [] }
+                        }
+                    )
+
+        names =
+            List.map .name parameters
+    in
+    case List.filterMap bind parameters of
+        [] ->
+            expandAccessor names body
+
+        bindings ->
+            ( names, { body | node = Let [] bindings body } )
 
 
 -- shortcut: expand accessor bindings into one-argument functions until functions can be values.

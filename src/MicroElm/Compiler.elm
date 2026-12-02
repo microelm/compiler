@@ -1605,7 +1605,7 @@ lowerLambda expected functions scope marker params body =
             else if List.all Kind.isResolved parameterKinds then
                 initializeFunction functions
                     (Just { params = parameterKinds, result = result })
-                    { name = marker, params = params, value = body }
+                    { name = marker, params = params, pattern = Nothing, value = body }
                     { scope = scope, reversed = [], localLimit = scope.nextSlot, lifted = [] }
                     |> Result.andThen
                         (\setup ->
@@ -2230,8 +2230,12 @@ resolvePattern dataContext kind pattern =
 
 type alias PatternPlan =
     { checks : List (List Instruction)
-    , bindings : List { name : Name, kind : Kind, read : List Instruction }
+    , bindings : List PatternBinding
     }
+
+
+type alias PatternBinding =
+    { name : Name, kind : Kind, read : List Instruction }
 
 
 planPattern : List Instruction -> Pattern -> PatternPlan -> PatternPlan
@@ -2257,7 +2261,18 @@ lowerArm functions scope slot ( pattern, expr ) =
     let
         plan =
             planPattern [ Wasm.LocalGet slot ] pattern { checks = [], bindings = [] }
+    in
+    installPatternBindings (checkUnshadowed "Pattern name" functions) scope plan.bindings
+        |> Result.andThen
+            (\( bodyScope, stores ) ->
+                lowerExpr functions bodyScope expr
+                    |> Result.map (\body -> { checks = plan.checks, span = expr.span, result = { body | code = stores ++ body.code } })
+            )
 
+
+installPatternBindings : (Scope -> Name -> Result Error ()) -> Scope -> List PatternBinding -> Result Error ( Scope, List Instruction )
+installPatternBindings check scope bindings =
+    let
         bind binding ( current, stores ) =
             let
                 index =
@@ -2266,7 +2281,7 @@ lowerArm functions scope slot ( pattern, expr ) =
                 name =
                     binding.name
             in
-            checkUnshadowed "Pattern name" functions current name
+            check current name
                 |> Result.map
                     (\_ ->
                         ( { current
@@ -2278,12 +2293,8 @@ lowerArm functions scope slot ( pattern, expr ) =
                         )
                     )
     in
-    List.foldl (\binding -> Result.andThen (bind binding)) (Ok ( scope, [] )) plan.bindings
-        |> Result.andThen
-            (\( bodyScope, stores ) ->
-                lowerExpr functions bodyScope expr
-                    |> Result.map (\body -> { checks = plan.checks, span = expr.span, result = { body | code = List.concat (List.reverse stores) ++ body.code } })
-            )
+    List.foldl (\binding -> Result.andThen (bind binding)) (Ok ( scope, [] )) bindings
+        |> Result.map (Tuple.mapSecond (List.reverse >> List.concat))
 
 
 dispatchCase : List LoweredArm -> List Instruction
@@ -2316,16 +2327,30 @@ testPattern checks =
 
 lowerLet : Kind -> Functions -> Scope -> List ( Name, List TypeRef ) -> List Binding -> Expr -> Result Error Typed
 lowerLet expected functions outer signatures bindings body =
-    unique "local binding" (List.map (\binding -> ( binding.name, binding )) bindings)
+    let
+        entries =
+            List.concatMap (\binding -> List.map (\name -> ( name, binding )) (Bindings.bindingNames binding)) bindings
+    in
+    unique "local binding" entries
         |> Result.andThen
             (\byName ->
-                traverse (checkUnshadowed "Local binding" functions outer << .name) bindings
+                traverse (Tuple.first >> checkUnshadowed "Local binding" functions outer) entries
                     |> Result.andThen
                         (\_ ->
                             validateSignatures "local annotation"
                                 (always False)
                                 outer.dataContext.types
-                                (\name -> Dict.get name byName |> Maybe.map (.params >> List.length))
+                                (\name ->
+                                    Dict.get name byName
+                                        |> Maybe.andThen
+                                            (\binding ->
+                                                if binding.pattern == Nothing then
+                                                    Just (List.length binding.params)
+
+                                                else
+                                                    Nothing
+                                            )
+                                )
                                 signatures
                         )
                     |> Result.andThen
@@ -2428,11 +2453,53 @@ initializeBindings functions outer names annotated bindings =
 
 initializeBinding : Functions -> Maybe Signature -> Binding -> LetSetup -> Result Error LetSetup
 initializeBinding functions annotated binding setup =
-    if List.isEmpty binding.params then
-        initializeValue functions annotated binding setup
+    case binding.pattern of
+        Just pattern ->
+            initializeDestructuring functions pattern binding.value setup
 
-    else
-        initializeFunction functions annotated binding setup
+        Nothing ->
+            if List.isEmpty binding.params then
+                initializeValue functions annotated binding setup
+
+            else
+                initializeFunction functions annotated binding setup
+
+
+initializeDestructuring : Functions -> Parser.Pattern -> Expr -> LetSetup -> Result Error LetSetup
+initializeDestructuring functions pattern expression setup =
+    let
+        scope =
+            setup.scope
+
+        index =
+            scope.nextSlot
+
+        finish value resolved =
+            if Patterns.useful (constructorsFor scope.dataContext) value.kind [ resolved ] Ignore then
+                Err (at (Parser.patternSpan pattern) "Destructuring pattern must match every value; use case for alternatives")
+
+            else
+                let
+                    plan =
+                        planPattern [ Wasm.LocalGet index ] resolved { checks = [], bindings = [] }
+                in
+                -- lowerLet already checked every name introduced by the pattern.
+                installPatternBindings (\_ _ -> Ok ()) { scope | nextSlot = index + 1 } plan.bindings
+                    |> Result.map
+                        (\( withFields, stores ) ->
+                            { scope = withFields
+                            , reversed = (value.code ++ [ Wasm.LocalSet index ] ++ stores) :: setup.reversed
+                            , localLimit = max withFields.nextSlot (max setup.localLimit value.localLimit)
+                            , lifted = value.lifted ++ setup.lifted
+                            }
+                        )
+    in
+    lowerExpr functions scope expression
+        |> Result.andThen
+            (\value ->
+                resolvePattern scope.dataContext value.kind pattern
+                    |> Result.andThen (finish value)
+            )
 
 
 lowerBinding : Maybe Signature -> Functions -> Scope -> Binding -> Result Error Typed
