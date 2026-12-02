@@ -970,6 +970,23 @@ otherOperators a b = if a /= b then (if a >= b then 1 else 2) else 3
     assert.deepEqual([[3, 2], [2, 3], [3, 3]].map(([a, b]) => nested.exports.otherOperators(a, b)), [1, 2, 3]);
 });
 
+test('else can align with its if after a list comma', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+add a b = a + b
+answer n =
+    List.foldl add 0
+        [ 0
+        , if n > 0 then
+            n
+
+          else
+            42
+        ]
+`);
+    assert.equal(exports.answer(0), 42);
+    assert.equal(exports.answer(1), 1);
+});
+
 test('multiline calls accept grouped arguments, comments, and equal indentation', async () => {
     const source = `module Demo exposing (answer)
 answer n =

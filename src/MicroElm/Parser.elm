@@ -626,7 +626,7 @@ predicate lines event _ offset state =
                     onSameLine layout.thenEnd
                         || column == layout.column
                         || (column == layout.start - ifLine
-                                && within state.groups (\start -> start < layout.start && startOfLine lines start == ifLine)
+                                && within state.groups (\start -> start < layout.start)
                            )
                 )
 
