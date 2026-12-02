@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parsePrelude, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, parseCoreData, parsePrelude, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -104,7 +104,11 @@ grammar =
     """
 File          <- Gap Header Gap Declaration* (!. / {expectedDeclaration})
 Prelude       <- Gap ModuleHeader '(' Gap '..' Gap ')' Gap (PreludeImport Gap)* (!. / {unsupportedPreludeImport})
-PreludeImport <- 'import' Gap1 'List' Gap1 'exposing' Gap '(' Gap 'List' Gap ',' Gap '(' Gap '::' Gap ')' Gap ')' {listImport} H LineComment? (Eol / !.)
+PreludeImport <- 'import' Gap1 <Upper> {importModule} Gap1 'exposing' Gap '(' Gap (ListExposure / OpenType) Gap ')' H LineComment? (Eol / !.)
+ListExposure  <- 'List' Gap ',' Gap '(' Gap '::' Gap ')' {listImport}
+OpenType      <- <Upper> {openType} AllConstructors
+AllConstructors <- Gap '(' Gap '..' Gap ')'
+CoreData      <- Gap 'module' Gap1 <Upper> {coreName} Gap1 'exposing' Gap '(' Gap <Upper> {coreName} AllConstructors Gap ')' Gap CustomType Gap !.
 Header        <- ModuleHeader '(' Gap Exports Gap ')'
 ModuleHeader  <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
@@ -261,25 +265,83 @@ rules =
     Peg.fromString grammar
 
 
-parsePrelude : String -> Result Peg.Error Bool
+rulesFrom : String -> Result Peg.Error Peg.Grammar
+rulesFrom entry =
+    rules
+        |> Result.map
+            (\parsed -> List.filter (Tuple.first >> (==) entry) parsed ++ List.filter (Tuple.first >> (/=) entry) parsed)
+
+
+parsePrelude : String -> Result Peg.Error (List String)
 parsePrelude source =
     let
-        importList event _ imported =
-            case event of
-                "listImport" ->
-                    if imported then
-                        Err "Duplicate List import"
+        importModule event value ( current, imported ) =
+            let
+                addImport =
+                    if List.member current imported then
+                        Err ("Duplicate import: " ++ current)
 
                     else
-                        Ok True
+                        Ok ( current, current :: imported )
+            in
+            case event of
+                "importModule" ->
+                    Ok ( value, imported )
+
+                "listImport" ->
+                    if current == "List" then
+                        addImport
+
+                    else
+                        Err "Only List exposes List and (::)"
+
+                "openType" ->
+                    if current == value && current /= "List" then
+                        addImport
+
+                    else
+                        Err "A data import must expose the type named after its module; List exposes (List, (::))"
 
                 _ ->
-                    Err "The prelude only supports 'import List exposing (List, (::))' for now"
+                    Err "Expected a default import such as 'import Maybe exposing (Maybe(..))'"
     in
-    rules
-        -- Prelude is the entry rule when parsing the imports-only file.
-        |> Result.map (List.filter (Tuple.first >> (/=) "File"))
-        |> Result.andThen (\preludeRules -> Peg.parse preludeRules False importList (\_ _ state -> ( False, state )) source)
+    rulesFrom "Prelude"
+        |> Result.andThen (\preludeRules -> Peg.parse preludeRules ( "", [] ) importModule (\_ _ state -> ( False, state )) source)
+        |> Result.map (Tuple.second >> List.reverse)
+
+
+parseCoreData : String -> String -> Result Peg.Error CustomType
+parseCoreData moduleName source =
+    let
+        lines =
+            lineStarts source
+
+        coreAction event value offset state =
+            if event == "coreName" then
+                if value == moduleName then
+                    Ok state
+
+                else
+                    Err ("Expected " ++ moduleName ++ ", got " ++ value)
+
+            else
+                action source lines event value offset state
+    in
+    rulesFrom "CoreData"
+        |> Result.andThen (\dataRules -> Peg.parseLocated dataRules initial coreAction (predicate lines) source)
+        |> Result.andThen
+            (\state ->
+                case state.customTypes of
+                    [ decl ] ->
+                        if decl.name.text == moduleName then
+                            Ok decl
+
+                        else
+                            Err { position = decl.name.span.start, message = "Define the exported type " ++ moduleName }
+
+                    _ ->
+                        Err { position = 0, message = "Expected one exported custom type" }
+            )
 
 
 parse : String -> Result Peg.Error Source

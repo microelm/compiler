@@ -9,10 +9,12 @@ const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', 
 const readCore = file => fs.readFileSync(path.join(__dirname, '../../src/core', file), 'utf8');
 const listCore = readCore('List.elm');
 const preludeCore = readCore('Prelude.elm');
+const coreData = ['Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
-function compile(source, list = listCore, prelude = preludeCore) {
+function compile(source, list = listCore, prelude = preludeCore, data = coreData) {
     return new Promise(resolve => {
-        const worker = Elm.MicroElm.Workbench.init({ flags: { prelude, list } });
+        const modules = [{ name: 'List', source: list }, ...data];
+        const worker = Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
         worker.ports.compiled.subscribe(resolve);
         worker.ports.compileSource.send(source);
     });
@@ -608,7 +610,7 @@ test('the prelude supplies default imports without changing application offsets'
     const unrelated = await compile(read('workbench/answer.txt'), '', disabled);
     assert.equal(unrelated.error, null);
 
-    const unsupported = await compile(source, listCore, preludeCore.replace('-- import Maybe', 'import Maybe'));
+    const unsupported = await compile(source, listCore, preludeCore.replace('import Maybe exposing (Maybe(..))', 'import Maybe exposing (..)'));
     assert.equal(unsupported.error?.stage, 'Core');
     assert.match(unsupported.error.message, /^Prelude\.elm:/);
 
@@ -616,6 +618,42 @@ test('the prelude supplies default imports without changing application offsets'
     const padded = await compile(invalid, listCore, '\n-- Separate source file\n\n' + preludeCore);
     assert.equal(padded.error?.offset, invalid.indexOf('missing'));
     assert.equal(padded.error?.endOffset, invalid.indexOf('missing') + 'missing'.length);
+});
+
+test('Maybe and Result come from ordinary prelude imports', async () => {
+    const source = read('workbench/maybe-result.txt');
+    const { exports } = await instantiate(source);
+    assert.deepEqual(Object.keys(exports), ['digitOr']);
+    assert.equal(exports.digitOr(55, -1), 7);
+    assert.equal(exports.digitOr(65, -1), -1);
+    assert.equal(exports.digitOr(47, -1), -1);
+
+    const missing = await compile(source, listCore, preludeCore.replace('import Maybe', '-- import Maybe'));
+    assert.equal(missing.error?.stage, 'Compile');
+    assert.match(missing.error.message, /Unknown type: Maybe/);
+
+    const absent = await compile(source, listCore, preludeCore, coreData.filter(module => module.name !== 'Maybe'));
+    assert.equal(absent.error?.stage, 'Core');
+    assert.match(absent.error.message, /^Maybe\.elm: Module source was not provided/);
+
+    const isolated = await compile(read('workbench/lists.txt'), listCore.replace('Cons head tail', 'Just head'));
+    assert.equal(isolated.error?.stage, 'Core');
+    assert.match(isolated.error.message, /^List\.elm: .*Unknown name: Just/);
+});
+
+test('prelude data imports work for a new module without compiler changes', async () => {
+    const prelude = preludeCore + '\nimport Marker exposing (Marker(..))\n';
+    const marker = { name: 'Marker', source: 'module Marker exposing (Marker(..))\ntype Marker a = Mark a\n' };
+    const source = `module Demo exposing (..)
+answer =
+    case Mark 42 of
+        Mark value -> value
+`;
+    const artifact = await compile(source, listCore, prelude, [...coreData, marker]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.equal(instance.exports.answer(), 42);
 });
 
 test('list diagnostics reject mixed elements, invalid tails, and missing patterns', async () => {

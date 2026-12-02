@@ -132,8 +132,11 @@ async function init() {
         if (!response.ok) throw new Error(`Could not load core/${name}.elm (${response.status}).`);
         return response.text();
     };
-    const [prelude, list] = await Promise.all(['Prelude', 'List'].map(loadCore));
-    const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: { prelude, list } });
+    const [prelude, modules] = await Promise.all([
+        loadCore('Prelude'),
+        Promise.all(['List', 'Maybe', 'Result'].map(async name => ({ name, source: await loadCore(name) }))),
+    ]);
+    const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
     let pendingSource;
     worker.ports.compiled.subscribe(result => {
         compile.disabled = example.disabled = false;

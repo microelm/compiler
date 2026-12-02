@@ -1,0 +1,33 @@
+module Demo.MaybeResult exposing (digitOr)
+
+-- Try digitOr(55, -1) and digitOr(65, -1).
+digitOr : Int -> Int -> Int
+digitOr code fallback =
+    case validateDigit code fallback of
+        Ok digit ->
+            digit
+
+        Err rejected ->
+            rejected
+
+
+validateDigit : Int -> Int -> Result Int Int
+validateDigit code fallback =
+    case readDigit code of
+        Just digit ->
+            Ok digit
+
+        Nothing ->
+            Err fallback
+
+
+readDigit : Int -> Maybe Int
+readDigit code =
+    if code < 48 then
+        Nothing
+
+    else if code > 57 then
+        Nothing
+
+    else
+        Just (code - 48)

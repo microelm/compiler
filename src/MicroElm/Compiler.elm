@@ -13,7 +13,7 @@ import Wasm.Core.Type as Type
 
 
 type alias CoreSources =
-    { prelude : String, list : String }
+    { prelude : String, modules : List { name : String, source : String } }
 
 
 type alias Error =
@@ -95,17 +95,33 @@ compile core source =
             |> Result.mapError (\error -> { stage = "Parse", message = error.message, offset = Just error.position, endOffset = Nothing })
         )
         |> Result.andThen
-            (\( importsList, parsed ) ->
-                if not parsed.usesLists then
-                    lower parsed Nothing
+            (\( imports, parsed ) ->
+                let
+                    modules =
+                        List.map (\item -> ( item.name, item.source )) core.modules |> Dict.fromList
 
-                else if importsList then
-                    Parser.parseCore core.list
-                        |> Result.mapError (\error -> problem "Core" Nothing ("List.elm: " ++ error.message))
-                        |> Result.andThen (lower parsed << Just)
+                    load parser name =
+                        Dict.get name modules
+                            |> Result.fromMaybe (coreError name "Module source was not provided")
+                            |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
-                else
-                    Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
+                    listModule =
+                        if not parsed.usesLists then
+                            Ok Nothing
+
+                        else if List.member "List" imports then
+                            load Parser.parseCore "List" |> Result.map Just
+
+                        else
+                            Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
+
+                    dataModules =
+                        imports
+                            |> List.filter ((/=) "List")
+                            |> traverse (\name -> load (Parser.parseCoreData name) name)
+                in
+                Result.map2 Tuple.pair listModule dataModules
+                    |> Result.andThen (\( list, types ) -> lower parsed list types)
             )
         |> Result.andThen
             (\( mod, exports ) ->
@@ -125,8 +141,13 @@ at span =
     problem "Compile" (Just span)
 
 
-lower : Source -> Maybe Source -> Result Error ( Core.Module, List FunctionExport )
-lower source core =
+coreError : String -> String -> Error
+coreError name message =
+    problem "Core" Nothing (name ++ ".elm: " ++ message)
+
+
+lower : Source -> Maybe Source -> List CustomType -> Result Error ( Core.Module, List FunctionExport )
+lower source core importedTypes =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -145,7 +166,7 @@ lower source core =
                 core |> Maybe.map (localIndices (appCount + coreCount + Dict.size appLifts)) |> Maybe.withDefault Dict.empty
 
             coreTypes =
-                core |> Maybe.map .customTypes |> Maybe.withDefault []
+                (core |> Maybe.map .customTypes |> Maybe.withDefault []) ++ importedTypes
 
             appTypes =
                 source.customTypes ++ List.map builtinTuple source.tuples
@@ -200,7 +221,17 @@ lowerCore dataContext liftIndices start core =
             Ok ( Dict.empty, [] )
 
         Just source ->
-            prepareFunctions dataContext start source
+            let
+                ownTypes =
+                    Set.fromList (List.map (.name >> .text) source.customTypes)
+
+                scope =
+                    { dataContext
+                        | variants = Dict.filter (\name _ -> Set.member name ownTypes) dataContext.variants
+                        , constructors = Dict.filter (\_ constructor -> Set.member constructor.owner ownTypes) dataContext.constructors
+                    }
+            in
+            prepareFunctions scope start source
                 |> Result.andThen
                     (\functions ->
                         source.consOperator
@@ -212,11 +243,11 @@ lowerCore dataContext liftIndices start core =
                                         operators =
                                             Dict.singleton "(::)" cons
                                     in
-                                    traverse (lowerFunction (Dict.union operators functions) liftIndices dataContext) (Dict.values functions)
+                                    traverse (lowerFunction (Dict.union operators functions) liftIndices scope) (Dict.values functions)
                                         |> Result.map (Tuple.pair operators)
                                 )
                     )
-                |> Result.mapError (\error -> problem "Core" Nothing ("List.elm: " ++ error.message))
+                |> Result.mapError (.message >> coreError "List")
 
 
 {-| Each tuple arity is a private product type with one constructor. The names
@@ -235,22 +266,29 @@ collectDataContext : Int -> List CustomType -> List CustomType -> Result Error D
 collectDataContext allocatorIndex declarations coreTypes =
     let
         types =
-            declarations ++ coreTypes
+            coreTypes ++ declarations
+
+        typeInfo decl =
+            { arity = List.length decl.params, constructors = List.map (.name >> .text) decl.variants }
 
         variants =
-            List.map (\decl -> ( decl.name.text, { arity = List.length decl.params, constructors = List.map (.name >> .text) decl.variants } )) types |> Dict.fromList
+            List.map (\decl -> ( decl.name.text, typeInfo decl )) types |> Dict.fromList
 
-        collect decl =
+        collect visible decl =
             let
                 params =
                     List.map .text decl.params
 
                 variant tag item =
-                    traverse (resolveKind variants (\name -> List.member name params)) item.fields
+                    traverse (resolveKind visible (\name -> List.member name params)) item.fields
                         |> Result.map (\fields -> ( item.name, { owner = decl.name.text, params = params, tag = tag, fields = fields, index = 0 } ))
             in
             unique "type parameter" (List.map (\param -> ( param, () )) decl.params)
                 |> Result.andThen (\_ -> traverse identity (List.indexedMap variant decl.variants))
+
+        collectCore decl =
+            collect (Dict.singleton decl.name.text (typeInfo decl)) decl
+                |> Result.mapError (.message >> coreError decl.name.text)
 
         checkType decl =
             if List.member decl.name.text [ "Int", "Bool", "List" ] then
@@ -261,7 +299,7 @@ collectDataContext allocatorIndex declarations coreTypes =
     in
     traverse checkType declarations
         |> Result.andThen (\_ -> unique "custom type" (List.map (\decl -> ( decl.name, decl )) types))
-        |> Result.andThen (\_ -> traverse collect types)
+        |> Result.andThen (\_ -> Result.map2 (++) (traverse collectCore coreTypes) (traverse (collect variants) declarations))
         |> Result.andThen (List.concat >> unique "constructor")
         |> Result.map
             (\constructors ->
