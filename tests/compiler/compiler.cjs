@@ -594,6 +594,50 @@ test('Bitwise loads on explicit import, including from a dependency, and validat
     assert.match(unimported.error.message, /Unknown or unexposed name: Bitwise.and/);
 });
 
+test('pipes apply named functions with Elm grouping and multiline layout', async () => {
+    const example = await instantiate(read('workbench/pipes.txt'));
+    assert.equal(example.exports.answer(42 * 256), 42);
+
+    const { exports } = await instantiate(`module Demo exposing (forward, backward, mixed, layout)
+minus a b = a - b
+double a = a * 2
+
+forward n = n + 1 |> minus 50 |> double
+backward n = minus 50 <| double <| n + 2
+mixed n = double <| (n |> minus 50)
+
+layout n =
+    let
+        next =
+            n
+                |> double
+        offset = 2
+    in
+    next |> minus offset
+`);
+    assert.equal(exports.forward(28), 42);
+    assert.equal(exports.backward(2), 42);
+    assert.equal(exports.mixed(29), 42);
+    assert.equal(exports.layout(20), -38);
+});
+
+test('pipes reject mixed grouping, missing operands, and invalid targets', async () => {
+    const header = 'module Demo exposing (answer)\nidentity x = x\n';
+    for (const [body, message] of [
+        ['answer = identity <| 42 |> identity', 'Use parentheses to mix'],
+        ['answer = 42 |> identity <| 0', 'Use parentheses to mix'],
+        ['answer = 42 |>', 'Expected an expression after the pipe operator'],
+        ['answer = 42 |> 1', 'A pipe target must be a named function or call'],
+    ]) {
+        const { error, bytes } = await compile(header + body);
+        assert.equal(error?.stage, 'Parse', JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        assert.deepEqual(bytes, []);
+    }
+    const missing = await compile(header + 'answer = 42 |> identity', listCore, 'module Prelude exposing (..)', []);
+    assert.match(missing.error?.message, /require a Basics import/);
+});
+
 test('multiline, nested and inline conditionals execute both branches', async () => {
     const { exports } = await instantiate(read('workbench/conditionals.txt'));
     assert.equal(exports.maxInt(7, 3), 7);

@@ -213,15 +213,31 @@ readBasics source =
             else if matches /= [ "infix" :: fixity ++ [ operator, "=", target ] ] then
                 Err { message = "Expected the upstream fixity and binding for " ++ operator }
 
-            else if not (usesKernel "Basics" target source) then
-                Err { message = "Expected " ++ target ++ " to use Elm.Kernel.Basics." ++ target }
+            else
+                Ok target
+
+        checkKernel target =
+            if usesKernel "Basics" target source then
+                Ok ()
 
             else
-                Ok ()
+                Err { message = "Expected " ++ target ++ " to use Elm.Kernel.Basics." ++ target }
+
+        verifyPipeDefinitions =
+            traverse check [ ( "|>", [ "left", "0" ], "apR" ), ( "<|", [ "right", "0" ], "apL" ) ]
+                |> Result.andThen
+                    (\_ ->
+                        if String.contains "\napR x f =\n  f x\n" source && String.contains "\napL f x =\n  f x\n" source then
+                            Ok ()
+
+                        else
+                            Err { message = "Expected the upstream |> and <| implementations" }
+                    )
     in
     if String.startsWith "module Basics exposing" header then
         traverse check [ ( "//", [ "left", "7" ], "idiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
-            |> Result.map (always ())
+            |> Result.andThen (traverse checkKernel)
+            |> Result.andThen (\_ -> verifyPipeDefinitions)
 
     else
         Err { message = "Expected the upstream Basics module" }
@@ -431,7 +447,8 @@ lower source libraries core importedTypes basics bitwise =
             usesRecords =
                 List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
         in
-        baseDataContext (coreLiftStart + Dict.size coreLifts) coreTypes tuples basics
+        checkPipes basics source libraries
+            |> Result.andThen (\_ -> baseDataContext (coreLiftStart + Dict.size coreLifts) coreTypes tuples basics)
             |> Result.andThen
                 (\base ->
                     lowerCore base coreLifts appCount core
@@ -460,6 +477,29 @@ lower source libraries core importedTypes basics bitwise =
                                         )
                             )
                 )
+
+
+checkPipes : Bool -> Source -> List Source -> Result Error ()
+checkPipes basics entry libraries =
+    if basics then
+        Ok ()
+
+    else
+        let
+            missing span =
+                at span "Pipe operators require a Basics import in Prelude.elm"
+        in
+        case entry.firstPipe of
+            Just span ->
+                Err (missing span)
+
+            Nothing ->
+                case List.filterMap (\source -> Maybe.map (missing >> inModule source.name.text) source.firstPipe) libraries |> List.head of
+                    Just error ->
+                        Err error
+
+                    Nothing ->
+                        Ok ()
 
 
 linkBitwise : Int -> List NativeFunction -> ( Dict String ModuleExports, List IndexedFunction )
@@ -874,7 +914,12 @@ lowerCore dataContext liftIndices start core =
                             Err (at dependency.name.span "The trusted List module cannot import application modules")
 
                         [] ->
-                            prepareFunctions scope start source
+                            case source.firstPipe of
+                                Just span ->
+                                    Err (at span "The trusted List module does not import Basics operators")
+
+                                Nothing ->
+                                    prepareFunctions scope start source
             in
             checked
                 |> Result.andThen

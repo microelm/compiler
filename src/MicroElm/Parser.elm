@@ -26,6 +26,7 @@ type alias Source =
     , usesRecords : Bool
     , tuples : List ( Name, Int )
     , usesLists : Bool
+    , firstPipe : Maybe Span
     , consOperator : Maybe Name
     }
 
@@ -152,7 +153,14 @@ Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeA
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
-Expr          <- Case / If / Let / Lambda / LogicalOr
+Expr          <- Case / If / Let / Lambda / Pipe
+Pipe          <- {pipeStart} LogicalOr (RightPipe / LeftPipes)? {pipeEnd}
+LeftPipes     <- LeftStep+ (&RightPipeOp {mixedPipes})?
+LeftStep      <- LeftPipeOp Gap (LogicalOr / {expectedPipeOperand}) {pipeForward}
+RightPipe     <- RightPipeOp Gap (Case / If / Let / Lambda / RightOperand / {expectedPipeOperand}) {pipeBackward}
+RightOperand  <- {pipeStart} LogicalOr (RightPipe / (&LeftPipeOp {mixedPipes}))? {pipeEnd}
+LeftPipeOp    <- H '|>' / Gap &{pipeIndent} '|>'
+RightPipeOp   <- H '<|' / Gap &{pipeIndent} '<|'
 Lambda        <- <'\\\\'> {lambdaStart} H (<Name> {lambdaParam} / {expectedLambdaParam}) (H1 <Name> {lambdaParam})* H ('->' / {expectedLambdaArrow}) Gap (Expr / {expectedLambdaBody}) {lambdaEnd}
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
@@ -180,7 +188,7 @@ LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (H '||' H (LogicalOr / {expectedOperand}) {logicalOr})?
 LogicalAnd    <- Comparison (H '&&' H (LogicalAnd / {expectedOperand}) {logicalAnd})?
-Comparison    <- Cons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
+Comparison    <- Cons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !'|' H Compared {less} / '>' H Compared {greater} ))?
 Compared      <- Cons / {expectedOperand}
 Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
 Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
@@ -269,6 +277,8 @@ type alias State =
     , signatureTypes : List TypeRef
     , expressions : List Expr
     , calls : List ( Name, List Expr )
+    , pipeColumns : List Int
+    , firstPipe : Maybe Span
     , lambdas : List ( Name, List Name )
     , groups : List Int
     , ifs : List IfLayout
@@ -307,6 +317,8 @@ initial =
     , signatureTypes = []
     , expressions = []
     , calls = []
+    , pipeColumns = []
+    , firstPipe = Nothing
     , lambdas = []
     , groups = []
     , ifs = []
@@ -458,6 +470,7 @@ parseWithTrust trusted source =
                 , aliases = List.reverse state.aliases
                 , usesRecords = state.usesRecords
                 , usesLists = state.usesLists
+                , firstPipe = state.firstPipe
                 , consOperator = state.consOperator
                 }
             )
@@ -543,6 +556,9 @@ predicate lines event _ offset state =
 
         "bodyIndent" ->
             onSameLine state.bodyStart || column > 0
+
+        "pipeIndent" ->
+            within state.pipeColumns (\base -> column > base)
 
         "branchIndent" ->
             within state.ifs (\layout -> onSameLine layout.afterKeyword || column > layout.column)
@@ -952,6 +968,28 @@ action source lines event value offset state =
 
                 [] ->
                     Err "Missing record expression"
+
+        "pipeStart" ->
+            let
+                before =
+                    String.slice (startOfLine lines offset) offset source
+            in
+            Ok { state | pipeColumns = (String.length before - String.length (String.trimLeft before)) :: state.pipeColumns }
+
+        "pipeEnd" ->
+            Ok { state | pipeColumns = List.drop 1 state.pipeColumns }
+
+        "pipeForward" ->
+            finishPipe True state
+
+        "pipeBackward" ->
+            finishPipe False state
+
+        "mixedPipes" ->
+            Err "Use parentheses to mix |> and <|"
+
+        "expectedPipeOperand" ->
+            Err "Expected an expression after the pipe operator"
 
         "lambdaStart" ->
             Ok { state | lambdas = ( { name | text = "$lambda" }, [] ) :: state.lambdas }
@@ -1456,6 +1494,34 @@ decodeUnicode =
 isScalar : Int -> Bool
 isScalar code =
     code <= 0x0010FFFF && (code < 0xD800 || code > 0xDFFF)
+
+
+finishPipe : Bool -> State -> Result String State
+finishPipe forward state =
+    case state.expressions of
+        right :: left :: rest ->
+            let
+                ( target, argument ) =
+                    if forward then
+                        ( right, left )
+
+                    else
+                        ( left, right )
+
+                span =
+                    { start = left.span.start, end = right.span.end }
+            in
+            case target.node of
+                Apply callee args ->
+                    push span (Apply callee (args ++ [ argument ]))
+                        { state | expressions = rest, firstPipe = Just (Maybe.withDefault span state.firstPipe) }
+
+                _ ->
+                    -- shortcut: pipes target named calls until arbitrary expression application is supported.
+                    Err "A pipe target must be a named function or call"
+
+        _ ->
+            Err "Missing pipe operands"
 
 
 finishCons : String -> State -> Result String State

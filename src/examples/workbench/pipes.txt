@@ -1,0 +1,8 @@
+module Demo exposing (answer)
+
+import Bitwise
+
+answer input =
+    input
+        |> Bitwise.shiftRightZfBy 8
+        |> Bitwise.and 255
