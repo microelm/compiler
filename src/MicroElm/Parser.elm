@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), PatternField(..), Source, Span, TypeRef(..), Variant, grammar, parse)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -58,12 +58,26 @@ type Expression
 
 
 type alias CaseArm =
-    { constructor : Name, fields : List PatternField, body : Expr }
+    { pattern : Pattern, body : Expr }
 
 
-type PatternField
-    = IgnoreField
-    | BindField Name
+type Pattern
+    = Match Name (List Pattern)
+    | Bind Name
+    | Ignore Span
+
+
+patternSpan : Pattern -> Span
+patternSpan pattern =
+    case pattern of
+        Match name _ ->
+            name.span
+
+        Bind name ->
+            name.span
+
+        Ignore span ->
+            span
 
 
 type alias Binding =
@@ -96,8 +110,11 @@ Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {sign
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
 Expr          <- Case / If / Let / Comparison
-Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &ConstructorName CaseArm)* {caseEnd}
-CaseArm       <- (<ConstructorName> {armStart} / {expectedPattern}) (H1 (<Name> {armBinder} / '_' !IdentTail {armIgnore}))* H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
+Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
+CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
+Pattern       <- <ConstructorName> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
+PatternAtom   <- '(' H Pattern H ')' / <ConstructorName> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternHead   <- ConstructorName / Name / '_' / '('
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &Name (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -157,8 +174,6 @@ type alias CaseLayout =
     , armColumn : Int
     , bodyStart : Int
     , armEnd : Int
-    , pending : Maybe Name
-    , fields : List PatternField
     , arms : List CaseArm
     }
 
@@ -181,6 +196,8 @@ type alias State =
     , ifs : List IfLayout
     , lets : List LetLayout
     , cases : List CaseLayout
+    , patterns : List Pattern
+    , patternFrames : List ( Name, List Pattern )
     , typeDecl : Maybe TypeDecl
     , types : List TypeRef
     , typeFrames : List ( TypeRef, List TypeRef )
@@ -204,6 +221,8 @@ initial =
     , ifs = []
     , lets = []
     , cases = []
+    , patterns = []
+    , patternFrames = []
     , typeDecl = Nothing
     , types = []
     , typeFrames = []
@@ -631,8 +650,6 @@ action source lines event value offset state =
                     , armColumn = 0
                     , bodyStart = offset
                     , armEnd = offset
-                    , pending = Nothing
-                    , fields = []
                     , arms = []
                     }
             in
@@ -642,33 +659,51 @@ action source lines event value offset state =
             updateCase (\layout -> { layout | afterOf = offset })
 
         "armStart" ->
-            updateCase (\layout -> { layout | pending = Just name, fields = [], armColumn = token.start - startOfLine lines token.start })
+            updateCase (\layout -> { layout | armColumn = offset - startOfLine lines offset })
 
-        "armBinder" ->
-            updateCase (\layout -> { layout | fields = BindField name :: layout.fields })
+        "patternStart" ->
+            Ok { state | patternFrames = ( name, [] ) :: state.patternFrames }
 
-        "armIgnore" ->
-            updateCase (\layout -> { layout | fields = IgnoreField :: layout.fields })
+        "patternField" ->
+            case ( state.patterns, state.patternFrames ) of
+                ( field :: patterns, ( constructor, fields ) :: frames ) ->
+                    Ok { state | patterns = patterns, patternFrames = ( constructor, field :: fields ) :: frames }
+
+                _ ->
+                    Err "Missing constructor field pattern"
+
+        "patternEnd" ->
+            case state.patternFrames of
+                ( constructor, fields ) :: frames ->
+                    Ok { state | patterns = Match constructor (List.reverse fields) :: state.patterns, patternFrames = frames }
+
+                [] ->
+                    Err "Missing constructor pattern"
+
+        "patternLeaf" ->
+            Ok { state | patterns = Match name [] :: state.patterns }
+
+        "patternBind" ->
+            Ok { state | patterns = Bind name :: state.patterns }
+
+        "patternIgnore" ->
+            Ok { state | patterns = Ignore token :: state.patterns }
 
         "armBodyStart" ->
             updateCase (\layout -> { layout | bodyStart = offset })
 
         "armEnd" ->
-            case ( state.cases, state.expressions ) of
-                ( layout :: cases, body :: rest ) ->
-                    case layout.pending of
-                        Just constructor ->
-                            Ok
-                                { state
-                                    | cases = { layout | pending = Nothing, arms = { constructor = constructor, fields = List.reverse layout.fields, body = body } :: layout.arms, armEnd = offset } :: cases
-                                    , expressions = rest
-                                }
-
-                        Nothing ->
-                            Err "Missing constructor pattern"
+            case ( state.cases, state.patterns, state.expressions ) of
+                ( layout :: cases, pattern :: patterns, body :: rest ) ->
+                    Ok
+                        { state
+                            | cases = { layout | arms = { pattern = pattern, body = body } :: layout.arms, armEnd = offset } :: cases
+                            , patterns = patterns
+                            , expressions = rest
+                        }
 
                 _ ->
-                    Err "Missing case branch expression"
+                    Err "Missing case branch pattern or expression"
 
         "caseEnd" ->
             case ( state.cases, state.expressions ) of
@@ -784,7 +819,7 @@ action source lines event value offset state =
             Err "Indent a pattern below 'case'"
 
         "expectedPattern" ->
-            Err "Expected a constructor pattern"
+            Err "Expected a case pattern"
 
         "expectedArmArrow" ->
             Err "Expected '->' after the constructor pattern"

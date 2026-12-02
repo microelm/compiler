@@ -1,0 +1,33 @@
+module Demo.NestedPatterns exposing (foldPair)
+
+type Expr
+    = Literal Int
+    | Add Expr Expr
+
+
+-- A pair of literals folds to one literal; a nested addition stays as-is.
+foldPair : Int -> Int -> Int -> Int
+foldPair nested first second =
+    let
+        right =
+            if nested > 0 then
+                Add (Literal second) (Literal 0)
+            else
+                Literal second
+    in
+    case simplify (Add (Literal first) right) of
+        Literal total ->
+            total
+
+        _ ->
+            0
+
+
+simplify : Expr -> Expr
+simplify expr =
+    case expr of
+        Add (Literal left) (Literal right) ->
+            Literal (left + right)
+
+        unchanged ->
+            unchanged

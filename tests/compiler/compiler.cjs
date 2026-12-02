@@ -405,6 +405,54 @@ test('polymorphic annotations enforce variable consistency in bodies and calls',
     assert.match(exported.error?.message, /Export identity must take and return only Int/);
 });
 
+test('nested constructor patterns bind fields and fall through on a child mismatch', async () => {
+    const { exports } = await instantiate(read('workbench/nested-patterns.txt'));
+    assert.deepEqual(Object.keys(exports), ['foldPair']);
+    assert.equal(exports.foldPair(0, 19, 23), 42);
+    assert.equal(exports.foldPair(1, 19, 23), 0);
+
+    const matrix = await instantiate(`module Demo exposing (answer)
+type Item = Empty | Full Int
+type Pair = Pair Item Item
+
+answer left right =
+    let
+        first = if left > 0 then Full left else Empty
+        second = if right > 0 then Full right else Empty
+    in
+    case Pair first second of
+        Pair (Full x) (Full y) ->
+            let
+                sum n = x + y + n
+            in
+            sum 0
+        Pair (Full _) Empty -> 12
+        Pair Empty (Full _) -> 21
+        Pair Empty Empty -> 22
+`);
+    assert.deepEqual([[19, 23], [2, 0], [0, 3], [0, 0]].map(([a, b]) => matrix.exports.answer(a, b)), [42, 12, 21, 22]);
+});
+
+test('nested coverage diagnoses missing combinations, unreachable arms, and invalid fields', async () => {
+    const header = 'module Demo exposing (answer)\ntype Item = Empty | Full Int\ntype Pair = Pair Item Item\nanswer =\n    case Pair Empty Empty of\n';
+    for (const [arms, token, message] of [
+        [['Pair (Full _) _ -> 1', 'Pair _ (Full _) -> 2'], 'Pair Empty Empty', 'nested patterns do not cover every value'],
+        [['Pair Empty _ -> 1', 'Pair (Full _) _ -> 2', 'Pair _ Empty -> 3'], 'Pair', 'unreachable pattern'],
+        [['_ -> 1', 'Pair Empty Empty -> 2'], 'Pair', 'unreachable pattern'],
+        [['Pair (Full x) (Full x) -> x', '_ -> 0'], 'x', 'Pattern name shadows'],
+        [['Pair (Pair _ _) _ -> 1', '_ -> 0'], 'Pair', 'belongs to Pair, not Item'],
+        [['Pair Full _ -> 1', '_ -> 0'], 'Full', 'needs a field pattern'],
+        [['Pair (Full Empty) _ -> 1', '_ -> 0'], 'Empty', 'belongs to Item, not Int'],
+    ]) {
+        const source = header + '        ' + arms.join('\n        ');
+        const { error, bytes } = await compile(source);
+        assert.equal(error?.stage, 'Compile', source);
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('the private custom-value arena grows within a call and resets between calls', async () => {
     const { exports } = await instantiate(`module Demo exposing (allocateMany)
 type Item = Item Int Int Int

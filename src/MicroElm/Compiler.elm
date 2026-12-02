@@ -4,7 +4,8 @@ import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
 import MicroElm.CustomRuntime as CustomRuntime
 import MicroElm.Kind as Kind exposing (Kind(..))
-import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), PatternField(..), Source, Span, TypeRef(..))
+import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Source, Span, TypeRef(..))
+import MicroElm.Patterns as Patterns exposing (Pattern(..))
 import Set exposing (Set)
 import Wasm.Core as Core exposing (External(..))
 import Wasm.Core.Instruction as Wasm exposing (Instruction)
@@ -465,7 +466,7 @@ lowerCall functions scope name args target =
 
 
 type alias LoweredArm =
-    { tag : Int, span : Span, result : Typed }
+    { checks : List (List Instruction), span : Span, result : Typed }
 
 
 lowerCase : Functions -> Scope -> Span -> Expr -> List CaseArm -> Result Error Typed
@@ -490,7 +491,7 @@ lowerCase functions scope span subject arms =
                         |> Result.map
                             (\kind ->
                                 { kind = kind
-                                , code = value.code ++ [ Wasm.LocalSet slot ] ++ dispatchCase slot branches
+                                , code = value.code ++ [ Wasm.LocalSet slot ] ++ dispatchCase branches
                                 , localLimit = List.foldl (\branch -> max branch.result.localLimit) (max value.localLimit armScope.nextSlot) branches
                                 , lifted = value.lifted ++ List.concatMap (.result >> .lifted) branches
                                 }
@@ -500,11 +501,11 @@ lowerCase functions scope span subject arms =
         |> Result.andThen
             (\value ->
                 case value.kind of
-                    Custom owner args ->
+                    Custom _ _ ->
                         -- shortcut: an ambiguous subject needs a concrete annotation until we infer types across case arms.
                         if Kind.isResolved value.kind then
-                            resolveArms scope.dataContext owner subject.span arms
-                                |> Result.andThen (traverse (lowerArm functions armScope slot args))
+                            resolveArms scope.dataContext value.kind subject.span arms
+                                |> Result.andThen (traverse (lowerArm functions armScope slot))
                                 |> Result.andThen (finish value)
 
                         else
@@ -515,26 +516,112 @@ lowerCase functions scope span subject arms =
             )
 
 
-resolveArms : DataContext -> String -> Span -> List CaseArm -> Result Error (List ( Constructor, CaseArm ))
-resolveArms dataContext owner span arms =
+resolveArms : DataContext -> Kind -> Span -> List CaseArm -> Result Error (List ( Pattern, Expr ))
+resolveArms dataContext kind span arms =
     let
-        known =
-            Dict.get owner dataContext.variants |> Maybe.map .constructors |> Maybe.withDefault []
+        constructors =
+            constructorsFor dataContext
 
-        resolveArm arm =
-            let
-                name =
-                    arm.constructor
-            in
-            case Dict.get name.text dataContext.constructors of
-                Nothing ->
+        add arm previous =
+            resolvePattern dataContext kind arm.pattern
+                |> Result.andThen
+                    (\pattern ->
+                        if Patterns.useful constructors kind (List.map Tuple.first previous) pattern then
+                            Ok (( pattern, arm.body ) :: previous)
+
+                        else
+                            Err (at (Parser.patternSpan arm.pattern) "Duplicate case branch or unreachable pattern")
+                    )
+
+        finish branches =
+            if Patterns.useful constructors kind (List.map Tuple.first branches) Ignore then
+                let
+                    seen =
+                        List.filterMap
+                            (\( pattern, _ ) ->
+                                case pattern of
+                                    Match tag _ ->
+                                        Just tag
+
+                                    _ ->
+                                        Nothing
+                            )
+                            branches
+
+                    missing =
+                        namedConstructors dataContext kind
+                            |> List.filter (\( _, constructor ) -> not (List.member constructor.tag seen))
+                            |> List.map Tuple.first
+                in
+                Err
+                    (at span
+                        (if List.isEmpty missing then
+                            "Missing case branches: nested patterns do not cover every value"
+
+                         else
+                            "Missing case branches: " ++ String.join ", " missing
+                        )
+                    )
+
+            else
+                Ok (List.reverse branches)
+    in
+    List.foldl (\arm -> Result.andThen (add arm)) (Ok []) arms
+        |> Result.andThen finish
+
+
+namedConstructors : DataContext -> Kind -> List ( String, Constructor )
+namedConstructors dataContext kind =
+    case kind of
+        Custom owner _ ->
+            Dict.get owner dataContext.variants
+                |> Maybe.map .constructors
+                |> Maybe.withDefault []
+                |> List.filterMap (\name -> Dict.get name dataContext.constructors |> Maybe.map (Tuple.pair name))
+
+        _ ->
+            []
+
+
+constructorsFor : DataContext -> Kind -> List Patterns.Constructor
+constructorsFor dataContext kind =
+    case kind of
+        Custom _ args ->
+            namedConstructors dataContext kind
+                |> List.map (\( _, constructor ) -> { tag = constructor.tag, fields = patternFields constructor args })
+
+        _ ->
+            []
+
+
+patternFields : Constructor -> List Kind -> List Kind
+patternFields constructor args =
+    let
+        substitutions =
+            List.map2 Tuple.pair constructor.params args |> Dict.fromList
+    in
+    List.map (Kind.instantiate substitutions) constructor.fields
+
+
+resolvePattern : DataContext -> Kind -> Parser.Pattern -> Result Error Pattern
+resolvePattern dataContext kind pattern =
+    case pattern of
+        Parser.Ignore _ ->
+            Ok Ignore
+
+        Parser.Bind name ->
+            Ok (Bind name kind)
+
+        Parser.Match name fields ->
+            case ( kind, Dict.get name.text dataContext.constructors ) of
+                ( _, Nothing ) ->
                     Err (at name.span ("Unknown constructor: " ++ name.text))
 
-                Just constructor ->
+                ( Custom owner args, Just constructor ) ->
                     if constructor.owner /= owner then
                         Err (at name.span ("Constructor " ++ name.text ++ " belongs to " ++ constructor.owner ++ ", not " ++ owner))
 
-                    else if List.length constructor.fields /= List.length arm.fields then
+                    else if List.length constructor.fields /= List.length fields then
                         Err
                             (at name.span
                                 (name.text
@@ -552,80 +639,97 @@ resolveArms dataContext owner span arms =
                             )
 
                     else
-                        Ok ( constructor, arm )
-    in
-    unique "case branch" (List.map (\arm -> ( arm.constructor, () )) arms)
-        |> Result.andThen
-            (\seen ->
-                traverse resolveArm arms
-                    |> Result.andThen
-                        (\resolved ->
-                            case List.filter (\name -> not (Dict.member name seen)) known of
-                                [] ->
-                                    Ok resolved
+                        traverse (\( fieldKind, field ) -> resolvePattern dataContext fieldKind field) (List.map2 Tuple.pair (patternFields constructor args) fields)
+                            |> Result.map (Match constructor.tag)
 
-                                missing ->
-                                    Err (at span ("Missing case branches: " ++ String.join ", " missing))
-                        )
-            )
+                ( _, Just constructor ) ->
+                    Err (at name.span ("Constructor " ++ name.text ++ " belongs to " ++ constructor.owner ++ ", not " ++ Kind.text kind))
 
 
-lowerArm : Functions -> Scope -> Int -> List Kind -> ( Constructor, CaseArm ) -> Result Error LoweredArm
-lowerArm functions scope slot args ( constructor, arm ) =
+type alias PatternPlan =
+    { checks : List (List Instruction)
+    , bindings : List { name : Name, kind : Kind, read : List Instruction }
+    }
+
+
+planPattern : List Instruction -> Pattern -> PatternPlan -> PatternPlan
+planPattern access pattern plan =
+    case pattern of
+        Ignore ->
+            plan
+
+        Bind name kind ->
+            { plan | bindings = { name = name, kind = kind, read = access } :: plan.bindings }
+
+        Match tag fields ->
+            let
+                children =
+                    List.indexedMap (\index field -> planPattern (access ++ [ CustomRuntime.loadField index ]) field) fields
+                        |> List.foldr (<|) plan
+            in
+            { children | checks = (access ++ [ CustomRuntime.loadTag, Wasm.I32Const tag, Wasm.I32Eq ]) :: children.checks }
+
+
+lowerArm : Functions -> Scope -> Int -> ( Pattern, Expr ) -> Result Error LoweredArm
+lowerArm functions scope slot ( pattern, expr ) =
     let
-        bind ( offset, ( kind, pattern ) ) ( current, stores ) =
-            case pattern of
-                IgnoreField ->
-                    Ok ( current, stores )
+        plan =
+            planPattern [ Wasm.LocalGet slot ] pattern { checks = [], bindings = [] }
 
-                BindField name ->
-                    let
-                        index =
-                            current.nextSlot
-                    in
-                    checkUnshadowed "Pattern name" functions current name
-                        |> Result.map
-                            (\_ ->
-                                ( { current
-                                    | locals = Dict.insert name.text { index = index, kind = kind } current.locals
-                                    , names = Set.insert name.text current.names
-                                    , nextSlot = index + 1
-                                  }
-                                , [ Wasm.LocalGet slot, CustomRuntime.loadField offset, Wasm.LocalSet index ] :: stores
-                                )
-                            )
+        bind binding ( current, stores ) =
+            let
+                index =
+                    current.nextSlot
 
-        substitutions =
-            List.map2 Tuple.pair constructor.params args |> Dict.fromList
-
-        fields =
-            List.map2 Tuple.pair (List.map (Kind.instantiate substitutions) constructor.fields) arm.fields |> List.indexedMap Tuple.pair
+                name =
+                    binding.name
+            in
+            checkUnshadowed "Pattern name" functions current name
+                |> Result.map
+                    (\_ ->
+                        ( { current
+                            | locals = Dict.insert name.text { index = index, kind = binding.kind } current.locals
+                            , names = Set.insert name.text current.names
+                            , nextSlot = index + 1
+                          }
+                        , (binding.read ++ [ Wasm.LocalSet index ]) :: stores
+                        )
+                    )
     in
-    List.foldl (\field -> Result.andThen (bind field)) (Ok ( scope, [] )) fields
+    List.foldl (\binding -> Result.andThen (bind binding)) (Ok ( scope, [] )) plan.bindings
         |> Result.andThen
             (\( bodyScope, stores ) ->
-                lowerExpr functions bodyScope arm.body
-                    |> Result.map (\body -> { tag = constructor.tag, span = arm.body.span, result = { body | code = List.concat (List.reverse stores) ++ body.code } })
+                lowerExpr functions bodyScope expr
+                    |> Result.map (\body -> { checks = plan.checks, span = expr.span, result = { body | code = List.concat (List.reverse stores) ++ body.code } })
             )
 
 
-dispatchCase : Int -> List LoweredArm -> List Instruction
-dispatchCase slot branches =
+dispatchCase : List LoweredArm -> List Instruction
+dispatchCase branches =
     case branches of
         [] ->
-            []
+            [ Wasm.Unreachable ]
 
         [ last ] ->
-            -- Exhaustiveness and distinct tags were checked before lowering.
+            -- Exhaustiveness guarantees the final arm after all previous failures.
             last.result.code
 
         first :: rest ->
-            [ Wasm.LocalGet slot
-            , CustomRuntime.loadTag
-            , Wasm.I32Const first.tag
-            , Wasm.I32Eq
-            , Wasm.If (Type.ResultBlock Type.I32) first.result.code (dispatchCase slot rest)
-            ]
+            testPattern first.checks ++ [ Wasm.If (Type.ResultBlock Type.I32) first.result.code (dispatchCase rest) ]
+
+
+testPattern : List (List Instruction) -> List Instruction
+testPattern checks =
+    case checks of
+        [] ->
+            [ Wasm.I32Const 1 ]
+
+        [ last ] ->
+            last
+
+        first :: rest ->
+            -- A child pointer must not be read before its parent's tag matches.
+            first ++ [ Wasm.If (Type.ResultBlock Type.I32) (testPattern rest) [ Wasm.I32Const 0 ] ]
 
 
 type alias Signature =

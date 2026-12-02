@@ -1,7 +1,7 @@
 module MicroElm.Bindings exposing (free, localFunctionOffsets, order)
 
 import Dict exposing (Dict)
-import MicroElm.Parser exposing (Binding, Expr, Expression(..), Name, PatternField(..))
+import MicroElm.Parser exposing (Binding, Expr, Expression(..), Name, Pattern(..))
 import Set exposing (Set)
 
 
@@ -119,20 +119,20 @@ references bound expr found =
             references nested body inBindings
 
         Case subject arms ->
-            let
-                visit arm names =
-                    let
-                        bind field scope =
-                            case field of
-                                BindField name ->
-                                    Set.insert name.text scope
+            List.foldl (\arm -> references (bindPattern arm.pattern bound) arm.body) (references bound subject found) arms
 
-                                IgnoreField ->
-                                    scope
-                    in
-                    references (List.foldl bind bound arm.fields) arm.body names
-            in
-            List.foldl visit (references bound subject found) arms
+
+bindPattern : Pattern -> Set String -> Set String
+bindPattern pattern bound =
+    case pattern of
+        Match _ fields ->
+            List.foldl bindPattern bound fields
+
+        Bind name ->
+            Set.insert name.text bound
+
+        Ignore _ ->
+            bound
 
 
 {-| Source offsets are unique per declaration and give lifted functions stable IDs.
