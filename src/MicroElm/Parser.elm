@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, patternSpan)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Pattern(..), Source, Span, TypeRef(..), Variant, grammar, parse, parseCore, patternSpan)
 
 import Array exposing (Array)
 import Peg
@@ -21,6 +21,7 @@ type alias Source =
     , customTypes : List CustomType
     , tuples : List ( Name, Int )
     , usesLists : Bool
+    , consOperator : Maybe Name
     }
 
 
@@ -105,7 +106,8 @@ File          <- Gap Header Gap Declaration* (!. / {expectedDeclaration})
 Header        <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap '(' Gap Exports Gap ')'
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export}
-Declaration   <- &{topLevel} (CustomType / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
+Declaration   <- &{topLevel} (CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
+CoreInfix     <- &{trusted} 'infix' H1 'right' H1 '5' H1 '(::)' H '=' H <Name> {consOperator}
 CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) (H1 <Name> {typeParam})* Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
 Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeAtom {variantField})* {variantEnd}
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
@@ -138,13 +140,13 @@ Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
 Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
 Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
-Application   <- (<(Name / ConstructorName)> / <('(+)' / '(-)' / '(*)')>) {callStart} (H1 Atom {callArg})* {callEnd}
+Application   <- (<(Name / ConstructorName)> / <('(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
 Atom          <- Group / ListExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName)> {reference}
 Group         <- <'('> {groupStart} Gap Expr Gap ExprTuple? ')' {groupEnd}
 ExprTuple     <- ',' Gap (Expr / {expectedTupleExpr}) Gap (',' Gap (Expr / {expectedTupleExpr}) Gap {exprTriple} / {exprPair}) TupleEnd
 TupleEnd      <- (&',' {tupleTooWide}) / !','
 ListExpr      <- <'['> {groupStart} Gap (ListExprItems / {exprListEnd}) ']' {groupEnd}
-ListExprItems <- Expr Gap (',' Gap (ListExprItems / {expectedListExpr}) / {exprListEnd}) {exprCons}
+ListExprItems <- Expr Gap (',' Gap (ListExprItems / {expectedListExpr}) / {exprListEnd}) {exprListCons}
 Name          <- !Keyword [a-z] IdentTail*
 Keyword       <- ('if' / 'then' / 'else' / 'let' / 'in' / 'case' / 'of' / 'module' / 'import' / 'exposing' / 'type' / 'port' / 'as') !IdentTail
 Upper         <- [A-Z] IdentTail*
@@ -216,6 +218,8 @@ type alias State =
     , customTypes : List CustomType
     , tuples : List ( Name, Int )
     , usesLists : Bool
+    , consOperator : Maybe Name
+    , trusted : Bool
     , bodyStart : Int
     }
 
@@ -243,6 +247,8 @@ initial =
     , customTypes = []
     , tuples = []
     , usesLists = False
+    , consOperator = Nothing
+    , trusted = False
     , bodyStart = 0
     }
 
@@ -253,13 +259,23 @@ rules =
 
 
 parse : String -> Result Peg.Error Source
-parse source =
+parse =
+    parseWithTrust False
+
+
+parseCore : String -> Result Peg.Error Source
+parseCore =
+    parseWithTrust True
+
+
+parseWithTrust : Bool -> String -> Result Peg.Error Source
+parseWithTrust trusted source =
     let
         lines =
             lineStarts source
     in
     rules
-        |> Result.andThen (\parsedRules -> Peg.parseLocated parsedRules initial (action source lines) (predicate lines) source)
+        |> Result.andThen (\parsedRules -> Peg.parseLocated parsedRules { initial | trusted = trusted } (action source lines) (predicate lines) source)
         |> Result.map
             (\state ->
                 { exports =
@@ -273,6 +289,7 @@ parse source =
                 , customTypes = List.reverse state.customTypes
                 , tuples = List.reverse state.tuples
                 , usesLists = state.usesLists
+                , consOperator = state.consOperator
                 }
             )
 
@@ -352,6 +369,9 @@ predicate lines event _ offset state =
         "topLevel" ->
             column == 0
 
+        "trusted" ->
+            state.trusted
+
         "bodyIndent" ->
             onSameLine state.bodyStart || column > 0
 
@@ -400,6 +420,17 @@ action source lines event value offset state =
         name =
             { text = value, span = token }
 
+        -- Give the core list constructors the same private names used by list syntax.
+        constructorName =
+            if state.trusted && value == "Nil" then
+                { name | text = "[]" }
+
+            else if state.trusted && value == "Cons" then
+                { name | text = "::" }
+
+            else
+                name
+
         updateIf update =
             case state.ifs of
                 layout :: rest ->
@@ -446,6 +477,13 @@ action source lines event value offset state =
 
         "export" ->
             Ok { state | exports = name :: state.exports }
+
+        "consOperator" ->
+            if state.consOperator == Nothing then
+                Ok { state | consOperator = Just name }
+
+            else
+                Err "Duplicate core declaration for (::)"
 
         "name" ->
             Ok { state | name = name, params = [], signatureTypes = [] }
@@ -494,7 +532,7 @@ action source lines event value offset state =
             updateType (\decl -> Ok { decl | params = name :: decl.params })
 
         "variantName" ->
-            updateType (\decl -> Ok { decl | pending = Just { name = name, fields = [] } })
+            updateType (\decl -> Ok { decl | pending = Just { name = constructorName, fields = [] } })
 
         "variantField" ->
             popType (\ref -> updateType (\decl -> Ok { decl | pending = Maybe.map (\variant -> { variant | fields = ref :: variant.fields }) decl.pending }))
@@ -545,10 +583,10 @@ action source lines event value offset state =
             push token (BoolLiteral (value == "True")) state
 
         "reference" ->
-            push token (Apply name []) state
+            push token (Apply constructorName []) state
 
         "callStart" ->
-            Ok { state | calls = ( name, [] ) :: state.calls }
+            Ok { state | calls = ( constructorName, [] ) :: state.calls, usesLists = state.usesLists || value == "(::)" }
 
         "callArg" ->
             case ( state.calls, state.expressions ) of
@@ -577,16 +615,10 @@ action source lines event value offset state =
             push span (Apply { text = "[]", span = span } []) { state | usesLists = True }
 
         "exprCons" ->
-            case state.expressions of
-                tail :: head :: rest ->
-                    let
-                        span =
-                            { start = head.span.start, end = tail.span.end }
-                    in
-                    push span (Apply { text = "::", span = span } [ head, tail ]) { state | expressions = rest, usesLists = True }
+            finishCons "(::)" state
 
-                _ ->
-                    Err "Missing list elements"
+        "exprListCons" ->
+            finishCons "::" state
 
         "exprPair" ->
             finishExprTuple 2 offset state
@@ -711,7 +743,7 @@ action source lines event value offset state =
             updateCase (\layout -> { layout | armColumn = offset - startOfLine lines offset })
 
         "patternStart" ->
-            Ok { state | patternFrames = ( name, [] ) :: state.patternFrames }
+            Ok { state | patternFrames = ( constructorName, [] ) :: state.patternFrames }
 
         "patternField" ->
             case ( state.patterns, state.patternFrames ) of
@@ -754,7 +786,7 @@ action source lines event value offset state =
             finishPatternTuple 3 offset state
 
         "patternLeaf" ->
-            Ok { state | patterns = Match name [] :: state.patterns }
+            Ok { state | patterns = Match constructorName [] :: state.patterns }
 
         "patternBind" ->
             Ok { state | patterns = Bind name :: state.patterns }
@@ -929,6 +961,20 @@ action source lines event value offset state =
 
         _ ->
             Err ("Unknown grammar action: " ++ event)
+
+
+finishCons : String -> State -> Result String State
+finishCons target state =
+    case state.expressions of
+        tail :: head :: rest ->
+            let
+                span =
+                    { start = head.span.start, end = tail.span.end }
+            in
+            push span (Apply { text = target, span = span } [ head, tail ]) { state | expressions = rest, usesLists = True }
+
+        _ ->
+            Err "Missing list elements"
 
 
 finishTuple : Int -> Int -> (item -> Span) -> (Name -> List item -> item) -> List item -> (List item -> State -> State) -> State -> Result String State

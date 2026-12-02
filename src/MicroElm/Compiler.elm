@@ -81,11 +81,20 @@ type alias CallTarget =
     { params : List Kind, kind : Kind, prefix : List Instruction, instruction : Instruction }
 
 
-compile : String -> Result Error Artifact
-compile source =
+compile : String -> String -> Result Error Artifact
+compile coreSource source =
     Parser.parse source
         |> Result.mapError (\error -> { stage = "Parse", message = error.message, offset = Just error.position, endOffset = Nothing })
-        |> Result.andThen lower
+        |> Result.andThen
+            (\parsed ->
+                if parsed.usesLists then
+                    Parser.parseCore coreSource
+                        |> Result.mapError (\error -> problem "Core" Nothing ("List.elm: " ++ error.message))
+                        |> Result.andThen (lower parsed << Just)
+
+                else
+                    lower parsed Nothing
+            )
         |> Result.andThen
             (\( mod, exports ) ->
                 Core.encode mod
@@ -104,54 +113,98 @@ at span =
     problem "Compile" (Just span)
 
 
-lower : Source -> Result Error ( Core.Module, List FunctionExport )
-lower source =
+lower : Source -> Maybe Source -> Result Error ( Core.Module, List FunctionExport )
+lower source core =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
     else
         let
-            indexed =
-                List.indexedMap (\index definition -> ( definition.name, ( index, definition ) )) source.definitions
+            appCount =
+                List.length source.definitions
 
-            topCount =
-                List.length indexed
+            coreCount =
+                core |> Maybe.map (.definitions >> List.length) |> Maybe.withDefault 0
 
-            liftIndices =
-                List.foldl (\definition -> Bindings.localFunctionOffsets definition.body) [] source.definitions
-                    |> List.reverse
-                    |> List.indexedMap (\i offset -> ( offset, topCount + i ))
-                    |> Dict.fromList
+            appLifts =
+                localIndices (appCount + coreCount) source
+
+            coreLifts =
+                core |> Maybe.map (localIndices (appCount + coreCount + Dict.size appLifts)) |> Maybe.withDefault Dict.empty
+
+            coreTypes =
+                core |> Maybe.map .customTypes |> Maybe.withDefault []
+
+            appTypes =
+                source.customTypes ++ List.map builtinTuple source.tuples
         in
-        unique "definition" indexed
+        collectDataContext (appCount + coreCount + Dict.size appLifts + Dict.size coreLifts) appTypes coreTypes
             |> Result.andThen
-                (\definitions ->
-                    collectDataContext (topCount + Dict.size liftIndices) (source.customTypes ++ List.map builtinTuple source.tuples) source.usesLists
+                (\dataContext ->
+                    prepareFunctions dataContext 0 source
                         |> Result.andThen
-                            (\dataContext ->
-                                validateSignatures "signature"
-                                    isOrdinaryTypeVariable
-                                    dataContext.variants
-                                    (\name -> Dict.get name definitions |> Maybe.map (Tuple.second >> .params >> List.length))
-                                    source.signatures
+                            (\functions ->
+                                selectExports functions source
                                     |> Result.andThen
-                                        (\annotations ->
-                                            let
-                                                entries =
-                                                    List.map (toTopFunction annotations << Tuple.second) indexed
-
-                                                functions =
-                                                    List.map (\entry -> ( entry.definition.name.text, entry )) entries |> Dict.fromList
-                                            in
-                                            selectExports functions source
+                                        (\exports ->
+                                            lowerCore dataContext coreLifts appCount core
                                                 |> Result.andThen
-                                                    (\exports ->
-                                                        traverse (lowerFunction functions liftIndices dataContext) entries
-                                                            |> Result.map (\groups -> assemble dataContext groups exports)
+                                                    (\( operators, coreGroups ) ->
+                                                        traverse (lowerFunction (Dict.union operators functions) appLifts dataContext) (List.sortBy .index (Dict.values functions))
+                                                            |> Result.map (\groups -> assemble dataContext (groups ++ coreGroups) exports)
                                                     )
                                         )
                             )
                 )
+
+
+localIndices : Int -> Source -> Dict Int Int
+localIndices start source =
+    List.foldl (\definition -> Bindings.localFunctionOffsets definition.body) [] source.definitions
+        |> List.reverse
+        |> List.indexedMap (\i offset -> ( offset, start + i ))
+        |> Dict.fromList
+
+
+prepareFunctions : DataContext -> Int -> Source -> Result Error Functions
+prepareFunctions dataContext start source =
+    List.indexedMap (\i definition -> ( definition.name, ( start + i, definition ) )) source.definitions
+        |> unique "definition"
+        |> Result.andThen
+            (\definitions ->
+                validateSignatures "signature"
+                    isOrdinaryTypeVariable
+                    dataContext.variants
+                    (\name -> Dict.get name definitions |> Maybe.map (Tuple.second >> .params >> List.length))
+                    source.signatures
+                    |> Result.map (\annotations -> Dict.map (\_ -> toTopFunction annotations) definitions)
+            )
+
+
+lowerCore : DataContext -> Dict Int Int -> Int -> Maybe Source -> Result Error ( Functions, List (List IndexedFunction) )
+lowerCore dataContext liftIndices start core =
+    case core of
+        Nothing ->
+            Ok ( Dict.empty, [] )
+
+        Just source ->
+            prepareFunctions dataContext start source
+                |> Result.andThen
+                    (\functions ->
+                        source.consOperator
+                            |> Maybe.andThen (\name -> Dict.get name.text functions)
+                            |> Result.fromMaybe (problem "Core" Nothing "Declare (::) and define its target function")
+                            |> Result.andThen
+                                (\cons ->
+                                    let
+                                        operators =
+                                            Dict.singleton "(::)" cons
+                                    in
+                                    traverse (lowerFunction (Dict.union operators functions) liftIndices dataContext) (Dict.values functions)
+                                        |> Result.map (Tuple.pair operators)
+                                )
+                    )
+                |> Result.mapError (\error -> problem "Core" Nothing ("List.elm: " ++ error.message))
 
 
 {-| Each tuple arity is a private product type with one constructor. The names
@@ -166,36 +219,11 @@ builtinTuple ( name, arity ) =
     { name = name, params = params, variants = [ { name = name, fields = List.map (\param -> TypeRef param []) params } ] }
 
 
-builtinList : CustomType
-builtinList =
-    let
-        name text =
-            { text = text, span = { start = 0, end = 0 } }
-
-        element =
-            name "element"
-
-        list =
-            name "List"
-    in
-    { name = list
-    , params = [ element ]
-    , variants =
-        [ { name = name "[]", fields = [] }
-        , { name = name "::", fields = [ TypeRef element [], TypeRef list [ TypeRef element [] ] ] }
-        ]
-    }
-
-
-collectDataContext : Int -> List CustomType -> Bool -> Result Error DataContext
-collectDataContext allocatorIndex declarations usesLists =
+collectDataContext : Int -> List CustomType -> List CustomType -> Result Error DataContext
+collectDataContext allocatorIndex declarations coreTypes =
     let
         types =
-            if usesLists then
-                declarations ++ [ builtinList ]
-
-            else
-                declarations
+            declarations ++ coreTypes
 
         variants =
             List.map (\decl -> ( decl.name.text, { arity = List.length decl.params, constructors = List.map (.name >> .text) decl.variants } )) types |> Dict.fromList

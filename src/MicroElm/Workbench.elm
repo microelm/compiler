@@ -9,18 +9,18 @@ port compileSource : (String -> msg) -> Sub msg
 port compiled : { bytes : List Int, exports : List Compiler.FunctionExport, error : Maybe Compiler.Error } -> Cmd msg
 
 
-main : Program () () String
+main : Program String String String
 main =
     Platform.worker
-        { init = \_ -> ( (), Cmd.none )
+        { init = \core -> ( core, Cmd.none )
         , subscriptions = \_ -> compileSource identity
-        , update = \source _ -> ( (), compile source )
+        , update = \source core -> ( core, compile core source )
         }
 
 
-compile : String -> Cmd msg
-compile source =
-    case Compiler.compile source of
+compile : String -> String -> Cmd msg
+compile core source =
+    case Compiler.compile core source of
         Ok artifact ->
             compiled { bytes = artifact.bytes, exports = artifact.exports, error = Nothing }
 

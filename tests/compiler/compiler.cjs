@@ -6,16 +6,18 @@ const { Elm } = require(path.resolve(process.argv[2]));
 
 const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', file), 'utf8');
 
-function compile(source) {
+const listCore = fs.readFileSync(path.join(__dirname, '../../src/core/List.elm'), 'utf8');
+
+function compile(source, core = listCore) {
     return new Promise(resolve => {
-        const worker = Elm.MicroElm.Workbench.init();
+        const worker = Elm.MicroElm.Workbench.init({ flags: core });
         worker.ports.compiled.subscribe(resolve);
         worker.ports.compileSource.send(source);
     });
 }
 
-async function instantiate(source) {
-    const artifact = await compile(source);
+async function instantiate(source, core) {
+    const artifact = await compile(source, core);
     assert.equal(artifact.error, null, JSON.stringify(artifact.error));
     const bytes = Uint8Array.from(artifact.bytes);
     const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
@@ -535,6 +537,62 @@ count items =
     assert.equal(result.exports.inspect(3), 46);
     assert.equal(result.exports.nested(42), 42);
     assert.equal(result.exports.lengths(42), 3);
+});
+
+test('list operators call the trusted core target without changing literals or patterns', async () => {
+    const source = `module Demo exposing (infixValue, prefixValue, literal, marker)
+
+type Marker = Nil | Cons Int
+cons value = value + 1
+
+infixValue n = count (n :: [])
+prefixValue n = count ((::) n [])
+literal n = count [n]
+marker n =
+    case Cons (cons n) of
+        Cons value -> value
+        Nil -> 0
+
+count : List a -> Int
+count items =
+    case items of
+        [] -> 0
+        _ :: rest -> 1 + count rest
+`;
+    const modifiedCore = listCore.replace('= cons', '= twice') + `
+twice : a -> List a -> List a
+twice head tail =
+    cons head (cons head tail)
+`;
+    const standard = await instantiate(source);
+    assert.equal(standard.exports.prefixValue(42), 1);
+
+    const { exports } = await instantiate(source, modifiedCore);
+    assert.deepEqual(Object.keys(exports), ['infixValue', 'prefixValue', 'literal', 'marker']);
+
+    assert.equal(exports.infixValue(42), 2);
+    assert.equal(exports.prefixValue(42), 2);
+    assert.equal(exports.literal(42), 1);
+    assert.equal(exports.marker(41), 42);
+});
+
+test('only trusted core source can declare the list operator', async () => {
+    const source = 'module Demo exposing (answer)\nanswer = 42\n';
+    const app = await compile(source + 'infix right 5 (::) = answer\n');
+    assert.equal(app.error?.stage, 'Parse');
+
+    const missing = await compile(read('workbench/lists.txt'), listCore.replace('= cons', '= missing'));
+    assert.equal(missing.error?.stage, 'Core');
+    assert.match(missing.error.message, /define its target function/);
+
+    const { exports } = await instantiate(`module Demo exposing (..)
+answer =
+    case 42 :: [] of
+        first :: _ -> first
+        [] -> 0
+`);
+    assert.deepEqual(Object.keys(exports), ['answer']);
+    assert.equal(exports.answer(), 42);
 });
 
 test('list diagnostics reject mixed elements, invalid tails, and missing patterns', async () => {

@@ -24,7 +24,7 @@ reactor:
 	@cd $(SRC)
 	@$(ELM) reactor --port=$(PORT)
 
-build: $(OBJS) $(SCRIPTS) $(EXAMPLES) $(BUILD_DIR)/MicroElm/Workbench.js $(BUILD_DIR)/playground.html $(BUILD_DIR)/index.html
+build: $(OBJS) $(SCRIPTS) $(EXAMPLES) $(BUILD_DIR)/core/List.elm $(BUILD_DIR)/MicroElm/Workbench.js $(BUILD_DIR)/playground.html $(BUILD_DIR)/index.html
 	@echo Done
 
 $(BUILD_DIR)/index.html: $(SRC)/workbench.html
