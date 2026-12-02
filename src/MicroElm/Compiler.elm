@@ -3,7 +3,8 @@ module MicroElm.Compiler exposing (Artifact, Error, FunctionExport, compile)
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
 import MicroElm.CustomRuntime as CustomRuntime
-import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), PatternField(..), Source, Span)
+import MicroElm.Kind as Kind exposing (Kind(..))
+import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), PatternField(..), Source, Span, TypeRef(..))
 import Set exposing (Set)
 import Wasm.Core as Core exposing (External(..))
 import Wasm.Core.Instruction as Wasm exposing (Instruction)
@@ -23,22 +24,24 @@ type alias Artifact =
 
 
 type alias Functions =
-    Dict String ( Int, Definition )
+    Dict String TopFunction
 
 
-type Kind
-    = Integer
-    | Boolean
-    | Custom String
+type alias TopFunction =
+    { index : Int, definition : Definition, signature : Signature }
 
 
 type alias Constructor =
-    { owner : String, tag : Int, hasPayload : Bool }
+    { owner : String, params : List String, tag : Int, fields : List Kind, index : Int }
+
+
+type alias TypeInfo =
+    { arity : Int, constructors : List String }
 
 
 type alias DataContext =
     { constructors : Dict String Constructor
-    , variants : Dict String (List String)
+    , variants : Dict String TypeInfo
     , allocatorIndex : Int
     }
 
@@ -48,7 +51,7 @@ type alias Local =
 
 
 type alias LocalFunction =
-    { index : Int, arity : Int, kind : Kind, captures : List String }
+    { index : Int, params : List Kind, kind : Kind, captures : List String }
 
 
 type alias Scope =
@@ -74,7 +77,7 @@ type alias LetSetup =
 
 
 type alias CallTarget =
-    { arity : Int, kind : Kind, prefix : List Instruction, instruction : Instruction }
+    { params : List Kind, kind : Kind, prefix : List Instruction, instruction : Instruction }
 
 
 compile : String -> Result Error Artifact
@@ -121,14 +124,31 @@ lower source =
         in
         unique "definition" indexed
             |> Result.andThen
-                (\functions ->
-                    validateSignatures functions source.signatures
-                        |> Result.andThen (\_ -> collectDataContext (topCount + Dict.size liftIndices) source.customTypes)
+                (\definitions ->
+                    collectDataContext (topCount + Dict.size liftIndices) source.customTypes
                         |> Result.andThen
                             (\dataContext ->
-                                Result.map2 (assemble dataContext)
-                                    (traverse (lowerFunction functions liftIndices dataContext << Tuple.second) indexed)
-                                    (selectExports functions source)
+                                validateSignatures "signature"
+                                    isOrdinaryTypeVariable
+                                    dataContext.variants
+                                    (\name -> Dict.get name definitions |> Maybe.map (Tuple.second >> .params >> List.length))
+                                    source.signatures
+                                    |> Result.andThen
+                                        (\annotations ->
+                                            let
+                                                entries =
+                                                    List.map (toTopFunction annotations << Tuple.second) indexed
+
+                                                functions =
+                                                    List.map (\entry -> ( entry.definition.name.text, entry )) entries |> Dict.fromList
+                                            in
+                                            selectExports functions source
+                                                |> Result.andThen
+                                                    (\exports ->
+                                                        traverse (lowerFunction functions liftIndices dataContext) entries
+                                                            |> Result.map (\groups -> assemble dataContext groups exports)
+                                                    )
+                                        )
                             )
                 )
 
@@ -136,8 +156,20 @@ lower source =
 collectDataContext : Int -> List CustomType -> Result Error DataContext
 collectDataContext allocatorIndex types =
     let
+        variants =
+            List.map (\decl -> ( decl.name.text, { arity = List.length decl.params, constructors = List.map (.name >> .text) decl.variants } )) types |> Dict.fromList
+
         collect decl =
-            List.indexedMap (\tag variant -> ( variant.name, { owner = decl.name.text, tag = tag, hasPayload = variant.hasPayload } )) decl.variants
+            let
+                params =
+                    List.map .text decl.params
+
+                variant tag item =
+                    traverse (resolveKind variants (\name -> List.member name params)) item.fields
+                        |> Result.map (\fields -> ( item.name, { owner = decl.name.text, params = params, tag = tag, fields = fields, index = 0 } ))
+            in
+            unique "type parameter" (List.map (\param -> ( param, () )) decl.params)
+                |> Result.andThen (\_ -> traverse identity (List.indexedMap variant decl.variants))
 
         checkType decl =
             if List.member decl.name.text [ "Int", "Bool" ] then
@@ -148,14 +180,59 @@ collectDataContext allocatorIndex types =
     in
     unique "custom type" (List.map (\decl -> ( decl.name, decl )) types)
         |> Result.andThen (\_ -> traverse checkType types)
-        |> Result.andThen (\_ -> unique "constructor" (List.concatMap collect types))
+        |> Result.andThen (\_ -> traverse collect types)
+        |> Result.andThen (List.concat >> unique "constructor")
         |> Result.map
             (\constructors ->
-                { constructors = constructors
-                , variants = List.map (\decl -> ( decl.name.text, List.map (.name >> .text) decl.variants )) types |> Dict.fromList
+                { constructors =
+                    Dict.toList constructors
+                        |> List.indexedMap (\i ( name, constructor ) -> ( name, { constructor | index = allocatorIndex + 1 + i } ))
+                        |> Dict.fromList
+                , variants = variants
                 , allocatorIndex = allocatorIndex
                 }
             )
+
+
+isOrdinaryTypeVariable : String -> Bool
+isOrdinaryTypeVariable name =
+    (String.uncons name |> Maybe.map (Tuple.first >> Char.isLower) |> Maybe.withDefault False)
+        && not (List.any (\constraint -> String.startsWith constraint name) [ "number", "comparable", "appendable", "compappend" ])
+
+
+resolveKind : Dict String TypeInfo -> (String -> Bool) -> TypeRef -> Result Error Kind
+resolveKind variants isParameter (TypeRef name args) =
+    let
+        check arity =
+            if List.length args == arity then
+                Ok ()
+
+            else
+                Err (at name.span (name.text ++ " expects " ++ String.fromInt arity ++ " type argument(s), got " ++ String.fromInt (List.length args)))
+
+        atom kind =
+            check 0 |> Result.map (always kind)
+    in
+    case name.text of
+        "Int" ->
+            atom Integer
+
+        "Bool" ->
+            atom Boolean
+
+        other ->
+            if isParameter other then
+                atom (Parameter other)
+
+            else
+                case Dict.get other variants of
+                    Just info ->
+                        check info.arity
+                            |> Result.andThen (\_ -> traverse (resolveKind variants isParameter) args)
+                            |> Result.map (Custom other)
+
+                    Nothing ->
+                        Err (at name.span ("Unknown type: " ++ other))
 
 
 assemble : DataContext -> List (List IndexedFunction) -> List ( Int, FunctionExport ) -> ( Core.Module, List FunctionExport )
@@ -185,25 +262,25 @@ assemble dataContext groups exports =
         compiled
 
       else
-        CustomRuntime.attach dataContext.allocatorIndex (List.map entry exports) compiled
+        CustomRuntime.attach dataContext.allocatorIndex
+            (Dict.values dataContext.constructors |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
+            (List.map entry exports)
+            compiled
     , List.map Tuple.second exports
     )
 
 
-validateSignatures : Functions -> List ( Name, Int ) -> Result Error ()
-validateSignatures functions signatures =
-    let
-        check ( name, arity ) =
-            case Dict.get name.text functions of
-                Just ( _, definition ) ->
-                    checkArity name arity (List.length definition.params)
+toTopFunction : Dict String Signature -> ( Int, Definition ) -> TopFunction
+toTopFunction annotations ( index, definition ) =
+    { index = index
+    , definition = definition
+    , signature = Dict.get definition.name.text annotations |> Maybe.withDefault (integerSignature (List.length definition.params))
+    }
 
-                Nothing ->
-                    Err (at name.span ("Signature has no definition: " ++ name.text))
-    in
-    unique "signature" signatures
-        |> Result.andThen (\_ -> traverse check signatures)
-        |> Result.map (always ())
+
+integerSignature : Int -> Signature
+integerSignature arity =
+    { params = List.repeat arity Integer, result = Integer }
 
 
 selectExports : Functions -> Source -> Result Error (List ( Int, FunctionExport ))
@@ -219,8 +296,12 @@ selectExports functions source =
 
         select name =
             case Dict.get name.text functions of
-                Just ( index, definition ) ->
-                    Ok ( index, { name = name.text, parameters = List.map .text definition.params } )
+                Just function ->
+                    if function.signature == integerSignature (List.length function.definition.params) then
+                        Ok ( function.index, { name = name.text, parameters = List.map .text function.definition.params } )
+
+                    else
+                        Err (at name.span ("Export " ++ name.text ++ " must take and return only Int values"))
 
                 Nothing ->
                     Err (at name.span ("Export is not defined: " ++ name.text))
@@ -229,16 +310,16 @@ selectExports functions source =
         |> Result.andThen (\_ -> traverse select names)
 
 
-lowerFunction : Functions -> Dict Int Int -> DataContext -> ( Int, Definition ) -> Result Error (List IndexedFunction)
-lowerFunction functions liftIndices dataContext ( index, definition ) =
+lowerFunction : Functions -> Dict Int Int -> DataContext -> TopFunction -> Result Error (List IndexedFunction)
+lowerFunction functions liftIndices dataContext { index, definition, signature } =
     let
         paramCount =
             List.length definition.params
     in
-    unique "parameter" (List.indexedMap (\i param -> ( param, { index = i, kind = Integer } )) definition.params)
+    unique "parameter" (List.map2 Tuple.pair definition.params signature.params |> List.indexedMap (\i ( param, kind ) -> ( param, { index = i, kind = Kind.rigidify kind } )))
         |> Result.andThen
             (\locals ->
-                lowerAs Integer
+                lowerAs (Kind.rigidify signature.result)
                     functions
                     { locals = locals
                     , localFunctions = Dict.empty
@@ -270,24 +351,18 @@ lowerAs expected functions scope expr =
 
 expectKind : Kind -> Span -> Typed -> Result Error Typed
 expectKind expected span typed =
-    if expected == typed.kind then
-        Ok typed
-
-    else
-        Err (at span ("Expected " ++ kindName expected ++ ", got " ++ kindName typed.kind))
+    unifyKind span expected typed.kind |> Result.map (\kind -> { typed | kind = kind })
 
 
-kindName : Kind -> String
-kindName kind =
-    case kind of
-        Integer ->
-            "Int"
+unifyKind : Span -> Kind -> Kind -> Result Error Kind
+unifyKind span expected actual =
+    Kind.merge expected actual
+        |> Result.fromMaybe (typeMismatch span expected actual)
 
-        Boolean ->
-            "Bool"
 
-        Custom name ->
-            name
+typeMismatch : Span -> Kind -> Kind -> Error
+typeMismatch span expected actual =
+    at span ("Expected " ++ Kind.text expected ++ ", got " ++ Kind.text actual)
 
 
 lowerExpr : Functions -> Scope -> Expr -> Result Error Typed
@@ -318,19 +393,7 @@ lowerExpr functions scope expr =
 
         Apply name args ->
             resolve functions scope name
-                |> Result.andThen
-                    (\target ->
-                        checkArity name target.arity (List.length args)
-                            |> Result.andThen (\_ -> traverse integer args)
-                            |> Result.map
-                                (\arguments ->
-                                    { kind = target.kind
-                                    , code = List.concat (target.prefix :: List.map .code arguments ++ [ [ target.instruction ] ])
-                                    , localLimit = List.foldl (.localLimit >> max) scope.nextSlot arguments
-                                    , lifted = List.concatMap .lifted arguments
-                                    }
-                                )
-                    )
+                |> Result.andThen (lowerCall functions scope name args)
 
         Binary operator left right ->
             let
@@ -352,7 +415,7 @@ lowerExpr functions scope expr =
                                     lowerAs branch.kind functions scope no
                                         |> Result.map
                                             (\otherwise ->
-                                                { kind = branch.kind
+                                                { kind = otherwise.kind
                                                 , code = test.code ++ [ Wasm.If (Type.ResultBlock Type.I32) branch.code otherwise.code ]
                                                 , localLimit = max test.localLimit (max branch.localLimit otherwise.localLimit)
                                                 , lifted = test.lifted ++ branch.lifted ++ otherwise.lifted
@@ -366,6 +429,39 @@ lowerExpr functions scope expr =
 
         Case subject arms ->
             lowerCase functions scope expr.span subject arms
+
+
+emitCall : Int -> Kind -> List Instruction -> Instruction -> List Typed -> Typed
+emitCall nextSlot kind prefix instruction arguments =
+    { kind = kind
+    , code = List.concat (prefix :: List.map .code arguments ++ [ [ instruction ] ])
+    , localLimit = List.foldl (.localLimit >> max) nextSlot arguments
+    , lifted = List.concatMap .lifted arguments
+    }
+
+
+lowerCall : Functions -> Scope -> Name -> List Expr -> CallTarget -> Result Error Typed
+lowerCall functions scope name args target =
+    let
+        check ( template, arg ) ( substitutions, reversed ) =
+            lowerExpr functions scope arg
+                |> Result.andThen
+                    (\value ->
+                        Kind.constrain template value.kind substitutions
+                            |> Result.fromMaybe (typeMismatch arg.span (Kind.instantiate substitutions template) value.kind)
+                            |> Result.map (\updated -> ( updated, value :: reversed ))
+                    )
+
+        finish ( substitutions, reversed ) =
+            emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) target.prefix target.instruction (List.reverse reversed)
+    in
+    checkArity name (List.length target.params) (List.length args)
+        |> Result.andThen
+            (\_ ->
+                List.map2 Tuple.pair target.params args
+                    |> List.foldl (\field -> Result.andThen (check field)) (Ok ( Dict.empty, [] ))
+            )
+        |> Result.map finish
 
 
 type alias LoweredArm =
@@ -387,13 +483,12 @@ lowerCase functions scope span subject arms =
                     Err (at span "Expected at least one case branch")
 
                 first :: rest ->
-                    let
-                        kind =
-                            first.result.kind
-                    in
-                    traverse (\branch -> expectKind kind branch.span branch.result) rest
+                    List.foldl
+                        (\branch -> Result.andThen (\kind -> unifyKind branch.span kind branch.result.kind))
+                        (Ok first.result.kind)
+                        rest
                         |> Result.map
-                            (\_ ->
+                            (\kind ->
                                 { kind = kind
                                 , code = value.code ++ [ Wasm.LocalSet slot ] ++ dispatchCase slot branches
                                 , localLimit = List.foldl (\branch -> max branch.result.localLimit) (max value.localLimit armScope.nextSlot) branches
@@ -405,13 +500,18 @@ lowerCase functions scope span subject arms =
         |> Result.andThen
             (\value ->
                 case value.kind of
-                    Custom owner ->
-                        resolveArms scope.dataContext owner subject.span arms
-                            |> Result.andThen (traverse (lowerArm functions armScope slot))
-                            |> Result.andThen (finish value)
+                    Custom owner args ->
+                        -- shortcut: an ambiguous subject needs a concrete annotation until we infer types across case arms.
+                        if Kind.isResolved value.kind then
+                            resolveArms scope.dataContext owner subject.span arms
+                                |> Result.andThen (traverse (lowerArm functions armScope slot args))
+                                |> Result.andThen (finish value)
+
+                        else
+                            Err (at subject.span ("Case subject needs a concrete type annotation: " ++ Kind.text value.kind))
 
                     _ ->
-                        Err (at subject.span ("Case expects a custom type, got " ++ kindName value.kind))
+                        Err (at subject.span ("Case expects a custom type, got " ++ Kind.text value.kind))
             )
 
 
@@ -419,7 +519,7 @@ resolveArms : DataContext -> String -> Span -> List CaseArm -> Result Error (Lis
 resolveArms dataContext owner span arms =
     let
         known =
-            Dict.get owner dataContext.variants |> Maybe.withDefault []
+            Dict.get owner dataContext.variants |> Maybe.map .constructors |> Maybe.withDefault []
 
         resolveArm arm =
             let
@@ -434,15 +534,19 @@ resolveArms dataContext owner span arms =
                     if constructor.owner /= owner then
                         Err (at name.span ("Constructor " ++ name.text ++ " belongs to " ++ constructor.owner ++ ", not " ++ owner))
 
-                    else if constructor.hasPayload /= (arm.field /= NoField) then
+                    else if List.length constructor.fields /= List.length arm.fields then
                         Err
                             (at name.span
                                 (name.text
-                                    ++ (if constructor.hasPayload then
-                                            " needs a field pattern"
+                                    ++ (case List.length constructor.fields of
+                                            0 ->
+                                                " has no field to match"
 
-                                        else
-                                            " has no field to match"
+                                            1 ->
+                                                " needs a field pattern"
+
+                                            count ->
+                                                " needs " ++ String.fromInt count ++ " field patterns"
                                        )
                                 )
                             )
@@ -466,31 +570,43 @@ resolveArms dataContext owner span arms =
             )
 
 
-lowerArm : Functions -> Scope -> Int -> ( Constructor, CaseArm ) -> Result Error LoweredArm
-lowerArm functions scope slot ( constructor, arm ) =
+lowerArm : Functions -> Scope -> Int -> List Kind -> ( Constructor, CaseArm ) -> Result Error LoweredArm
+lowerArm functions scope slot args ( constructor, arm ) =
     let
-        lowerBody bodyScope prefix =
-            lowerExpr functions bodyScope arm.body
-                |> Result.map (\body -> { tag = constructor.tag, span = arm.body.span, result = { body | code = prefix ++ body.code } })
+        bind ( offset, ( kind, pattern ) ) ( current, stores ) =
+            case pattern of
+                IgnoreField ->
+                    Ok ( current, stores )
+
+                BindField name ->
+                    let
+                        index =
+                            current.nextSlot
+                    in
+                    checkUnshadowed "Pattern name" functions current name
+                        |> Result.map
+                            (\_ ->
+                                ( { current
+                                    | locals = Dict.insert name.text { index = index, kind = kind } current.locals
+                                    , names = Set.insert name.text current.names
+                                    , nextSlot = index + 1
+                                  }
+                                , [ Wasm.LocalGet slot, CustomRuntime.loadField offset, Wasm.LocalSet index ] :: stores
+                                )
+                            )
+
+        substitutions =
+            List.map2 Tuple.pair constructor.params args |> Dict.fromList
+
+        fields =
+            List.map2 Tuple.pair (List.map (Kind.instantiate substitutions) constructor.fields) arm.fields |> List.indexedMap Tuple.pair
     in
-    case arm.field of
-        BindField name ->
-            let
-                index =
-                    scope.nextSlot
-
-                withField =
-                    { scope
-                        | locals = Dict.insert name.text { index = index, kind = Integer } scope.locals
-                        , names = Set.insert name.text scope.names
-                        , nextSlot = index + 1
-                    }
-            in
-            checkUnshadowed "Pattern name" functions scope name
-                |> Result.andThen (\_ -> lowerBody withField [ Wasm.LocalGet slot, CustomRuntime.loadPayload, Wasm.LocalSet index ])
-
-        _ ->
-            lowerBody scope []
+    List.foldl (\field -> Result.andThen (bind field)) (Ok ( scope, [] )) fields
+        |> Result.andThen
+            (\( bodyScope, stores ) ->
+                lowerExpr functions bodyScope arm.body
+                    |> Result.map (\body -> { tag = constructor.tag, span = arm.body.span, result = { body | code = List.concat (List.reverse stores) ++ body.code } })
+            )
 
 
 dispatchCase : Int -> List LoweredArm -> List Instruction
@@ -512,13 +628,24 @@ dispatchCase slot branches =
             ]
 
 
-lowerLet : Functions -> Scope -> List ( Name, Int ) -> List Binding -> Expr -> Result Error Typed
+type alias Signature =
+    { params : List Kind, result : Kind }
+
+
+lowerLet : Functions -> Scope -> List ( Name, List TypeRef ) -> List Binding -> Expr -> Result Error Typed
 lowerLet functions outer signatures bindings body =
     unique "local binding" (List.map (\binding -> ( binding.name, binding )) bindings)
         |> Result.andThen
             (\byName ->
                 traverse (checkUnshadowed "Local binding" functions outer << .name) bindings
-                    |> Result.andThen (\_ -> validateLocalSignatures byName signatures)
+                    |> Result.andThen
+                        (\_ ->
+                            validateSignatures "local annotation"
+                                (always False)
+                                outer.dataContext.variants
+                                (\name -> Dict.get name byName |> Maybe.map (.params >> List.length))
+                                signatures
+                        )
                     |> Result.andThen
                         (\annotated ->
                             Bindings.order byName bindings
@@ -540,19 +667,29 @@ lowerLet functions outer signatures bindings body =
             )
 
 
-validateLocalSignatures : Dict String Binding -> List ( Name, Int ) -> Result Error (Set String)
-validateLocalSignatures bindings signatures =
+validateSignatures : String -> (String -> Bool) -> Dict String TypeInfo -> (String -> Maybe Int) -> List ( Name, List TypeRef ) -> Result Error (Dict String Signature)
+validateSignatures label isParameter variants arityOf signatures =
     let
-        check ( name, arity ) =
-            case Dict.get name.text bindings of
-                Just binding ->
-                    checkArity name arity (List.length binding.params)
+        check ( name, names ) =
+            case ( arityOf name.text, List.reverse names ) of
+                ( Nothing, _ ) ->
+                    Err (at name.span (label ++ " has no definition: " ++ name.text))
 
-                Nothing ->
-                    Err (at name.span ("Local annotation has no definition: " ++ name.text))
+                ( Just arity, result :: reversedParams ) ->
+                    checkArity name (List.length reversedParams) arity
+                        |> Result.andThen
+                            (\_ ->
+                                Result.map2 (\params kind -> ( name.text, { params = params, result = kind } ))
+                                    (traverse (resolveKind variants isParameter) (List.reverse reversedParams))
+                                    (resolveKind variants isParameter result)
+                            )
+
+                ( _, [] ) ->
+                    Err (at name.span "Missing signature result type")
     in
-    unique "local annotation" signatures
-        |> Result.andThen (\byName -> traverse check signatures |> Result.map (\_ -> Set.fromList (Dict.keys byName)))
+    unique label signatures
+        |> Result.andThen (\_ -> traverse check signatures)
+        |> Result.map Dict.fromList
 
 
 checkUnshadowed : String -> Functions -> Scope -> Name -> Result Error ()
@@ -564,7 +701,7 @@ checkUnshadowed label functions scope name =
         Ok ()
 
 
-initializeBindings : Functions -> Scope -> List String -> Set String -> List Binding -> Result Error LetSetup
+initializeBindings : Functions -> Scope -> List String -> Dict String Signature -> List Binding -> Result Error LetSetup
 initializeBindings functions outer names annotated bindings =
     let
         initial =
@@ -575,12 +712,12 @@ initializeBindings functions outer names annotated bindings =
             }
     in
     List.foldl
-        (\binding -> Result.andThen (initializeBinding functions (Set.member binding.name.text annotated) binding))
+        (\binding -> Result.andThen (initializeBinding functions (Dict.get binding.name.text annotated) binding))
         (Ok initial)
         bindings
 
 
-initializeBinding : Functions -> Bool -> Binding -> LetSetup -> Result Error LetSetup
+initializeBinding : Functions -> Maybe Signature -> Binding -> LetSetup -> Result Error LetSetup
 initializeBinding functions annotated binding setup =
     if List.isEmpty binding.params then
         initializeValue functions annotated binding setup
@@ -589,16 +726,17 @@ initializeBinding functions annotated binding setup =
         initializeFunction functions annotated binding setup
 
 
-lowerBinding : Bool -> Functions -> Scope -> Binding -> Result Error Typed
+lowerBinding : Maybe Signature -> Functions -> Scope -> Binding -> Result Error Typed
 lowerBinding annotated functions scope binding =
-    if annotated then
-        lowerAs Integer functions scope binding.value
+    case annotated of
+        Just signature ->
+            lowerAs signature.result functions scope binding.value
 
-    else
-        lowerExpr functions scope binding.value
+        Nothing ->
+            lowerExpr functions scope binding.value
 
 
-initializeValue : Functions -> Bool -> Binding -> LetSetup -> Result Error LetSetup
+initializeValue : Functions -> Maybe Signature -> Binding -> LetSetup -> Result Error LetSetup
 initializeValue functions annotated binding setup =
     let
         scope =
@@ -619,7 +757,7 @@ initializeValue functions annotated binding setup =
             )
 
 
-initializeFunction : Functions -> Bool -> Binding -> LetSetup -> Result Error LetSetup
+initializeFunction : Functions -> Maybe Signature -> Binding -> LetSetup -> Result Error LetSetup
 initializeFunction functions annotated binding setup =
     let
         outer =
@@ -633,8 +771,8 @@ initializeFunction functions annotated binding setup =
 
         checkRecursion =
             case ( annotated, List.filter (\name -> name.text == binding.name.text) references |> List.head ) of
-                ( False, Just reference ) ->
-                    Err (at reference.span ("Recursive local function needs an Int annotation: " ++ reference.text))
+                ( Nothing, Just reference ) ->
+                    Err (at reference.span ("Recursive local function needs a type annotation: " ++ reference.text))
 
                 _ ->
                     Ok ()
@@ -642,11 +780,11 @@ initializeFunction functions annotated binding setup =
         captureCount =
             List.length captures
 
-        arity =
-            List.length binding.params
+        parameterKinds =
+            Maybe.map .params annotated |> Maybe.withDefault (List.repeat (List.length binding.params) Integer)
 
         paramCount =
-            captureCount + arity
+            captureCount + List.length parameterKinds
 
         captureParams =
             traverse
@@ -658,7 +796,7 @@ initializeFunction functions annotated binding setup =
                 |> Result.map Dict.fromList
 
         explicitParams =
-            unique "parameter" (List.indexedMap (\slot param -> ( param, { index = captureCount + slot, kind = Integer } )) binding.params)
+            unique "parameter" (List.map2 Tuple.pair binding.params parameterKinds |> List.indexedMap (\slot ( param, kind ) -> ( param, { index = captureCount + slot, kind = kind } )))
                 |> Result.andThen
                     (\params ->
                         traverse (checkUnshadowed "Local parameter" functions outer) binding.params
@@ -666,7 +804,7 @@ initializeFunction functions annotated binding setup =
                     )
 
         withFunction index kind scope =
-            { scope | localFunctions = Dict.insert binding.name.text { index = index, arity = arity, kind = kind, captures = captures } scope.localFunctions }
+            { scope | localFunctions = Dict.insert binding.name.text { index = index, params = parameterKinds, kind = kind, captures = captures } scope.localFunctions }
 
         lowerBody index locals =
             let
@@ -678,11 +816,12 @@ initializeFunction functions annotated binding setup =
                     }
             in
             -- The annotated result is known before lowering any recursive call.
-            if annotated then
-                lowerBinding True functions (withFunction index Integer scope) binding
+            case annotated of
+                Just signature ->
+                    lowerBinding annotated functions (withFunction index signature.result scope) binding
 
-            else
-                lowerBinding False functions scope binding
+                Nothing ->
+                    lowerBinding Nothing functions scope binding
     in
     case Dict.get binding.name.span.start outer.liftIndices of
         Nothing ->
@@ -732,7 +871,7 @@ resolve : Functions -> Scope -> Name -> Result Error CallTarget
 resolve functions scope name =
     let
         target arity kind instruction =
-            { arity = arity, kind = kind, instruction = instruction, prefix = [] }
+            { params = List.repeat arity Integer, kind = kind, instruction = instruction, prefix = [] }
     in
     case Dict.get name.text scope.locals of
         Just local ->
@@ -744,7 +883,7 @@ resolve functions scope name =
                     traverse (lookupCapture scope name) local.captures
                         |> Result.map
                             (\captures ->
-                                { arity = local.arity
+                                { params = local.params
                                 , kind = local.kind
                                 , instruction = Wasm.Call local.index
                                 , prefix = List.map (.index >> Wasm.LocalGet) captures
@@ -758,29 +897,21 @@ resolve functions scope name =
 
                         Nothing ->
                             case Dict.get name.text functions of
-                                Just ( index, function ) ->
-                                    Ok (target (List.length function.params) Integer (Wasm.Call index))
+                                Just function ->
+                                    Ok { params = function.signature.params, kind = function.signature.result, prefix = [], instruction = Wasm.Call function.index }
 
                                 Nothing ->
-                                    resolveConstructor scope.dataContext name
+                                    case Dict.get name.text scope.dataContext.constructors of
+                                        Just constructor ->
+                                            Ok
+                                                { params = constructor.fields
+                                                , kind = Custom constructor.owner (List.map Parameter constructor.params)
+                                                , prefix = []
+                                                , instruction = Wasm.Call constructor.index
+                                                }
 
-
-resolveConstructor : DataContext -> Name -> Result Error CallTarget
-resolveConstructor dataContext name =
-    case Dict.get name.text dataContext.constructors of
-        Just constructor ->
-            let
-                ( arity, arguments ) =
-                    if constructor.hasPayload then
-                        ( 1, [ Wasm.I32Const constructor.tag ] )
-
-                    else
-                        ( 0, [ Wasm.I32Const constructor.tag, Wasm.I32Const 0 ] )
-            in
-            Ok { arity = arity, kind = Custom constructor.owner, prefix = arguments, instruction = Wasm.Call dataContext.allocatorIndex }
-
-        Nothing ->
-            Err (at name.span ("Unknown name: " ++ name.text))
+                                        Nothing ->
+                                            Err (at name.span ("Unknown name: " ++ name.text))
 
 
 prefixOperator : String -> Maybe Instruction

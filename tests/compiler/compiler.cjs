@@ -220,9 +220,194 @@ next n = result n + 1
     assert.equal(nested.exports.next(3), 5);
 });
 
+test('recursive custom types preserve field order, types and captured pointers', async () => {
+    const { exports } = await instantiate(read('workbench/recursive-types.txt'));
+    assert.deepEqual(Object.keys(exports), ['evaluate']);
+    assert.equal(exports.evaluate(10, 11), 42);
+    assert.equal(exports.evaluate(10, -11), -2);
+
+    const tree = await instantiate(`module Demo exposing (walk)
+type Tree = Empty | Node Int Tree Tree
+
+walk amount =
+    let
+        build : Int -> Tree
+        build depth =
+            if depth <= 0 then
+                Empty
+            else
+                Node depth (build (depth - 1)) (Node 3 Empty Empty)
+
+        root : Tree
+        root = build amount
+
+        total : Tree -> Int
+        total current =
+            case current of
+                Empty -> 0
+                Node n left _ -> n + total left
+
+        readRoot unused = total root + unused
+    in
+    readRoot 0
+`);
+    assert.deepEqual([0, 1, 7].map(tree.exports.walk), [0, 1, 28]);
+});
+
+test('private top-level signatures check calls and prevent non-Int exports', async () => {
+    const source = `module Demo exposing (evaluate)
+type Tree = Leaf Int
+
+evaluate amount = if positive (build amount) then 42 else 0
+
+positive : Tree -> Bool
+positive tree =
+    case tree of
+        Leaf payload -> payload > 0
+
+build : Int -> Tree
+build amount = Leaf amount
+`;
+    const { exports } = await instantiate(source);
+    assert.deepEqual(Object.keys(exports), ['evaluate']);
+    assert.equal(exports.evaluate(1), 42);
+    assert.equal(exports.evaluate(-1), 0);
+
+    for (const [from, to, target, message] of [
+        ['exposing (evaluate)', 'exposing (evaluate, build)', 'build)', 'Export build must take and return only Int'],
+        ['exposing (evaluate)', 'exposing (evaluate, positive)', 'positive)', 'Export positive must take and return only Int'],
+        ['exposing (evaluate)', 'exposing (..)', 'positive tree', 'Export positive must take and return only Int'],
+        ['positive (build amount)', 'positive amount', 'amount then', 'Expected Tree, got Int'],
+        ['build amount = Leaf amount', 'build amount = amount', 'amount\n', 'Expected Tree, got Int'],
+        ['build : Int -> Tree', 'build : Int -> Unknown', 'Unknown', 'Unknown type: Unknown'],
+        ['build : Int -> Tree', 'build : Tree', 'build :', 'expects 0 argument(s), got 1'],
+    ]) {
+        const changed = source.replace(from, to);
+        const { error, bytes } = await compile(changed);
+        assert.equal(error?.stage, 'Compile', changed);
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(error.offset, changed.indexOf(target), changed);
+        assert.ok(error.endOffset > error.offset);
+        assert.deepEqual(bytes, []);
+    }
+
+    const boolExport = await compile('module Demo exposing (flag)\nflag : Bool\nflag = True');
+    assert.match(boolExport.error?.message, /Export flag must take and return only Int/);
+});
+
+test('parameterized constructors work at multiple concrete types with one runtime layout', async () => {
+    const { exports } = await instantiate(read('workbench/parameterized-types.txt'));
+    assert.deepEqual(Object.keys(exports), ['score']);
+    assert.equal(exports.score(6, 8), 42);
+    assert.equal(exports.score(-5, 3), -6);
+
+    const nested = await instantiate(`module Demo exposing (evaluate)
+type Chain a = End | Link a (Chain a)
+type Pair a b = Both a b
+
+make : Int -> Pair (Chain Int) Bool
+make n = Both (if n < 0 then End else Link n End) True
+
+evaluate amount =
+    let
+        empty : Chain Int
+        empty = End
+
+        pick : Pair (Chain Int) Bool -> Chain Int
+        pick pair =
+            case pair of
+                Both values flag -> if flag then values else empty
+
+        sum : Chain Int -> Int
+        sum items =
+            case items of
+                End -> 0
+                Link number rest -> number + sum rest
+    in
+    sum (pick (make amount)) + sum End
+`);
+    assert.equal(nested.exports.evaluate(42), 42);
+    assert.equal(nested.exports.evaluate(-1), 0);
+});
+
+test('rejects incompatible type arguments with source locations', async () => {
+    const demo = read('workbench/parameterized-types.txt');
+    for (const [source, token, message] of [
+        [demo.replace('sumInts integers + sumExprs expressions', 'sumInts expressions'), 'expressions', 'Expected Chain Int, got Chain Expr'],
+        [demo.replace('Link first (Link second End)', 'Link first (Link (Literal second) End)'), '(Link (Literal second) End)', 'Expected Chain Int, got Chain Expr'],
+        [demo.replace('sumInts : Chain Int', 'sumInts : Chain'), 'Chain', 'Chain expects 1 type argument(s), got 0'],
+        [demo.replace('sumInts : Chain Int', 'sumInts : Chain Int Bool'), 'Chain', 'Chain expects 1 type argument(s), got 2'],
+        [demo.replace('Link a (Chain a)', 'Link b (Chain a)'), 'b', 'Unknown type: b'],
+        [demo.replace('type Chain a', 'type Chain a a'), 'a', 'Duplicate type parameter: a'],
+        [demo.replace('sumInts : Chain Int', 'sumInts : Chain Missing'), 'Missing', 'Unknown type: Missing'],
+        [`module Demo exposing (answer)\ntype Chain a = End | Link a (Chain a)\nanswer =\n    case End of\n        End -> 0\n        Link _ _ -> 1`, 'End', 'Case subject needs a concrete type annotation'],
+        [`module Demo exposing (answer)\ntype Chain a = End | Link a (Chain a)\ntype Token = Token Int\nanswer n =\n    let\n        choice =\n            case Token n of\n                Token value -> if value == 0 then End else Link True End\n    in\n    expect choice\nexpect : Chain Int -> Int\nexpect items = 1`, 'choice', 'Expected Chain Int, got Chain Bool'],
+    ]) {
+        const { error, bytes } = await compile(source);
+        assert.equal(error?.stage, 'Compile', source);
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(source.slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+});
+
+test('polymorphic top-level functions are reused across concrete calls', async () => {
+    const { exports } = await instantiate(read('workbench/polymorphic-functions.txt'));
+    assert.deepEqual(Object.keys(exports), ['totalLengths']);
+    assert.equal(exports.totalLengths(6, 8), 3);
+
+    const copies = await instantiate(`module Demo exposing (answer)
+type Chain a = End | Link a (Chain a)
+
+answer n =
+    if identity True then
+        sum (copy (Link (identity n) (Link 2 empty)))
+    else
+        0
+
+identity : a -> a
+identity value = value
+
+empty : Chain a
+empty = End
+
+copy : Chain a -> Chain a
+copy chain =
+    case chain of
+        End -> empty
+        Link value rest -> Link (identity value) (copy rest)
+
+sum : Chain Int -> Int
+sum chain =
+    case chain of
+        End -> 0
+        Link number rest -> number + sum rest
+`);
+    assert.equal(copies.exports.answer(40), 42);
+});
+
+test('polymorphic annotations enforce variable consistency in bodies and calls', async () => {
+    for (const [source, token, message] of [
+        ['answer = keep 1 True\nkeep : a -> a -> a\nkeep first second = first', 'True', 'Expected Int, got Bool'],
+        ['answer = 0\nwrong : a -> a\nwrong value = value + 1', 'value', 'Expected Int, got a'],
+        ['answer = 0\nwrong : a -> b -> a\nwrong first second = second', 'second', 'Expected a, got b'],
+        ['answer = 0\nwrong : a -> a\nwrong value = 42', '42', 'Expected a, got Int'],
+        ['answer = 0\nconstrained : number -> number\nconstrained value = value', 'number', 'Unknown type: number'],
+    ]) {
+        const { error, bytes } = await compile('module Demo exposing (answer)\n' + source);
+        assert.equal(error?.stage, 'Compile', source);
+        assert.ok(error.message.includes(message), error.message);
+        assert.equal(('module Demo exposing (answer)\n' + source).slice(error.offset, error.endOffset), token);
+        assert.deepEqual(bytes, []);
+    }
+
+    const exported = await compile('module Demo exposing (identity)\nidentity : a -> a\nidentity value = value');
+    assert.match(exported.error?.message, /Export identity must take and return only Int/);
+});
+
 test('the private custom-value arena grows within a call and resets between calls', async () => {
     const { exports } = await instantiate(`module Demo exposing (allocateMany)
-type Item = Item Int
+type Item = Item Int Int Int
 
 allocateMany batches size =
     let
@@ -231,8 +416,8 @@ allocateMany batches size =
             if i <= 0 then
                 0
             else
-                case Item i of
-                    Item value -> value + batch (i - 1)
+                case Item i 0 0 of
+                    Item value _ _ -> value + batch (i - 1)
 
         repeat : Int -> Int
         repeat remaining =
@@ -259,7 +444,12 @@ test('validates case exhaustiveness, layout, fields, and the Int export ABI', as
         ['answer = Add 42', 'Compile', 'Add 42', 'Expected Int, got Adjustment'],
         ['answer =\n    case NoChange of\n    NoChange -> 0', 'Parse', 'NoChange', 'Indent a pattern'],
         ['answer =\n    case NoChange of\n        NoChange ->\n        42', 'Parse', '42', 'Indent the branch expression'],
-        ['type Wider = WithFields Int Int\nanswer = 0', 'Parse', 'Int', 'at most one field of type Int'],
+        ['type Wider = WithFields Int Missing\nanswer = 0', 'Compile', 'Missing', 'Unknown type: Missing'],
+        ['type Tree = Leaf | Branch Int Tree Tree\nanswer = Branch 9 Leaf 42', 'Compile', '42', 'Expected Tree, got Int'],
+        ['type Tree = Leaf | Branch Int Tree Tree\nanswer = Branch 9 Leaf', 'Compile', 'Branch', 'expects 3 argument(s), got 2'],
+        ['type Tree = Leaf | Branch Int Tree Tree\nanswer =\n    case Leaf of\n        Leaf -> 0\n        Branch _ child -> 1', 'Compile', 'Branch', 'needs 3 field patterns'],
+        ['type Tree = Leaf | Branch Int Tree Tree\nanswer =\n    case Leaf of\n        Leaf -> 0\n        Branch field field _ -> 1', 'Compile', 'field', 'Pattern name shadows'],
+        ['type Tree = Leaf\nanswer =\n    let\n        use : Tree -> Int\n        use current = 42\n    in\n    use 17', 'Compile', '17', 'Expected Tree, got Int'],
         ['type Duplicate = Add\nanswer = 0', 'Compile', 'Add', 'Duplicate constructor'],
     ]) {
         const source = header + body;
@@ -341,7 +531,7 @@ test('rejects partial, unannotated recursive, or out-of-scope local calls with a
     for (const [body, startOf, token, message] of [
         ['answer = let helper a b = a + b in helper 1', 'helper 1', 'helper', 'expects 2 argument(s), got 1'],
         ['answer = let helper a = a in helper', 'helper', 'helper', 'expects 1 argument(s), got 0'],
-        ['answer = let helper a = helper a in 0', 'helper a in', 'helper', 'Recursive local function needs an Int annotation'],
+        ['answer = let helper a = helper a in 0', 'helper a in', 'helper', 'Recursive local function needs a type annotation'],
         ['first = let helper a = a in helper 1\nanswer = helper 2', 'helper 2', 'helper', 'Unknown name: helper'],
         ['answer base = let helper base = base in helper 1', 'base = base', 'base', 'Local parameter shadows'],
         ['answer = let helper a a = a in helper 1 2', 'a = a', 'a', 'Duplicate parameter'],
@@ -360,7 +550,7 @@ test('validates local signatures and rejects mutual recursion', async () => {
     const header = 'module Demo exposing (..)\n';
     const declaration = lines => header + 'answer =\n    let\n        ' + lines.join('\n        ') + '\n    in\n    0';
     for (const [lines, location, token, message] of [
-        [['helper : Int -> Int'], 'helper :', 'helper', 'Local annotation has no definition'],
+        [['helper : Int -> Int'], 'helper :', 'helper', 'local annotation has no definition'],
         [['helper : Int -> Int', 'helper : Int -> Int', 'helper x = x'], 'helper :', 'helper', 'Duplicate local annotation'],
         [['helper : Int -> Int -> Int', 'helper x = x'], 'helper :', 'helper', 'expects 2 argument(s), got 1'],
         [['flag : Int', 'flag = False'], 'False', 'False', 'Expected Int, got Bool'],
@@ -377,9 +567,9 @@ test('validates local signatures and rejects mutual recursion', async () => {
         assert.equal(source.slice(error.offset, error.endOffset), token);
     }
 
-    const unsupported = await compile(declaration(['helper : Int -> Bool', 'helper x = x > 0']));
-    assert.equal(unsupported.error?.stage, 'Parse');
-    assert.match(unsupported.error.message, /Only Int/);
+    const unknown = await compile(declaration(['helper : Int -> Missing', 'helper x = x']));
+    assert.equal(unknown.error?.stage, 'Compile');
+    assert.match(unknown.error.message, /Unknown type: Missing/);
 });
 
 test('reports parse errors with an offset and resolution errors by name', async () => {
@@ -387,7 +577,7 @@ test('reports parse errors with an offset and resolution errors by name', async 
     for (const [line, stage, message] of [
         ['answer = 2 +', 'Parse', 'expression after the operator'],
         ['answer = 2147483648', 'Parse', 'signed 32-bit Int'],
-        ['answer : String\nanswer = 42', 'Parse', 'Only Int'],
+        ['answer : String\nanswer = 42', 'Compile', 'Unknown type: String'],
         ['answer = missing 1', 'Compile', 'Unknown name: missing'],
         ['f x = x\nanswer = f 1 2', 'Compile', 'f expects 1 argument(s), got 2'],
         ['f x x = x', 'Compile', 'Duplicate parameter: x'],

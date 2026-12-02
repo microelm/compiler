@@ -33,6 +33,9 @@
                         <option value="local-functions">Local functions and captures</option>
                         <option value="recursive-functions">Recursive local helper</option>
                         <option value="custom-types">Custom types and case</option>
+                        <option value="recursive-types">Recursive types: expression trees</option>
+                        <option value="parameterized-types">Parameterized types: Chain Int and Chain Expr</option>
+                        <option value="polymorphic-functions">Polymorphic functions: one length helper</option>
                         <option value="">Custom source</option>
                     </select>
                 </div>
@@ -43,7 +46,7 @@
                 </div>
                 <details>
                     <summary>Supported Elm subset</summary>
-                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, first-order functions, fully applied calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Local helpers with an <code>Int</code> signature can call themselves. Custom constructors can carry one <code>Int</code> and are matched with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
+                    <p>One module with <code>exposing (..)</code> or named exports. Integer values, first-order functions, fully applied calls, parentheses, integer arithmetic and comparisons, <code>if … then … else</code>, and local values and directly called functions in <code>let … in</code>. Annotated local helpers can call themselves. Custom types can have type parameters and recursive fields. Private top-level functions can use type variables in explicit signatures. Match constructors with exhaustive <code>case</code> expressions. Indent multiline branches and bindings; align <code>else</code> with <code>if</code>, and <code>in</code> with <code>let</code>. Export arguments and results are signed 32-bit integers.</p>
                 </details>
             </section>
 

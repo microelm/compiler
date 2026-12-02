@@ -1,4 +1,4 @@
-module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), PatternField(..), Source, Span, Variant, grammar, parse)
+module MicroElm.Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), PatternField(..), Source, Span, TypeRef(..), Variant, grammar, parse)
 
 import Array exposing (Array)
 import Peg
@@ -17,17 +17,21 @@ type alias Name =
 type alias Source =
     { exports : Exports
     , definitions : List Definition
-    , signatures : List ( Name, Int )
+    , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
     }
 
 
 type alias CustomType =
-    { name : Name, variants : List Variant }
+    { name : Name, params : List Name, variants : List Variant }
 
 
 type alias Variant =
-    { name : Name, hasPayload : Bool }
+    { name : Name, fields : List TypeRef }
+
+
+type TypeRef
+    = TypeRef Name (List TypeRef)
 
 
 type Exports
@@ -49,17 +53,16 @@ type Expression
     | Apply Name (List Expr)
     | Binary Operator Expr Expr
     | If Expr Expr Expr
-    | Let (List ( Name, Int )) (List Binding) Expr
+    | Let (List ( Name, List TypeRef )) (List Binding) Expr
     | Case Expr (List CaseArm)
 
 
 type alias CaseArm =
-    { constructor : Name, field : PatternField, body : Expr }
+    { constructor : Name, fields : List PatternField, body : Expr }
 
 
 type PatternField
-    = NoField
-    | IgnoreField
+    = IgnoreField
     | BindField Name
 
 
@@ -87,19 +90,22 @@ Header        <- 'module' Gap1 Upper ('.' Upper)* Gap1 'exposing' Gap '(' Gap Ex
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export}
 Declaration   <- &{topLevel} (CustomType / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
-CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
-Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 'Int' !IdentTail {variantPayload})? (H &Upper {unsupportedField})? {variantEnd}
-Signature     <- <Name> {name} Gap ':' Gap IntType (Gap '->' Gap IntType {arrow})* {signature}
-IntType       <- 'Int' !IdentTail / {expectedInt}
+CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) (H1 <Name> {typeParam})* Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
+Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeAtom {variantField})* {variantEnd}
+Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
+TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
 Expr          <- Case / If / Let / Comparison
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &ConstructorName CaseArm)* {caseEnd}
-CaseArm       <- (<ConstructorName> {armStart} / {expectedPattern}) (H1 (<Name> {armBinder} / '_' !IdentTail {armIgnore}))? H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
+CaseArm       <- (<ConstructorName> {armStart} / {expectedPattern}) (H1 (<Name> {armBinder} / '_' !IdentTail {armIgnore}))* H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &Name (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
 LocalEntry    <- LocalSignature / LocalBinding
-LocalSignature <- <Name> {localName} H ':' H IntType (H '->' H IntType {localArrow})* {localSignatureEnd}
+LocalSignature <- <Name> {localName} H ':' H LocalType (H '->' H LocalType)* {localSignatureEnd}
+LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
+TypeExpr      <- TypeAtom {typeRefStart} (H1 TypeAtom {typeArg})* {typeRefEnd}
+TypeAtom      <- '(' H TypeExpr H ')' / <(Upper / Name)> {simpleType}
 LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam})* H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 InKeyword     <- 'in' !IdentTail
 Comparison    <- Sum (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
@@ -138,8 +144,8 @@ type alias LetLayout =
     , afterIn : Int
     , pending : Maybe Name
     , params : List Name
-    , arity : Int
-    , signatures : List ( Name, Int )
+    , signatureTypes : List TypeRef
+    , signatures : List ( Name, List TypeRef )
     , bindings : List Binding
     }
 
@@ -152,23 +158,23 @@ type alias CaseLayout =
     , bodyStart : Int
     , armEnd : Int
     , pending : Maybe Name
-    , field : PatternField
+    , fields : List PatternField
     , arms : List CaseArm
     }
 
 
 type alias TypeDecl =
-    { name : Name, pending : Maybe Variant, variants : List Variant }
+    { name : Name, params : List Name, pending : Maybe Variant, variants : List Variant }
 
 
 type alias State =
     { all : Bool
     , exports : List Name
     , definitions : List Definition
-    , signatures : List ( Name, Int )
+    , signatures : List ( Name, List TypeRef )
     , name : Name
     , params : List Name
-    , arity : Int
+    , signatureTypes : List TypeRef
     , expressions : List Expr
     , calls : List ( Name, List Expr )
     , groups : List Int
@@ -176,6 +182,8 @@ type alias State =
     , lets : List LetLayout
     , cases : List CaseLayout
     , typeDecl : Maybe TypeDecl
+    , types : List TypeRef
+    , typeFrames : List ( TypeRef, List TypeRef )
     , customTypes : List CustomType
     , bodyStart : Int
     }
@@ -189,7 +197,7 @@ initial =
     , signatures = []
     , name = { text = "", span = { start = 0, end = 0 } }
     , params = []
-    , arity = 0
+    , signatureTypes = []
     , expressions = []
     , calls = []
     , groups = []
@@ -197,6 +205,8 @@ initial =
     , lets = []
     , cases = []
     , typeDecl = Nothing
+    , types = []
+    , typeFrames = []
     , customTypes = []
     , bodyStart = 0
     }
@@ -384,6 +394,14 @@ action source lines event value offset state =
 
                 Nothing ->
                     Err "Missing type declaration"
+
+        popType consume =
+            case state.types of
+                ref :: rest ->
+                    consume ref |> Result.map (\updated -> { updated | types = rest })
+
+                [] ->
+                    Err "Missing type expression"
     in
     case event of
         "exportAll" ->
@@ -393,32 +411,57 @@ action source lines event value offset state =
             Ok { state | exports = name :: state.exports }
 
         "name" ->
-            Ok { state | name = name, params = [], arity = 0 }
+            Ok { state | name = name, params = [], signatureTypes = [] }
 
         "param" ->
             Ok { state | params = name :: state.params }
 
-        "arrow" ->
-            Ok { state | arity = state.arity + 1 }
+        "simpleType" ->
+            Ok { state | types = TypeRef name [] :: state.types }
+
+        "typeRefStart" ->
+            popType (\ref -> Ok { state | typeFrames = ( ref, [] ) :: state.typeFrames })
+
+        "typeArg" ->
+            case state.typeFrames of
+                ( ref, args ) :: rest ->
+                    popType (\arg -> Ok { state | typeFrames = ( ref, arg :: args ) :: rest })
+
+                [] ->
+                    Err "Missing type application"
+
+        "typeRefEnd" ->
+            case state.typeFrames of
+                ( TypeRef head previous, args ) :: rest ->
+                    Ok { state | typeFrames = rest, types = TypeRef head (previous ++ List.reverse args) :: state.types }
+
+                [] ->
+                    Err "Missing type application"
+
+        "topType" ->
+            popType (\ref -> Ok { state | signatureTypes = ref :: state.signatureTypes })
 
         "signature" ->
-            Ok { state | signatures = ( state.name, state.arity ) :: state.signatures }
+            Ok { state | signatures = ( state.name, List.reverse state.signatureTypes ) :: state.signatures }
 
         "typeName" ->
-            Ok { state | typeDecl = Just { name = name, pending = Nothing, variants = [] } }
+            Ok { state | typeDecl = Just { name = name, params = [], pending = Nothing, variants = [] } }
+
+        "typeParam" ->
+            updateType (\decl -> Ok { decl | params = name :: decl.params })
 
         "variantName" ->
-            updateType (\decl -> Ok { decl | pending = Just { name = name, hasPayload = False } })
+            updateType (\decl -> Ok { decl | pending = Just { name = name, fields = [] } })
 
-        "variantPayload" ->
-            updateType (\decl -> Ok { decl | pending = Maybe.map (\variant -> { variant | hasPayload = True }) decl.pending })
+        "variantField" ->
+            popType (\ref -> updateType (\decl -> Ok { decl | pending = Maybe.map (\variant -> { variant | fields = ref :: variant.fields }) decl.pending }))
 
         "variantEnd" ->
             updateType
                 (\decl ->
                     case decl.pending of
                         Just variant ->
-                            Ok { decl | pending = Nothing, variants = variant :: decl.variants }
+                            Ok { decl | pending = Nothing, variants = { variant | fields = List.reverse variant.fields } :: decl.variants }
 
                         Nothing ->
                             Err "Missing constructor name"
@@ -427,7 +470,7 @@ action source lines event value offset state =
         "typeEnd" ->
             case state.typeDecl of
                 Just decl ->
-                    Ok { state | typeDecl = Nothing, customTypes = { name = decl.name, variants = List.reverse decl.variants } :: state.customTypes }
+                    Ok { state | typeDecl = Nothing, customTypes = { name = decl.name, params = List.reverse decl.params, variants = List.reverse decl.variants } :: state.customTypes }
 
                 Nothing ->
                     Err "Missing type declaration"
@@ -519,7 +562,7 @@ action source lines event value offset state =
                     , afterIn = offset
                     , pending = Nothing
                     , params = []
-                    , arity = 0
+                    , signatureTypes = []
                     , signatures = []
                     , bindings = []
                     }
@@ -527,17 +570,17 @@ action source lines event value offset state =
             Ok { state | lets = layout :: state.lets }
 
         "localName" ->
-            updateLet (\layout -> { layout | pending = Just name, params = [], arity = 0, bindingColumn = token.start - startOfLine lines token.start })
+            updateLet (\layout -> { layout | pending = Just name, params = [], signatureTypes = [], bindingColumn = token.start - startOfLine lines token.start })
 
-        "localArrow" ->
-            updateLet (\layout -> { layout | arity = layout.arity + 1 })
+        "localType" ->
+            popType (\ref -> updateLet (\layout -> { layout | signatureTypes = ref :: layout.signatureTypes }))
 
         "localSignatureEnd" ->
             case state.lets of
                 ({ pending } as layout) :: rest ->
                     case pending of
                         Just signatureName ->
-                            Ok { state | lets = { layout | pending = Nothing, signatures = ( signatureName, layout.arity ) :: layout.signatures, bindingEnd = offset } :: rest }
+                            Ok { state | lets = { layout | pending = Nothing, signatures = ( signatureName, List.reverse layout.signatureTypes ) :: layout.signatures, bindingEnd = offset } :: rest }
 
                         Nothing ->
                             Err "Missing local annotation name"
@@ -589,7 +632,7 @@ action source lines event value offset state =
                     , bodyStart = offset
                     , armEnd = offset
                     , pending = Nothing
-                    , field = NoField
+                    , fields = []
                     , arms = []
                     }
             in
@@ -599,13 +642,13 @@ action source lines event value offset state =
             updateCase (\layout -> { layout | afterOf = offset })
 
         "armStart" ->
-            updateCase (\layout -> { layout | pending = Just name, field = NoField, armColumn = token.start - startOfLine lines token.start })
+            updateCase (\layout -> { layout | pending = Just name, fields = [], armColumn = token.start - startOfLine lines token.start })
 
         "armBinder" ->
-            updateCase (\layout -> { layout | field = BindField name })
+            updateCase (\layout -> { layout | fields = BindField name :: layout.fields })
 
         "armIgnore" ->
-            updateCase (\layout -> { layout | field = IgnoreField })
+            updateCase (\layout -> { layout | fields = IgnoreField :: layout.fields })
 
         "armBodyStart" ->
             updateCase (\layout -> { layout | bodyStart = offset })
@@ -617,7 +660,7 @@ action source lines event value offset state =
                         Just constructor ->
                             Ok
                                 { state
-                                    | cases = { layout | pending = Nothing, arms = { constructor = constructor, field = layout.field, body = body } :: layout.arms, armEnd = offset } :: cases
+                                    | cases = { layout | pending = Nothing, arms = { constructor = constructor, fields = List.reverse layout.fields, body = body } :: layout.arms, armEnd = offset } :: cases
                                     , expressions = rest
                                 }
 
@@ -671,9 +714,6 @@ action source lines event value offset state =
         "expectedOperand" ->
             Err "Expected an expression after the operator"
 
-        "expectedInt" ->
-            Err "Only Int and Int -> Int signatures are supported"
-
         "expectedCondition" ->
             Err "Expected an expression after 'if'"
 
@@ -726,13 +766,13 @@ action source lines event value offset state =
             Err "Expected a capitalized custom type name"
 
         "expectedTypeEquals" ->
-            Err "Expected '=' after the type name; type parameters are not supported"
+            Err "Expected '=' after the type name and parameters"
 
         "expectedVariant" ->
             Err "Expected a capitalized constructor name"
 
-        "unsupportedField" ->
-            Err "A constructor can have at most one field of type Int"
+        "expectedSignatureType" ->
+            Err "Expected Int, Bool, or a custom type name"
 
         "expectedScrutinee" ->
             Err "Expected an expression after 'case'"
@@ -759,7 +799,7 @@ action source lines event value offset state =
             Err "Unexpected token; expected the end of the declaration"
 
         "expectedDeclaration" ->
-            Err "Expected a top-level function, Int signature, or custom type"
+            Err "Expected a top-level function, type signature, or custom type"
 
         _ ->
             Err ("Unknown grammar action: " ++ event)

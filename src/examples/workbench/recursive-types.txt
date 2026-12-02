@@ -1,0 +1,30 @@
+module Demo.RecursiveTypes exposing (evaluate)
+
+type Expr
+    = Literal Int
+    | Add Expr Expr
+    | Scale Int Expr
+
+
+-- Try evaluate(10, 11): 2 * (10 + 11) = 42.
+evaluate : Int -> Int -> Int
+evaluate first second =
+    eval (build first second)
+
+
+build : Int -> Int -> Expr
+build first second =
+    Scale 2 (Add (Literal first) (Literal second))
+
+
+eval : Expr -> Int
+eval expr =
+    case expr of
+        Literal value ->
+            value
+
+        Add left right ->
+            eval left + eval right
+
+        Scale factor child ->
+            factor * eval child

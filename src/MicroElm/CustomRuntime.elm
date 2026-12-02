@@ -1,7 +1,7 @@
-module MicroElm.CustomRuntime exposing (attach, loadPayload, loadTag)
+module MicroElm.CustomRuntime exposing (attach, loadField, loadTag)
 
-{-| Custom values are private pointers to an eight-byte `{ tag, payload }`
-record. The arena is shared by internal calls but reset at every host entry
+{-| Custom values are private pointers to a tag followed by zero or more
+32-bit fields. The arena is shared by internal calls but reset at every host entry
 point. No pointer crosses the exported Int-only ABI.
 -}
 
@@ -15,15 +15,18 @@ type alias Entry =
     { name : String, function : Int, arity : Int }
 
 
-attach : Int -> List Entry -> Core.Module -> Core.Module
-attach allocatorIndex entries mod =
+attach : Int -> List { tag : Int, arity : Int } -> List Entry -> Core.Module -> Core.Module
+attach allocatorIndex constructors entries mod =
     let
+        constructorFunctions =
+            List.indexedMap (\offset -> construct allocatorIndex (allocatorIndex + 1 + offset)) constructors
+
         wrappers =
-            List.indexedMap (\offset -> wrap (allocatorIndex + 1 + offset)) entries
+            List.indexedMap (\offset -> wrap (allocatorIndex + 1 + List.length constructors + offset)) entries
     in
     { mod
-        | types = mod.types ++ [ signature 2 ] ++ List.map (.arity >> signature) entries
-        , functions = mod.functions ++ [ allocator allocatorIndex ] ++ List.map Tuple.first wrappers
+        | types = mod.types ++ [ signature 1 ] ++ List.map (.arity >> signature) constructors ++ List.map (.arity >> signature) entries
+        , functions = mod.functions ++ [ allocator allocatorIndex ] ++ constructorFunctions ++ List.map Tuple.first wrappers
         , exports = List.map Tuple.second wrappers
         , memories = [ Type.Limits32 { minimum = 1, maximum = Just 256 } ]
         , globals = [ { globalType = { value = Type.I32, mutable = True }, initializer = [ I32Const 0 ] } ]
@@ -45,29 +48,48 @@ wrap index entry =
     )
 
 
-allocator : Int -> Core.Function
-allocator index =
+construct : Int -> Int -> { tag : Int, arity : Int } -> Core.Function
+construct allocatorIndex index { tag, arity } =
+    let
+        store slot =
+            [ LocalGet arity, LocalGet slot, I32Store (field (4 * (slot + 1))) ]
+    in
     { typeIndex = index
     , locals = [ Type.I32 ]
     , body =
+        [ I32Const (4 * (arity + 1)), Call allocatorIndex, LocalTee arity, I32Const tag, I32Store (field 0) ]
+            ++ List.concatMap store (List.range 0 (arity - 1))
+            ++ [ LocalGet arity ]
+    }
+
+
+allocator : Int -> Core.Function
+allocator index =
+    { typeIndex = index
+    , locals = [ Type.I32, Type.I32, Type.I32 ]
+    , body =
         [ GlobalGet 0
-        , LocalTee 2
-        , I32Const 8
-        , I32Add
-        , GlobalSet 0
-        , GlobalGet 0
-        , MemorySize 0
-        , I32Const 16
-        , I32Shl
-        , I32GtU
-        , If Type.EmptyBlock [ I32Const 1, MemoryGrow 0, I32Const -1, I32Eq, If Type.EmptyBlock [ Unreachable ] [] ] []
-        , LocalGet 2
+        , LocalTee 1
         , LocalGet 0
-        , I32Store (field 0)
+        , I32Add
+        , LocalTee 2
+        , I32Const (256 * 65536)
+        , I32GtU
+        , If Type.EmptyBlock [ Unreachable ] []
         , LocalGet 2
+        , I32Const 65535
+        , I32Add
+        , I32Const 16
+        , I32ShrU
+        , LocalTee 3
+        , MemorySize 0
+        , I32GtU
+        , If Type.EmptyBlock
+            [ LocalGet 3, MemorySize 0, I32Sub, MemoryGrow 0, I32Const -1, I32Eq, If Type.EmptyBlock [ Unreachable ] [] ]
+            []
+        , LocalGet 2
+        , GlobalSet 0
         , LocalGet 1
-        , I32Store (field 4)
-        , LocalGet 2
         ]
     }
 
@@ -82,6 +104,6 @@ loadTag =
     I32Load (field 0)
 
 
-loadPayload : Instruction
-loadPayload =
-    I32Load (field 4)
+loadField : Int -> Instruction
+loadField index =
+    I32Load (field (4 * (index + 1)))

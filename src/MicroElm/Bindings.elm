@@ -121,12 +121,16 @@ references bound expr found =
         Case subject arms ->
             let
                 visit arm names =
-                    case arm.field of
-                        BindField name ->
-                            references (Set.insert name.text bound) arm.body names
+                    let
+                        bind field scope =
+                            case field of
+                                BindField name ->
+                                    Set.insert name.text scope
 
-                        _ ->
-                            references bound arm.body names
+                                IgnoreField ->
+                                    scope
+                    in
+                    references (List.foldl bind bound arm.fields) arm.body names
             in
             List.foldl visit (references bound subject found) arms
 

@@ -1,0 +1,30 @@
+module Demo.PolymorphicFunctions exposing (totalLengths)
+
+type Chain a
+    = End
+    | Link a (Chain a)
+
+
+type Expr
+    = Literal Int
+    | Add Expr Expr
+
+
+-- The same private helper counts two integers and one expression.
+totalLengths : Int -> Int -> Int
+totalLengths first second =
+    let
+        integers = Link first (Link second End)
+        expressions = Link (Add (Literal first) (Literal second)) End
+    in
+    length integers + length expressions
+
+
+length : Chain a -> Int
+length chain =
+    case chain of
+        End ->
+            0
+
+        Link _ rest ->
+            1 + length rest
