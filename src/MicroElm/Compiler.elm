@@ -2703,22 +2703,50 @@ initializeValue functions annotated binding setup =
 initializeFunction : Functions -> Maybe Signature -> Binding -> LetSetup -> Result Error LetSetup
 initializeFunction functions annotated binding setup =
     let
+        references =
+            Bindings.free binding.params binding.value
+    in
+    case ( annotated, List.filter (\name -> name.text == binding.name.text) references |> List.head ) of
+        ( Nothing, Just reference ) ->
+            Infer.recursive (localInference functions setup.scope) binding
+                |> Result.fromMaybe (at reference.span ("Recursive local function needs a type annotation: " ++ reference.text))
+                |> Result.andThen (\signature -> lowerLocalFunction functions (Just signature) binding references setup)
+
+        _ ->
+            lowerLocalFunction functions annotated binding references setup
+
+
+localInference : Functions -> Scope -> Infer.Environment
+localInference functions scope =
+    { locals =
+        Dict.union
+            (Dict.map (\_ local -> local.kind) scope.locals)
+            (Dict.map (\_ local -> Function local.params local.kind) scope.localFunctions)
+    , global =
+        \name ->
+            resolveGlobal functions scope.dataContext name
+                |> Result.toMaybe
+                |> Maybe.map (\target -> { params = target.params, result = target.kind })
+    , constructor =
+        \name ->
+            Dict.get name.text scope.dataContext.constructors
+                |> Maybe.map
+                    (\constructor ->
+                        { params = constructor.fields
+                        , result = Custom constructor.owner (List.map Parameter constructor.params)
+                        }
+                    )
+    }
+
+
+lowerLocalFunction : Functions -> Maybe Signature -> Binding -> List Name -> LetSetup -> Result Error LetSetup
+lowerLocalFunction functions annotated binding references setup =
+    let
         outer =
             setup.scope
 
-        references =
-            Bindings.free binding.params binding.value
-
         captures =
             captureNames outer references
-
-        checkRecursion =
-            case ( annotated, List.filter (\name -> name.text == binding.name.text) references |> List.head ) of
-                ( Nothing, Just reference ) ->
-                    Err (at reference.span ("Recursive local function needs a type annotation: " ++ reference.text))
-
-                _ ->
-                    Ok ()
 
         captureCount =
             List.length captures
@@ -2771,8 +2799,7 @@ initializeFunction functions annotated binding setup =
             Err (at binding.name.span "Missing index for local function")
 
         Just index ->
-            checkRecursion
-                |> Result.andThen (\_ -> Result.map2 Dict.union explicitParams captureParams)
+            Result.map2 Dict.union explicitParams captureParams
                 |> Result.andThen (lowerBody index)
                 |> Result.map
                     (\body ->

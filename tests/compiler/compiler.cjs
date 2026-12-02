@@ -2130,7 +2130,51 @@ test('rejects duplicate, shadowed, cyclic and out-of-scope local names', async (
     assert.match(missingIn.error?.message, /Expected 'in'/);
 });
 
-test('rejects arity errors, unannotated recursion, and out-of-scope local calls with a source span', async () => {
+test('local recursion infers nested patterns and preserves the enclosing callback state type', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+type Part = Byte Int | Nested Chunk
+type Chunk = Chunk (List Part)
+
+fold : (Int -> state -> state) -> state -> List (List Part) -> state
+fold add initial items =
+    let
+        walk lists state =
+            case lists of
+                [] -> state
+                [] :: rest -> walk rest state
+                ((Byte n) :: parts) :: rest -> walk (parts :: rest) (add n state)
+                ((Nested (Chunk child)) :: parts) :: rest -> walk (child :: parts :: rest) state
+    in
+    walk items initial
+
+digits n total = total * 10 + n
+positive n valid = n > 0 && valid
+
+answer n =
+    let
+        parts = [ [], [ Byte n, Nested (Chunk [ Byte 2 ]) ] ]
+    in
+    if fold positive True parts then fold digits 0 parts else -1
+`);
+    assert.deepEqual([4, 8, 0].map(exports.answer), [42, 82, -1]);
+});
+
+test('local recursive inference does not specialize captured rigid type variables', async () => {
+    const { error } = await compile(`module Demo exposing (answer)
+fold : (Int -> state -> state) -> state -> Int -> state
+fold add initial count =
+    let
+        walk n state =
+            if n == 0 then add n state else walk (n - 1) 42
+    in
+    walk count initial
+answer = 0
+`);
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Recursive local function needs a type annotation: walk/);
+});
+
+test('rejects arity errors, underconstrained recursion, and out-of-scope local calls with a source span', async () => {
     const header = 'module Demo exposing (..)\n';
     for (const [body, startOf, token, message] of [
         ['answer = let helper a b = a + b in helper 1 2 3', 'helper 1', 'helper', 'expects 2 argument(s), got 3'],

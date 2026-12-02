@@ -1,8 +1,8 @@
-module MicroElm.Infer exposing (Signature, signature)
+module MicroElm.Infer exposing (Environment, Signature, recursive, signature)
 
 import Dict exposing (Dict)
 import MicroElm.Kind as Kind exposing (Kind(..))
-import MicroElm.Parser exposing (Definition, Expr, Expression(..), Name, Operator(..))
+import MicroElm.Parser exposing (Binding, Definition, Expr, Expression(..), Name, Operator(..), Pattern(..))
 import Set
 
 
@@ -19,7 +19,7 @@ type alias Infer a =
 
 
 type alias Environment =
-    { params : Dict String Kind, global : Name -> Maybe Signature }
+    { locals : Dict String Kind, global : Name -> Maybe Signature, constructor : Name -> Maybe Signature }
 
 
 {-| Infer a signature in a fresh context. Unsolved variables become the parameters
@@ -32,8 +32,9 @@ signature global definition =
             (\( params, state ) ->
                 let
                     environment =
-                        { params = Dict.fromList (List.map2 (\name kind -> ( name.text, kind )) definition.params params)
+                        { locals = parameterBindings definition.params params
                         , global = global
+                        , constructor = always Nothing
                         }
                 in
                 infer environment definition.body state
@@ -42,6 +43,46 @@ signature global definition =
                             { params = List.map (normalize solved) params, result = normalize solved body }
                         )
             )
+
+
+recursive : Environment -> Binding -> Maybe Signature
+recursive outer binding =
+    let
+        solve params =
+            fresh
+                |> andThen
+                    (\result ->
+                        let
+                            locals =
+                                Dict.insert binding.name.text (Function params result) (parameterBindings binding.params params)
+
+                            env =
+                                { outer | locals = Dict.union locals outer.locals }
+                        in
+                        infer env binding.value
+                            |> andThen (unify result)
+                            |> andThen
+                                (\_ state ->
+                                    let
+                                        solved =
+                                            { params = List.map (normalize state) params, result = normalize state result }
+                                    in
+                                    -- shortcut: generalize recursive signatures only after captured types can be tracked.
+                                    if List.all Kind.isResolved (solved.result :: solved.params) then
+                                        succeed solved state
+
+                                    else
+                                        Nothing
+                                )
+                    )
+    in
+    (collect (always fresh) binding.params |> andThen solve) { next = 0, solutions = Dict.empty }
+        |> Maybe.map Tuple.first
+
+
+parameterBindings : List Name -> List Kind -> Dict String Kind
+parameterBindings names params =
+    List.map2 (\name kind -> ( name.text, kind )) names params |> Dict.fromList
 
 
 infer : Environment -> Expr -> Infer Kind
@@ -60,13 +101,9 @@ infer env expr =
             succeed Character
 
         Apply name args ->
-            case Dict.get name.text env.params of
+            case Dict.get name.text env.locals of
                 Just param ->
-                    if List.isEmpty args then
-                        succeed param
-
-                    else
-                        fail
+                    inferApplied env param args
 
                 Nothing ->
                     case ( String.startsWith "." name.text, args ) of
@@ -135,9 +172,61 @@ infer env expr =
         FieldAccess base field ->
             inferField env base field.text
 
-        -- shortcut: the first pass does not infer case, let, or record updates.
-        -- Keep their existing checking rules until inference handles their scopes and constraints.
+        Case subject arms ->
+            infer env subject
+                |> andThen
+                    (\kind ->
+                        fresh
+                            |> andThen
+                                (\result ->
+                                    collect
+                                        (\arm ->
+                                            inferPattern env kind arm.pattern
+                                                |> andThen (\locals -> infer { env | locals = Dict.union locals env.locals } arm.body)
+                                                |> andThen (unify result)
+                                        )
+                                        arms
+                                        |> andThen (\_ -> succeed result)
+                                )
+                    )
+
+        -- shortcut: let, record updates, and standalone lambdas still require checking context.
         _ ->
+            fail
+
+
+inferPattern : Environment -> Kind -> Pattern -> Infer (Dict String Kind)
+inferPattern env kind pattern =
+    case pattern of
+        Ignore _ ->
+            succeed Dict.empty
+
+        Bind name ->
+            succeed (Dict.singleton name.text kind)
+
+        Alias inner name ->
+            inferPattern env kind inner
+                |> andThen (Dict.insert name.text kind >> succeed)
+
+        Match name fields ->
+            case env.constructor name of
+                Just target ->
+                    if List.length target.params == List.length fields then
+                        instantiateSignature target
+                            |> andThen
+                                (\signature_ ->
+                                    unify kind signature_.result
+                                        |> andThen (\_ -> collect (\( fieldKind, child ) -> inferPattern env fieldKind child) (List.map2 Tuple.pair signature_.params fields))
+                                        |> andThen (List.foldl Dict.union Dict.empty >> succeed)
+                                )
+
+                    else
+                        fail
+
+                Nothing ->
+                    fail
+
+        RecordPattern _ _ ->
             fail
 
 
@@ -157,35 +246,61 @@ inferField env base field =
 
 inferCall : Environment -> Signature -> List Expr -> Infer Kind
 inferCall env target args =
-    if List.length args > List.length target.params || (List.isEmpty args && not (List.isEmpty target.params)) then
+    if List.isEmpty args && not (List.isEmpty target.params) then
         fail
 
     else
-        let
-            names =
-                List.foldl (Kind.parameters >> Set.union) Set.empty (target.result :: target.params) |> Set.toList
+        instantiateSignature target
+            |> andThen (\instance -> applySignature env instance args)
 
-            check ( template, arg ) =
-                infer env arg |> andThen (unify template)
-        in
-        collect (always fresh) names
-            |> andThen
-                (\variables ->
-                    let
-                        instantiate =
-                            Kind.instantiate (Dict.fromList (List.map2 Tuple.pair names variables))
-                    in
-                    collect check (List.map2 Tuple.pair (List.map instantiate target.params) args)
-                        |> andThen
-                            (\_ ->
-                                case List.drop (List.length args) target.params of
-                                    [] ->
-                                        succeed (instantiate target.result)
 
-                                    remaining ->
-                                        succeed (Function (List.map instantiate remaining) (instantiate target.result))
-                            )
-                )
+instantiateSignature : Signature -> Infer Signature
+instantiateSignature target =
+    let
+        names =
+            List.foldl (Kind.parameters >> Set.union) Set.empty (target.result :: target.params) |> Set.toList
+    in
+    collect (always fresh) names
+        |> andThen
+            (\variables ->
+                let
+                    instantiate =
+                        Kind.instantiate (Dict.fromList (List.map2 Tuple.pair names variables))
+                in
+                succeed { params = List.map instantiate target.params, result = instantiate target.result }
+            )
+
+
+inferApplied : Environment -> Kind -> List Expr -> Infer Kind
+inferApplied env kind args state =
+    if List.isEmpty args then
+        succeed kind state
+
+    else
+        case normalize state kind of
+            Function params result ->
+                applySignature env { params = params, result = result } args state
+
+            _ ->
+                Nothing
+
+
+applySignature : Environment -> Signature -> List Expr -> Infer Kind
+applySignature env target args =
+    let
+        check ( template, arg ) =
+            infer env arg |> andThen (unify template)
+    in
+    collect check (List.map2 Tuple.pair target.params args)
+        |> andThen
+            (\_ ->
+                case List.drop (List.length args) target.params of
+                    [] ->
+                        inferApplied env target.result (List.drop (List.length target.params) args)
+
+                    remaining ->
+                        succeed (Function remaining target.result)
+            )
 
 
 normalize : State -> Kind -> Kind
