@@ -28,8 +28,6 @@ answer =
 - For exact `i64`, `f64`, and `u64` values, use `{ high, low }` with two unsigned 32-bit words. `F32Const` and `F64Const` take raw IEEE bit patterns. `V128Const` takes 16 bytes in wire order. Memarg alignment is a base-two exponent, not a byte count.
 - The encoder checks binary operand sizes and ranges, but does not check stack types or resolve references. The compiler must build a valid module. There is no decoder or WAT printer for this AST.
 
-The original `Wasm.Module`, `Wasm.Instruction`, and `Wasm.Encode` remain in place for the existing playground versions, which have not migrated to `Wasm.Core`.
-
 ## Checks
 
 - `make test-wasm` (Elm 0.19.1, Node 24): compiles the encoder with `--optimize`, checks wire bytes, and instantiates and runs sample modules.

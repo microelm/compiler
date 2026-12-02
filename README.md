@@ -6,7 +6,7 @@ MicroElm is an experimental Elm-to-WebAssembly compiler, implemented in Elm. The
 
 Run `direnv allow` once to load the pinned Nix development shell (Elm 0.19.1, Node 24, Python 3, and GNU Make). Without direnv, use `nix develop`; the same tools also work if installed manually.
 
-Run `make run` and open <http://127.0.0.1:8888/>. Choose an example, click **Compile to Wasm**, and call its exports. Arguments and results are signed 32-bit integers. The workbench shows parse locations and compiler errors, lets you jump to the offending source, and offers the `.wasm` binary for download. The legacy PEG editor is still available at `playground.html`.
+Run `make run` and open <http://127.0.0.1:8888/>. Choose an example, click **Compile to Wasm**, and call its exports. Arguments and results are signed 32-bit integers. The workbench shows parse locations and compiler errors, lets you jump to the offending source, and offers the `.wasm` binary for download.
 
 `make build` produces a static site in `build.nosync/`. `make test-compiler test-wasm` (Node 24) exercises the PEG engine, compiles source examples, and calls the resulting Wasm exports.
 
