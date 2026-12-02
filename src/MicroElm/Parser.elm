@@ -121,6 +121,7 @@ type Operator
     | Subtract
     | Multiply
     | Divide
+    | Append
     | And
     | Or
     | Equal
@@ -196,10 +197,10 @@ LocalParam    <- <Name> {localParam} / Destructured {localParamPattern}
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (H '||' H (LogicalOr / {expectedOperand}) {logicalOr})?
 LogicalAnd    <- Comparison (H '&&' H (LogicalAnd / {expectedOperand}) {logicalAnd})?
-Comparison    <- Cons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !'|' H Compared {less} / '>' H Compared {greater} ))?
-Compared      <- Cons / {expectedOperand}
-Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
-Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
+Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !'|' H Compared {less} / '>' H Compared {greater} ))?
+Compared      <- AppendOrCons / {expectedOperand}
+AppendOrCons  <- Sum (H ('::' H (AppendOrCons / {expectedListExpr}) {exprCons} / '++' H (AppendOrCons / {expectedOperand}) {append}))?
+Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
 Product       <- Value (H ('*' H (Value / {expectedOperand}) {multiply} / '//' H (Value / {expectedOperand}) {divide}))*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Qualified     <- ModuleName '.' Name
@@ -1310,6 +1311,9 @@ action source lines event value offset state =
 
         "divide" ->
             binary Divide state
+
+        "append" ->
+            binary Append state
 
         "logicalAnd" ->
             binary And state

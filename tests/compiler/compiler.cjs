@@ -409,6 +409,44 @@ codes = Char.toCode '🚀' + Char.toCode '\u{1F680}' + Char.toCode '\'' + Char.t
     assert.equal(instance.exports.codes(), 2 * 0x1F680 + 39 + 92 + 9);
 });
 
+test('string append joins dynamic UTF-16 values, including across arena growth', async () => {
+    const { exports } = await instantiate(`module Demo exposing (join, grow)
+join n = String.length (choose n ++ "" ++ ("🚀" ++ choose (n + 1)))
+grow n = String.length (repeat n)
+
+choose n =
+    if n == 0 then "" else "élm"
+
+double text = text ++ text
+
+repeat : Int -> String
+repeat count =
+    if count == 0 then "🚀" else double (repeat (count - 1))
+`);
+    assert.deepEqual([-1, 0, 1].map(exports.join), [5, 5, 8]);
+    assert.equal(exports.grow(14), 32768);
+    assert.equal(exports.grow(0), 2);
+});
+
+test('string append shares right-associative precedence with cons and rejects non-strings', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    const { exports } = await instantiate(header + `answer =
+    case ("a" ++ "b") :: [] of
+        head :: _ -> String.length head
+        [] -> 0
+`);
+    assert.equal(exports.answer(), 2);
+    for (const [body, operand] of [
+        ['String.length ("a" ++ "b" :: [])', '"b" :: []'],
+        ['String.length ("a" ++ (40 + 2))', '(40 + 2)'],
+    ]) {
+        const source = header + 'answer = ' + body;
+        const { error } = await compile(source);
+        assert.equal(error?.stage, 'Compile', JSON.stringify(error));
+        assert.equal(source.slice(error.offset, error.endOffset), operand);
+    }
+});
+
 test('the unchanged vendored Peg.Rule module constructs and matches rules in Wasm', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../deps/elm-peg/src/Peg/Rule.elm'), 'utf8');
     const artifact = await compile(`module Demo exposing (score)
@@ -550,6 +588,9 @@ test('Basics operators require the upstream core declarations and still type-che
     const badKernel = await compile(source, listCore, preludeCore, changeBasics('Elm.Kernel.Basics.idiv', 'Elm.Kernel.Basics.add'));
     assert.equal(badKernel.error?.stage, 'Core');
     assert.match(badKernel.error.message, /idiv to use Elm.Kernel.Basics.idiv/);
+    const badAppend = await compile(source, listCore, preludeCore, changeBasics('Elm.Kernel.Utils.append', 'Elm.Kernel.Utils.eq'));
+    assert.equal(badAppend.error?.stage, 'Core');
+    assert.match(badAppend.error.message, /append to use Elm.Kernel.Utils.append/);
 
     const mismatch = await compile('module Demo exposing (answer)\nanswer = if False && 1 then 0 else 42');
     assert.equal(mismatch.error?.stage, 'Compile');

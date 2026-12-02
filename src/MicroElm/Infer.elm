@@ -103,6 +103,9 @@ infer env expr =
                         Divide ->
                             ( Integer, Integer )
 
+                        Append ->
+                            ( Text, Text )
+
                         _ ->
                             ( Integer, Boolean )
             in

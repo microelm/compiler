@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (attach, loadField, loadTag, storeField, storeTag, stringLiteral)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, loadField, loadTag, storeField, storeTag, stringLiteral)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 32-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -96,6 +96,51 @@ stringLiteral allocatorIndex slot value =
     [ I32Const (4 * (length + 1)), Call allocatorIndex, LocalTee slot, I32Const length, storeTag ]
         ++ List.concat (List.indexedMap store words)
         ++ [ LocalGet slot ]
+
+
+{-| Consume two string pointers and allocate a string with both UTF-16 payloads.
+-}
+appendStrings : Int -> Int -> List Instruction
+appendStrings allocatorIndex slot =
+    let
+        left =
+            slot
+
+        right =
+            slot + 1
+
+        leftBytes =
+            slot + 2
+
+        rightBytes =
+            slot + 3
+
+        result =
+            slot + 4
+
+        payload pointer =
+            [ LocalGet pointer, I32Const 4, I32Add ]
+
+        byteLength pointer length =
+            [ LocalGet pointer, loadTag, I32Const 2, I32Shl, LocalSet length ]
+
+        totalBytes =
+            [ LocalGet leftBytes, LocalGet rightBytes, I32Add ]
+    in
+    [ LocalSet right, LocalSet left ]
+        ++ byteLength left leftBytes
+        ++ byteLength right rightBytes
+        ++ totalBytes
+        ++ [ I32Const 4, I32Add, Call allocatorIndex, LocalTee result ]
+        ++ totalBytes
+        ++ [ I32Const 2, I32ShrU, storeTag ]
+        ++ payload result
+        ++ payload left
+        ++ [ LocalGet leftBytes, MemoryCopy 0 0 ]
+        ++ payload result
+        ++ [ LocalGet leftBytes, I32Add ]
+        ++ payload right
+        ++ [ LocalGet rightBytes, MemoryCopy 0 0, LocalGet result ]
 
 
 allocator : Int -> Core.Function

@@ -237,7 +237,15 @@ readBasics source =
     if String.startsWith "module Basics exposing" header then
         traverse check [ ( "//", [ "left", "7" ], "idiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
             |> Result.andThen (traverse checkKernel)
-            |> Result.andThen (\_ -> verifyPipeDefinitions)
+            |> Result.andThen (\_ -> check ( "++", [ "right", "5" ], "append" ))
+            |> Result.andThen
+                (\target ->
+                    if usesKernel "Utils" target source then
+                        verifyPipeDefinitions
+
+                    else
+                        Err { message = "Expected append to use Elm.Kernel.Utils.append" }
+                )
 
     else
         Err { message = "Expected the upstream Basics module" }
@@ -2823,6 +2831,23 @@ lowerBinary functions scope span operator left right =
             else
                 Err (at span (symbol ++ " requires a Basics import in Prelude.elm"))
 
+        append () =
+            let
+                finish a b =
+                    let
+                        value =
+                            combine Text
+                                (\first second -> first ++ second ++ CustomRuntime.appendStrings scope.dataContext.allocatorIndex scope.nextSlot)
+                                a
+                                b
+                    in
+                    { value | localLimit = max value.localLimit (scope.nextSlot + 5) }
+            in
+            -- shortcut: support String only until the encoder needs List append or appendable inference.
+            Result.map2 finish
+                (lowerAs Text functions scope left)
+                (lowerAs Text functions scope right)
+
         logical shortValue () =
             let
                 code a b =
@@ -2882,6 +2907,9 @@ lowerBinary functions scope span operator left right =
 
         Divide ->
             fromBasics "//" divide
+
+        Append ->
+            fromBasics "++" append
 
         And ->
             fromBasics "&&" (logical False)
