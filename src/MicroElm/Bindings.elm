@@ -131,6 +131,9 @@ references bound expr found =
                 )
                 args
 
+        Invoke callee args ->
+            List.foldl (references bound) (references bound callee found) args
+
         Lambda _ params body ->
             references (bindNames params bound) body found
 
@@ -210,6 +213,9 @@ localFunctionOffsets expr found =
 
         Apply _ args ->
             List.foldl localFunctionOffsets found args
+
+        Invoke callee args ->
+            List.foldl localFunctionOffsets (localFunctionOffsets callee found) args
 
         Lambda marker _ body ->
             localFunctionOffsets body (marker.span.start :: found)

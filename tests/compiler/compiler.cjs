@@ -1612,6 +1612,34 @@ answer = 42
     assert.equal(instance.exports.answer(), 42);
 });
 
+test('function-valued fields and grouped expressions can be called directly', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+type alias Callbacks = { decode : Int -> Int -> Int }
+
+build : Int -> Callbacks
+build offset =
+    let
+        decode a b = a * 10 + b + offset
+    in
+    { decode = decode }
+
+answer n =
+    let
+        callbacks = build n
+        partial = callbacks.decode 4
+    in
+    if callbacks.decode 4 2 == (callbacks.decode) 4 2 then
+        partial 2
+    else
+        -1
+`);
+    assert.deepEqual([0, 5].map(exports.answer), [42, 47]);
+    const { error } = await compile('module Demo exposing (answer)\nanswer = ({ field = 1 }).field 2');
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Expected a returned function to apply/);
+});
+
 test('trailing signature arrows describe returned functions callable in the same expression', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 make : Int -> Int -> Int

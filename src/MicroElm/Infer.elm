@@ -129,6 +129,9 @@ infer env expr =
                                 Nothing ->
                                     fail
 
+        Invoke callee args ->
+            infer env callee |> andThen (\kind -> inferApplied env kind args)
+
         Binary operator left right ->
             let
                 ( operand, result ) =

@@ -1764,6 +1764,10 @@ lowerWithExpected expected functions scope expr =
                         else
                             direct ()
 
+        Invoke callee args ->
+            lowerExpr functions scope callee
+                |> Result.andThen (applyReturned expected functions scope { text = "function expression", span = callee.span } args)
+
         Lambda marker params body ->
             lowerLambda expected functions scope marker params body
 

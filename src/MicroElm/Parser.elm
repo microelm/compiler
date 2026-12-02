@@ -76,6 +76,7 @@ type Expression
     | StringLiteral String
     | CharLiteral Char
     | Apply Name (List Expr)
+    | Invoke Expr (List Expr)
     | Lambda Name (List Name) Expr
     | RecordExpr (Maybe Name) (List ( Name, Expr ))
     | FieldAccess Expr Name
@@ -223,8 +224,11 @@ ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
 Value         <- Application / <'-' IntegerDigits> {integer} / Atom
 IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
-Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (Gap1 &{callArgIndent} Atom {callArg})* {callEnd}
-Atom          <- Primary ('.' <Name> {fieldAccess})*
+Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} Atom {callArg})* {callEnd}
+NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart}
+DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
+Atom          <- Primary FieldSuffix*
+FieldSuffix   <- '.' <Name> {fieldAccess}
 Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 TripleQuote   <- '\"\"\"'
 TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}
@@ -305,7 +309,7 @@ type alias State =
     , params : List Parameter
     , signatureTypes : List TypeRef
     , expressions : List Expr
-    , calls : List ( Name, List Expr )
+    , calls : List ( Expr, List Expr )
     , argumentFloors : List Int
     , pipeColumns : List Int
     , firstPipe : Maybe Span
@@ -1071,7 +1075,19 @@ action source lines event value offset state =
             push token (Apply constructorName []) { state | usesLists = state.usesLists || requiresList }
 
         "callStart" ->
-            Ok { state | calls = ( constructorName, [] ) :: state.calls, usesLists = state.usesLists || value == "(::)" || requiresList }
+            Ok
+                { state
+                    | calls = ( { span = token, node = Apply constructorName [] }, [] ) :: state.calls
+                    , usesLists = state.usesLists || value == "(::)" || requiresList
+                }
+
+        "valueCallStart" ->
+            case state.expressions of
+                callee :: rest ->
+                    Ok { state | expressions = rest, calls = ( callee, [] ) :: state.calls }
+
+                [] ->
+                    Err "Missing function expression"
 
         "callArg" ->
             case ( state.calls, state.expressions ) of
@@ -1084,7 +1100,19 @@ action source lines event value offset state =
         "callEnd" ->
             case state.calls of
                 ( callee, args ) :: calls ->
-                    push { start = callee.span.start, end = offset } (Apply callee (List.reverse args)) { state | calls = calls }
+                    let
+                        node =
+                            case ( callee.node, args ) of
+                                ( _, [] ) ->
+                                    callee.node
+
+                                ( Apply target [], _ ) ->
+                                    Apply target (List.reverse args)
+
+                                _ ->
+                                    Invoke callee (List.reverse args)
+                    in
+                    push { start = callee.span.start, end = offset } node { state | calls = calls }
 
                 [] ->
                     Err "Missing call target"
