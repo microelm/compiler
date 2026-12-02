@@ -1974,6 +1974,37 @@ test('Maybe and Result come from ordinary prelude imports', async () => {
     assert.match(isolated.error.message, /^List\.elm: .*Unknown name: Just/);
 });
 
+test('qualified prelude helpers run the upstream Maybe and Result bodies', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer, skipped)
+
+choose : Int -> Result Int Int
+choose n = if n < 0 then Err n else Ok n
+
+bump offset n = n + offset
+
+mapper : Int -> Result Int Int -> Result Int Int
+mapper offset = Result.map (bump offset)
+
+finish : Int -> Result Int Int
+finish n = Ok (Maybe.withDefault 0 (Maybe.map (\\value -> value + 1) (Just n)))
+
+never : Int -> Int
+never n = never n
+
+answer n =
+    case Result.andThen finish (mapper 2 (choose n)) of
+        Ok value -> value
+        Err code -> code
+
+skipped =
+    case Result.map never (choose (-1)) of
+        Ok value -> value
+        Err code -> code
+`);
+    assert.deepEqual([39, -7].map(exports.answer), [42, -7]);
+    assert.equal(exports.skipped(), -1);
+});
+
 test('prelude data imports work for a new module without compiler changes', async () => {
     const prelude = preludeCore + '\nimport Marker exposing (Marker(..))\n';
     const marker = { name: 'Marker', source: 'module Marker exposing (Marker(..))\ntype Marker a = Mark a\n' };

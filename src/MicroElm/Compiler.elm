@@ -159,7 +159,7 @@ compileWithModules core applicationModules source =
                     dataModules =
                         imports
                             |> List.filter (\name -> name /= "List" && name /= "Basics")
-                            |> traverse (\name -> load (Parser.parseCoreData name) name)
+                            |> traverse (\name -> load (readPreludeData name) name)
 
                     basics =
                         if List.member "Basics" imports then
@@ -183,6 +183,66 @@ compileWithModules core applicationModules source =
                     |> Result.map (\bytes -> { bytes = bytes, exports = exports })
                     |> Result.mapError (problem "Encode" Nothing)
             )
+
+
+type alias PreludeData =
+    { types : List CustomType, implementation : Maybe Source }
+
+
+readPreludeData : String -> String -> Result { message : String } PreludeData
+readPreludeData name source =
+    let
+        supported =
+            case name of
+                "Maybe" ->
+                    [ "map", "withDefault" ]
+
+                "Result" ->
+                    [ "map", "andThen" ]
+
+                _ ->
+                    []
+    in
+    if List.isEmpty supported then
+        Parser.parseCoreData name source
+            |> Result.map (\decl -> { types = [ decl ], implementation = Nothing })
+            |> Result.mapError (\error -> { message = error.message })
+
+    else
+        Parser.parse source
+            |> Result.mapError (\error -> { message = error.message })
+            |> Result.andThen
+                (\parsed ->
+                    let
+                        exposed =
+                            List.any (\item -> item.name.text == name && item.open) parsed.exportedTypes
+
+                        selected item =
+                            List.member item.text supported
+
+                        exports =
+                            exportNames parsed |> List.filter selected
+
+                        definitions =
+                            List.filter (.name >> selected) parsed.definitions
+                    in
+                    if parsed.name.text /= name || not exposed || List.map (.name >> .text) parsed.customTypes /= [ name ] then
+                        Err { message = "Expected the upstream " ++ name ++ " type and module" }
+
+                    else if List.sort (List.map .text exports) /= List.sort supported || List.sort (List.map (.name >> .text) definitions) /= List.sort supported then
+                        Err { message = "Expected definitions and exports for " ++ String.join ", " supported }
+
+                    else
+                        Ok
+                            { types = parsed.customTypes
+                            , implementation =
+                                Just
+                                    { parsed
+                                        | definitions = definitions
+                                        , signatures = List.filter (Tuple.first >> selected) parsed.signatures
+                                    }
+                            }
+                )
 
 
 {-| Read the supported interface from the pinned upstream module. Its other
@@ -418,8 +478,8 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : Source -> List Source -> Maybe Source -> List CustomType -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
-lower source libraries core importedTypes basics bitwise =
+lower : Source -> List Source -> Maybe Source -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
+lower source libraries core importedData basics bitwise =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -431,8 +491,14 @@ lower source libraries core importedTypes basics bitwise =
             appCount =
                 List.sum (List.map (.definitions >> List.length) appSources)
 
-            coreCount =
+            listCount =
                 core |> Maybe.map (.definitions >> List.length) |> Maybe.withDefault 0
+
+            dataSources =
+                List.filterMap .implementation importedData
+
+            coreCount =
+                listCount + List.sum (List.map (.definitions >> List.length) dataSources)
 
             ( nativeModules, nativeFunctions ) =
                 linkBitwise (appCount + coreCount) bitwise
@@ -456,8 +522,11 @@ lower source libraries core importedTypes basics bitwise =
             coreLifts =
                 core |> Maybe.map (localIndices coreLiftStart) |> Maybe.withDefault Dict.empty
 
+            ( _, allocatorIndex, dataPlans ) =
+                List.foldl plan ( appCount + listCount, coreLiftStart + Dict.size coreLifts, [] ) dataSources
+
             coreTypes =
-                (core |> Maybe.map .customTypes |> Maybe.withDefault []) ++ importedTypes
+                (core |> Maybe.map .customTypes |> Maybe.withDefault []) ++ List.concatMap .types importedData
 
             tuples =
                 List.concatMap .tuples appSources
@@ -470,10 +539,12 @@ lower source libraries core importedTypes basics bitwise =
                 List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
         in
         checkPipes basics source libraries
-            |> Result.andThen (\_ -> baseDataContext (coreLiftStart + Dict.size coreLifts) coreTypes tuples basics)
+            |> Result.andThen (\_ -> baseDataContext allocatorIndex coreTypes tuples basics)
             |> Result.andThen
                 (\base ->
-                    lowerCore base coreLifts appCount core
+                    Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
+                        (lowerCore base coreLifts appCount core)
+                        (lowerPreludeFunctions base dataPlans)
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
@@ -960,6 +1031,32 @@ lowerCore dataContext liftIndices start core =
                                 )
                     )
                 |> Result.mapError (.message >> coreError "List")
+
+
+lowerPreludeFunctions : DataContext -> List ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
+lowerPreludeFunctions base plans =
+    let
+        lowerModule plan =
+            let
+                source =
+                    plan.source
+
+                context =
+                    restrictTypes source.customTypes base
+
+                qualified name =
+                    source.name.text ++ "." ++ name
+            in
+            prepareFunctions context plan.start source
+                |> Result.andThen
+                    (\functions ->
+                        traverse (lowerFunction functions plan.lifts context) (Dict.values functions)
+                            |> Result.map (Tuple.pair (Dict.toList functions |> List.map (Tuple.mapFirst qualified) |> Dict.fromList))
+                    )
+                |> Result.mapError (.message >> coreError source.name.text)
+    in
+    traverse lowerModule plans
+        |> Result.map (\modules -> ( List.foldl (Tuple.first >> Dict.union) Dict.empty modules, List.concatMap Tuple.second modules ))
 
 
 {-| Each tuple arity is a private product type with one constructor. The names
