@@ -92,6 +92,12 @@ references bound expr found =
         BoolLiteral _ ->
             found
 
+        StringLiteral _ ->
+            found
+
+        CharLiteral _ ->
+            found
+
         Apply name args ->
             List.foldl (references bound)
                 (if Set.member name.text bound then
@@ -162,6 +168,12 @@ localFunctionOffsets expr found =
             found
 
         BoolLiteral _ ->
+            found
+
+        StringLiteral _ ->
+            found
+
+        CharLiteral _ ->
             found
 
         Apply _ args ->

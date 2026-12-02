@@ -7,6 +7,8 @@ import Set exposing (Set)
 type Kind
     = Integer
     | Boolean
+    | Text
+    | Character
     | Custom String (List Kind)
     | Record (Dict String Kind)
     | Function (List Kind) Kind
@@ -181,6 +183,12 @@ text kind =
 
         Boolean ->
             "Bool"
+
+        Text ->
+            "String"
+
+        Character ->
+            "Char"
 
         Parameter name ->
             name

@@ -389,6 +389,72 @@ test('module diagnostics locate missing imports, cycles, duplicate aliases and p
     }
 });
 
+test('String and Char literals preserve UTF-16 lengths and Unicode code points', async () => {
+    const example = await instantiate(read('workbench/text-literals.txt'));
+    assert.equal(example.exports.answer(), 42);
+
+    const artifact = await compile(String.raw`module Demo exposing (empty, escaped, multiline, codes)
+empty = String.length ""
+escaped = String.length "a\n\t\r\"\'\\\u{1F680}🚀"
+multiline = String.length """one
+"two" """
+
+codes = Char.toCode '🚀' + Char.toCode '\u{1F680}' + Char.toCode '\'' + Char.toCode '\\' + Char.toCode '\t'
+`, listCore, 'module Prelude exposing (..)', []);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.empty(), 0);
+    assert.equal(instance.exports.escaped(), 11);
+    assert.equal(instance.exports.multiline(), 10);
+    assert.equal(instance.exports.codes(), 2 * 0x1F680 + 39 + 92 + 9);
+});
+
+test('the unchanged vendored Peg.Rule module constructs and matches rules in Wasm', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../deps/elm-peg/src/Peg/Rule.elm'), 'utf8');
+    const artifact = await compile(`module Demo exposing (score)
+import Peg.Rule as P exposing (Rule(..))
+
+score flag =
+    if flag == 0 then
+        inspect (MatchLiteral "peg🚀")
+    else
+        inspect (Sequence [P.MatchNot 'A', P.MatchAny])
+
+inspect : Rule -> Int
+inspect rule =
+    case rule of
+        MatchLiteral text -> String.length text
+        P.Sequence (P.MatchNot char :: _) -> Char.toCode char
+        _ -> 0
+`, listCore, preludeCore, coreData, [{ name: 'Peg.Rule', source }]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['score']);
+    assert.deepEqual([0, 1, 0].map(instance.exports.score), [5, 65, 5]);
+});
+
+test('text literal and type errors are reported without widening the host ABI', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, stage, message] of [
+        ['answer = String.length "unterminated', 'Parse', 'Unterminated string literal'],
+        [String.raw`answer = String.length "\q"`, 'Parse', 'Invalid literal escape'],
+        [String.raw`answer = Char.toCode '\u{110000}'`, 'Parse', 'Invalid Unicode escape'],
+        [String.raw`answer = Char.toCode '\u{D800}'`, 'Parse', 'Invalid Unicode escape'],
+        ["answer = Char.toCode 'ab'", 'Parse', 'exactly one character'],
+        ["answer = Char.toCode 'a", 'Parse', 'Unterminated character literal'],
+        ["answer = String.length 'a'", 'Compile', 'Expected String, got Char'],
+        ['answer = Char.toCode "a"', 'Compile', 'Expected Char, got String'],
+        ['answer : String\nanswer = "no host string"', 'Compile', 'must take and return only Int'],
+        ["answer : Char\nanswer = 'a'", 'Compile', 'must take and return only Int'],
+    ]) {
+        const { error, bytes } = await compile(header + body);
+        assert.equal(error?.stage, stage, JSON.stringify({ body, error }));
+        assert.ok(error.message.includes(message), error.message);
+        if (stage === 'Parse') assert.ok(error.offset >= header.length, JSON.stringify(error));
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('runs historical examples supported by the integer subset', async () => {
     for (const [file, name, args, expected] of [
         ['V001', 'main', [], 42],
@@ -1644,7 +1710,7 @@ test('reports parse errors with an offset and resolution errors by name', async 
     for (const [line, stage, message] of [
         ['answer = 2 +', 'Parse', 'expression after the operator'],
         ['answer = 2147483648', 'Parse', 'signed 32-bit Int'],
-        ['answer : String\nanswer = 42', 'Compile', 'Unknown type: String'],
+        ['answer : Float\nanswer = 42', 'Compile', 'Unknown type: Float'],
         ['answer = missing 1', 'Compile', 'Unknown name: missing'],
         ['f x = x\nanswer = f 1 2', 'Compile', 'f expects 1 argument(s), got 2'],
         ['f x x = x', 'Compile', 'Duplicate parameter: x'],

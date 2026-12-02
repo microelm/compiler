@@ -53,6 +53,12 @@ infer env expr =
         BoolLiteral _ ->
             succeed Boolean
 
+        StringLiteral _ ->
+            succeed Text
+
+        CharLiteral _ ->
+            succeed Character
+
         Apply name args ->
             case Dict.get name.text env.params of
                 Just param ->

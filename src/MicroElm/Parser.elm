@@ -72,6 +72,8 @@ type alias Expr =
 type Expression
     = IntLiteral Int
     | BoolLiteral Bool
+    | StringLiteral String
+    | CharLiteral Char
     | Apply Name (List Expr)
     | Lambda Name (List Name) Expr
     | RecordExpr (Maybe Name) (List ( Name, Expr ))
@@ -181,7 +183,11 @@ Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Qualified     <- ModuleName '.' Name
 Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
 Atom          <- Primary ('.' <Name> {fieldAccess})*
-Primary       <- Group / ListExpr / RecordExpr / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+TripleQuote   <- '\"\"\"'
+TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}
+CharacterLiteral <- <"'" (Escape / !("'" / '\\\\' / Eol) .)* "'"> {character} / &"'" {invalidChar}
+Escape        <- '\\\\' !Eol .
 RecordExpr    <- <'{'> {recordStart} Gap ((<Name> {updateBase} Gap '|' Gap) RecordFields / RecordFields?) '}' {recordEnd}
 RecordFields  <- ExprField (',' Gap ExprField)*
 ExprField     <- <Name> {fieldName} Gap '=' Gap Expr {exprField} Gap
@@ -853,6 +859,30 @@ action source lines event value offset state =
         "boolean" ->
             push token (BoolLiteral (value == "True")) state
 
+        "string" ->
+            decodeLiteral 1 value |> Result.andThen (\chars -> push token (StringLiteral (String.fromList chars)) state)
+
+        "multilineString" ->
+            decodeLiteral 3 value |> Result.andThen (\chars -> push token (StringLiteral (String.fromList chars)) state)
+
+        "character" ->
+            decodeLiteral 1 value
+                |> Result.andThen
+                    (\chars ->
+                        case chars of
+                            [ char ] ->
+                                push token (CharLiteral char) state
+
+                            _ ->
+                                Err "A character literal must contain exactly one character"
+                    )
+
+        "invalidString" ->
+            Err "Unterminated string literal"
+
+        "invalidChar" ->
+            Err "Unterminated character literal"
+
         "reference" ->
             push token (Apply constructorName []) state
 
@@ -1299,6 +1329,111 @@ action source lines event value offset state =
 
         _ ->
             Err ("Unknown grammar action: " ++ event)
+
+
+decodeLiteral : Int -> String -> Result String (List Char)
+decodeLiteral delimiterWidth value =
+    let
+        decode pending reversed =
+            case pending of
+                [] ->
+                    Ok (List.reverse reversed)
+
+                '\\' :: 'u' :: '{' :: rest ->
+                    case decodeUnicode rest of
+                        Ok ( char, trailing ) ->
+                            decode trailing (char :: reversed)
+
+                        Err message ->
+                            Err message
+
+                '\\' :: escaped :: rest ->
+                    case escapeCharacter escaped of
+                        Just char ->
+                            decode rest (char :: reversed)
+
+                        Nothing ->
+                            Err ("Invalid literal escape: \\" ++ String.fromChar escaped)
+
+                '\\' :: [] ->
+                    Err "Incomplete literal escape"
+
+                char :: rest ->
+                    if isScalar (Char.toCode char) then
+                        decode rest (char :: reversed)
+
+                    else
+                        Err "Invalid Unicode character in literal"
+    in
+    String.slice delimiterWidth (String.length value - delimiterWidth) value
+        |> String.toList
+        |> (\chars -> decode chars [])
+
+
+escapeCharacter : Char -> Maybe Char
+escapeCharacter char =
+    case char of
+        'n' ->
+            Just '\n'
+
+        'r' ->
+            Just '\u{000D}'
+
+        't' ->
+            Just '\t'
+
+        '\\' ->
+            Just '\\'
+
+        '"' ->
+            Just '"'
+
+        '\'' ->
+            Just '\''
+
+        _ ->
+            Nothing
+
+
+decodeUnicode : List Char -> Result String ( Char, List Char )
+decodeUnicode =
+    let
+        invalid =
+            Err "Invalid Unicode escape; expected \\u{XXXX} with 4 to 6 hex digits and a Unicode scalar"
+
+        consume count code chars =
+            case chars of
+                '}' :: rest ->
+                    if count >= 4 && isScalar code then
+                        Ok ( Char.fromCode code, rest )
+
+                    else
+                        invalid
+
+                digit :: rest ->
+                    if count < 6 && Char.isHexDigit digit then
+                        let
+                            number =
+                                if Char.isDigit digit then
+                                    Char.toCode digit - Char.toCode '0'
+
+                                else
+                                    10 + Char.toCode (Char.toLower digit) - Char.toCode 'a'
+                        in
+                        consume (count + 1) (16 * code + number) rest
+
+                    else
+                        invalid
+
+                [] ->
+                    invalid
+    in
+    consume 0 0
+
+
+isScalar : Int -> Bool
+isScalar code =
+    code <= 0x0010FFFF && (code < 0xD800 || code > 0xDFFF)
 
 
 finishCons : String -> State -> Result String State

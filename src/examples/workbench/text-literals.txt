@@ -1,0 +1,4 @@
+module Demo exposing (answer)
+
+answer =
+    String.length "Wasm\u{1F680}" + Char.toCode '$'

@@ -66,6 +66,7 @@ type alias DataContext =
     , catalog : Dict String (List ( String, Constructor ))
     , nextConstructor : Int
     , nextAlias : Int
+    , importedQualifiers : Set String
     , allocatorIndex : Int
     }
 
@@ -422,7 +423,14 @@ moduleDataScope base latest modules source =
                 (List.reverse item.types)
     in
     List.foldl (\item -> Result.andThen (add item))
-        (Ok { base | catalog = latest.catalog, nextConstructor = latest.nextConstructor, nextAlias = latest.nextAlias })
+        (Ok
+            { base
+                | catalog = latest.catalog
+                , nextConstructor = latest.nextConstructor
+                , nextAlias = latest.nextAlias
+                , importedQualifiers = Set.fromList (List.map (.qualifier >> .text) source.imports)
+            }
+        )
         source.imports
 
 
@@ -812,6 +820,7 @@ baseDataContext allocatorIndex coreTypes tuples =
                     , catalog = Dict.empty
                     , nextConstructor = allocatorIndex + 1
                     , nextAlias = 0
+                    , importedQualifiers = Set.empty
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -830,7 +839,7 @@ declareTypes prefix source outer =
             List.map .name declarations ++ List.map .name aliases
 
         checkType name =
-            if List.member name.text [ "Int", "Bool", "List" ] then
+            if List.member name.text [ "Int", "Bool", "List", "String", "Char" ] then
                 Err (at name.span ("Cannot redefine built-in type: " ++ name.text))
 
             else if hasType name.text outer.types then
@@ -977,6 +986,12 @@ resolveType context expanding isParameter ref =
                 "Bool" ->
                     atom Boolean
 
+                "String" ->
+                    atom Text
+
+                "Char" ->
+                    atom Character
+
                 other ->
                     if isParameter other then
                         atom (Parameter other)
@@ -1033,7 +1048,7 @@ assemble usesRecords dataContext groups exports =
             { name = info.name, function = index, arity = List.length info.parameters }
 
         withArena =
-            if not usesRecords && List.isEmpty generated && Dict.isEmpty dataContext.catalog && not (List.any (.body >> callsIndirectly) compiled.functions) then
+            if not usesRecords && List.isEmpty generated && Dict.isEmpty dataContext.catalog && not (List.any (.body >> needsArena dataContext.allocatorIndex) compiled.functions) then
                 compiled
 
             else
@@ -1045,16 +1060,19 @@ assemble usesRecords dataContext groups exports =
     ( linkFunctionTable (Dict.fromList generated) withArena, List.map Tuple.second exports )
 
 
-callsIndirectly : List Instruction -> Bool
-callsIndirectly =
+needsArena : Int -> List Instruction -> Bool
+needsArena allocatorIndex =
     List.any
         (\instruction ->
             case instruction of
-                Wasm.CallIndirect _ _ ->
+                Wasm.Call index ->
+                    index == allocatorIndex
+
+                Wasm.I32Load _ ->
                     True
 
                 Wasm.If _ yes no ->
-                    callsIndirectly yes || callsIndirectly no
+                    needsArena allocatorIndex yes || needsArena allocatorIndex no
 
                 _ ->
                     False
@@ -1294,6 +1312,12 @@ lowerWithExpected expected functions scope expr =
                         )
                     ]
                 )
+
+        StringLiteral value ->
+            Ok { kind = Text, code = CustomRuntime.stringLiteral scope.dataContext.allocatorIndex scope.nextSlot value, localLimit = scope.nextSlot + 1, lifted = [] }
+
+        CharLiteral value ->
+            Ok (emit Character [ Wasm.I32Const (Char.toCode value) ])
 
         Apply name args ->
             if String.startsWith "." name.text then
@@ -2472,11 +2496,37 @@ resolveGlobal functions dataContext name =
                                 }
 
                         Nothing ->
-                            if String.contains "." name.text then
-                                Err (at name.span ("Unknown or unexposed name: " ++ name.text))
+                            case textPrimitive dataContext.importedQualifiers name.text of
+                                Just target ->
+                                    Ok target
 
-                            else
-                                Err (at name.span ("Unknown name: " ++ name.text))
+                                Nothing ->
+                                    if String.contains "." name.text then
+                                        Err (at name.span ("Unknown or unexposed name: " ++ name.text))
+
+                                    else
+                                        Err (at name.span ("Unknown name: " ++ name.text))
+
+
+textPrimitive : Set String -> String -> Maybe CallTarget
+textPrimitive imported name =
+    let
+        primitive qualifier argument instruction =
+            if not (Set.member qualifier imported) then
+                Just { params = [ argument ], kind = Integer, environment = [], invocation = Direct instruction }
+
+            else
+                Nothing
+    in
+    case name of
+        "String.length" ->
+            primitive "String" Text CustomRuntime.loadTag
+
+        "Char.toCode" ->
+            primitive "Char" Character Wasm.Nop
+
+        _ ->
+            Nothing
 
 
 prefixOperator : String -> Maybe Instruction

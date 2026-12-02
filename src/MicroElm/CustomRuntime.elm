@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (attach, loadField, loadTag, storeField, storeTag)
+module MicroElm.CustomRuntime exposing (attach, loadField, loadTag, storeField, storeTag, stringLiteral)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 32-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -62,6 +62,40 @@ construct allocatorIndex index { tag, arity } =
             ++ List.concatMap store (List.range 0 (arity - 1))
             ++ [ LocalGet arity ]
     }
+
+
+{-| A string stores its UTF-16 length followed by the code units in i32 slots.
+-}
+stringLiteral : Int -> Int -> String -> List Instruction
+stringLiteral allocatorIndex slot value =
+    let
+        units char =
+            let
+                code =
+                    Char.toCode char
+            in
+            if code < 0x00010000 then
+                [ code ]
+
+            else
+                let
+                    supplementary =
+                        code - 0x00010000
+                in
+                [ 0xD800 + supplementary // 1024, 0xDC00 + modBy 1024 supplementary ]
+
+        words =
+            String.toList value |> List.concatMap units
+
+        length =
+            List.length words
+
+        store index unit =
+            [ LocalGet slot, I32Const unit, storeField index ]
+    in
+    [ I32Const (4 * (length + 1)), Call allocatorIndex, LocalTee slot, I32Const length, storeTag ]
+        ++ List.concat (List.indexedMap store words)
+        ++ [ LocalGet slot ]
 
 
 allocator : Int -> Core.Function
