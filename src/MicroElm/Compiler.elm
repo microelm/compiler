@@ -67,6 +67,7 @@ type alias DataContext =
     , nextConstructor : Int
     , nextAlias : Int
     , importedQualifiers : Set String
+    , basics : Bool
     , allocatorIndex : Int
     }
 
@@ -157,11 +158,18 @@ compileWithModules core applicationModules source =
 
                     dataModules =
                         imports
-                            |> List.filter ((/=) "List")
+                            |> List.filter (\name -> name /= "List" && name /= "Basics")
                             |> traverse (\name -> load (Parser.parseCoreData name) name)
+
+                    basics =
+                        if List.member "Basics" imports then
+                            load readBasics "Basics" |> Result.map (always True)
+
+                        else
+                            Ok False
                 in
-                Result.map2 Tuple.pair listModule dataModules
-                    |> Result.andThen (\( list, types ) -> lower parsed libraries list types)
+                Result.map3 (\list types enabled -> ( list, types, enabled )) listModule dataModules basics
+                    |> Result.andThen (\( list, types, enabled ) -> lower parsed libraries list types enabled)
             )
         |> Result.andThen
             (\( mod, exports ) ->
@@ -169,6 +177,48 @@ compileWithModules core applicationModules source =
                     |> Result.map (\bytes -> { bytes = bytes, exports = exports })
                     |> Result.mapError (problem "Encode" Nothing)
             )
+
+
+{-| Read the supported interface from the pinned upstream module. Its other
+exports and bodies stay intact but are not compiled by this subset yet.
+-}
+readBasics : String -> Result { message : String } ()
+readBasics source =
+    let
+        header =
+            String.split "{-|" source |> List.head |> Maybe.withDefault ""
+
+        declarations =
+            String.lines source
+                |> List.filter (String.startsWith "infix ")
+                |> List.map String.words
+
+        check ( symbol, fixity, target ) =
+            let
+                operator =
+                    "(" ++ symbol ++ ")"
+
+                matches =
+                    List.filter (\words -> List.head (List.drop 3 words) == Just operator) declarations
+            in
+            if not (String.contains operator header) then
+                Err { message = "Missing exported operator " ++ operator }
+
+            else if matches /= [ "infix" :: fixity ++ [ operator, "=", target ] ] then
+                Err { message = "Expected the upstream fixity and binding for " ++ operator }
+
+            else if not (String.contains ("\n" ++ target ++ " =\n  Elm.Kernel.Basics." ++ target ++ "\n") source) then
+                Err { message = "Expected " ++ target ++ " to use Elm.Kernel.Basics." ++ target }
+
+            else
+                Ok ()
+    in
+    if String.startsWith "module Basics exposing" header then
+        traverse check [ ( "//", [ "left", "7" ], "idiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
+            |> Result.map (always ())
+
+    else
+        Err { message = "Expected the upstream Basics module" }
 
 
 parseSource : String -> Result Error Source
@@ -264,8 +314,8 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : Source -> List Source -> Maybe Source -> List CustomType -> Result Error ( Core.Module, List FunctionExport )
-lower source libraries core importedTypes =
+lower : Source -> List Source -> Maybe Source -> List CustomType -> Bool -> Result Error ( Core.Module, List FunctionExport )
+lower source libraries core importedTypes basics =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -309,7 +359,7 @@ lower source libraries core importedTypes =
             usesRecords =
                 List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
         in
-        baseDataContext (coreLiftStart + Dict.size coreLifts) coreTypes tuples
+        baseDataContext (coreLiftStart + Dict.size coreLifts) coreTypes tuples basics
             |> Result.andThen
                 (\base ->
                     lowerCore base coreLifts appCount core
@@ -713,7 +763,7 @@ lowerCore dataContext liftIndices start core =
         Just source ->
             let
                 scope =
-                    restrictTypes source.customTypes dataContext
+                    restrictTypes source.customTypes { dataContext | basics = False }
 
                 checked =
                     case source.imports of
@@ -793,8 +843,8 @@ registerConstructors declarations context =
     }
 
 
-baseDataContext : Int -> List CustomType -> List CustomType -> Result Error DataContext
-baseDataContext allocatorIndex coreTypes tuples =
+baseDataContext : Int -> List CustomType -> List CustomType -> Bool -> Result Error DataContext
+baseDataContext allocatorIndex coreTypes tuples basics =
     let
         variants =
             List.map (\decl -> ( decl.name.text, typeInfo "" decl )) (coreTypes ++ tuples) |> Dict.fromList
@@ -821,6 +871,7 @@ baseDataContext allocatorIndex coreTypes tuples =
                     , nextConstructor = allocatorIndex + 1
                     , nextAlias = 0
                     , importedQualifiers = Set.empty
+                    , basics = basics
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -1290,9 +1341,6 @@ lowerExpr =
 lowerWithExpected : Kind -> Functions -> Scope -> Expr -> Result Error Typed
 lowerWithExpected expected functions scope expr =
     let
-        integer =
-            lowerAs Integer functions scope
-
         emit kind code =
             { kind = kind, code = code, localLimit = scope.nextSlot, lifted = [] }
     in
@@ -1371,14 +1419,7 @@ lowerWithExpected expected functions scope expr =
             lowerField functions scope base field
 
         Binary operator left right ->
-            let
-                ( kind, instruction ) =
-                    binary operator
-            in
-            Result.map2
-                (\a b -> { kind = kind, code = a.code ++ b.code ++ [ instruction ], localLimit = max a.localLimit b.localLimit, lifted = a.lifted ++ b.lifted })
-                (integer left)
-                (integer right)
+            lowerBinary functions scope expr.span operator left right
 
         If condition yes no ->
             lowerAs Boolean functions scope condition
@@ -2545,35 +2586,111 @@ prefixOperator name =
             Nothing
 
 
-binary : Operator -> ( Kind, Instruction )
-binary operator =
+lowerBinary : Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed
+lowerBinary functions scope span operator left right =
+    let
+        combine kind code a b =
+            { kind = kind
+            , code = code a.code b.code
+            , localLimit = max a.localLimit b.localLimit
+            , lifted = a.lifted ++ b.lifted
+            }
+
+        integer kind instruction =
+            Result.map2 (combine kind (\a b -> a ++ b ++ [ instruction ]))
+                (lowerAs Integer functions scope left)
+                (lowerAs Integer functions scope right)
+
+        fromBasics symbol lowerOperation =
+            if scope.dataContext.basics then
+                lowerOperation ()
+
+            else
+                Err (at span (symbol ++ " requires a Basics import in Prelude.elm"))
+
+        logical shortValue () =
+            let
+                code a b =
+                    a
+                        ++ [ if shortValue then
+                                Wasm.If (Type.ResultBlock Type.I32) [ Wasm.I32Const 1 ] b
+
+                             else
+                                Wasm.If (Type.ResultBlock Type.I32) b [ Wasm.I32Const 0 ]
+                           ]
+            in
+            Result.map2 (combine Boolean code)
+                (lowerAs Boolean functions scope left)
+                (lowerAs Boolean functions scope right)
+
+        divide () =
+            let
+                numerator =
+                    scope.nextSlot
+
+                denominator =
+                    numerator + 1
+
+                operands =
+                    { scope | nextSlot = denominator + 1 }
+
+                code a b =
+                    a
+                        ++ [ Wasm.LocalSet numerator ]
+                        ++ b
+                        ++ [ Wasm.LocalTee denominator
+                           , Wasm.If (Type.ResultBlock Type.I32)
+                                -- Widen before division so MIN_INT / -1 wraps instead of trapping.
+                                [ Wasm.LocalGet numerator
+                                , Wasm.I64ExtendI32S
+                                , Wasm.LocalGet denominator
+                                , Wasm.I64ExtendI32S
+                                , Wasm.I64DivS
+                                , Wasm.I32WrapI64
+                                ]
+                                [ Wasm.I32Const 0 ]
+                           ]
+            in
+            Result.map2 (combine Integer code)
+                (lowerAs Integer functions operands left)
+                (lowerAs Integer functions operands right)
+    in
     case operator of
         Add ->
-            ( Integer, Wasm.I32Add )
+            integer Integer Wasm.I32Add
 
         Subtract ->
-            ( Integer, Wasm.I32Sub )
+            integer Integer Wasm.I32Sub
 
         Multiply ->
-            ( Integer, Wasm.I32Mul )
+            integer Integer Wasm.I32Mul
+
+        Divide ->
+            fromBasics "//" divide
+
+        And ->
+            fromBasics "&&" (logical False)
+
+        Or ->
+            fromBasics "||" (logical True)
 
         Equal ->
-            ( Boolean, Wasm.I32Eq )
+            integer Boolean Wasm.I32Eq
 
         NotEqual ->
-            ( Boolean, Wasm.I32Ne )
+            integer Boolean Wasm.I32Ne
 
         Less ->
-            ( Boolean, Wasm.I32LtS )
+            integer Boolean Wasm.I32LtS
 
         LessOrEqual ->
-            ( Boolean, Wasm.I32LeS )
+            integer Boolean Wasm.I32LeS
 
         Greater ->
-            ( Boolean, Wasm.I32GtS )
+            integer Boolean Wasm.I32GtS
 
         GreaterOrEqual ->
-            ( Boolean, Wasm.I32GeS )
+            integer Boolean Wasm.I32GeS
 
 
 checkArity : Name -> Int -> Int -> Result Error ()

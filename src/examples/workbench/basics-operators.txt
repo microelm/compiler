@@ -1,0 +1,7 @@
+module Demo exposing (score)
+
+score input =
+    if input >= 0 && input <= 100 || input == 200 then
+        input // 2
+    else
+        0

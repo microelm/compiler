@@ -9,7 +9,7 @@ const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', 
 const readCore = file => fs.readFileSync(path.join(__dirname, '../../src/core', file), 'utf8');
 const listCore = readCore('List.elm');
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
+const coreData = ['Basics', 'Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
 function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
     return new Promise(resolve => {
@@ -484,6 +484,57 @@ minimum = -2147483648
     assert.equal(exports.c(), 10);
     assert.equal(exports.zero(), 0);
     assert.equal(exports.minimum(), -2147483648);
+});
+
+test('Basics infix operators follow Elm precedence, short-circuiting, and i32 division', async () => {
+    const example = await instantiate(read('workbench/basics-operators.txt'));
+    assert.deepEqual([84, -2, 200, 201].map(example.exports.score), [42, 0, 100, 0]);
+
+    const { exports } = await instantiate(`module Demo exposing (divide, arithmetic, nested, logic, andSkip, orSkip)
+divide a b = a // b
+arithmetic = 6 + 4 * 8 // 3 // 2
+nested n = (let x = n + 1 in x) // (n // 2)
+logic n = if n == 0 || n > 0 && n < 10 then 1 else 0
+
+loop : Int -> Bool
+loop n = loop n
+
+andSkip n = if n < 0 && loop n then 1 else 0
+orSkip n = if n >= 0 || loop n then 1 else 0
+`);
+    for (const [a, b] of [[7, 3], [-7, 3], [7, -3], [-7, -3], [11, 0], [0, 0], [-2147483648, -1]]) {
+        assert.equal(exports.divide(a, b), (a / b) | 0);
+    }
+    assert.equal(exports.arithmetic(), 11);
+    assert.equal(exports.nested(9), 2);
+    assert.deepEqual([-1, 0, 5, 10].map(exports.logic), [0, 1, 1, 0]);
+    assert.equal(exports.andSkip(0), 0);
+    assert.equal(exports.orSkip(0), 1);
+    assert.throws(() => exports.andSkip(-1), /call stack/i);
+    assert.throws(() => exports.orSkip(-1), /call stack/i);
+});
+
+test('Basics operators require the upstream core declarations and still type-check skipped operands', async () => {
+    const source = 'module Demo exposing (answer)\nanswer = 84 // 2';
+    const without = await compile(source, listCore, 'module Prelude exposing (..)', []);
+    assert.match(without.error?.message, /requires a Basics import/);
+    const missing = await compile(source, listCore, preludeCore, coreData.filter(module => module.name !== 'Basics'));
+    assert.equal(missing.error?.stage, 'Core');
+    assert.match(missing.error.message, /Basics.elm: Module source was not provided/);
+
+    const changeBasics = (before, after) => coreData.map(module => module.name === 'Basics'
+        ? { ...module, source: module.source.replace(before, after) }
+        : module);
+    const badFixity = await compile(source, listCore, preludeCore, changeBasics('infix left  7 (//)', 'infix right 7 (//)'));
+    assert.equal(badFixity.error?.stage, 'Core');
+    assert.match(badFixity.error.message, /Expected the upstream fixity and binding for \(\/\/\)/);
+    const badKernel = await compile(source, listCore, preludeCore, changeBasics('Elm.Kernel.Basics.idiv', 'Elm.Kernel.Basics.add'));
+    assert.equal(badKernel.error?.stage, 'Core');
+    assert.match(badKernel.error.message, /idiv to use Elm.Kernel.Basics.idiv/);
+
+    const mismatch = await compile('module Demo exposing (answer)\nanswer = if False && 1 then 0 else 42');
+    assert.equal(mismatch.error?.stage, 'Compile');
+    assert.match(mismatch.error.message, /Expected Bool, got Int/);
 });
 
 test('multiline, nested and inline conditionals execute both branches', async () => {

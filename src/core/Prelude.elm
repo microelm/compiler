@@ -1,7 +1,7 @@
 module Prelude exposing (..)
 
 -- Default imports for application modules. Core modules do not receive these.
--- import Basics exposing (..)
+import Basics exposing (..)
 import List exposing (List, (::))
 import Maybe exposing (Maybe(..))
 import Result exposing (Result(..))

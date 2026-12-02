@@ -82,25 +82,35 @@ infer env expr =
                                     fail
 
         Binary operator left right ->
+            let
+                ( operand, result ) =
+                    case operator of
+                        And ->
+                            ( Boolean, Boolean )
+
+                        Or ->
+                            ( Boolean, Boolean )
+
+                        Add ->
+                            ( Integer, Integer )
+
+                        Subtract ->
+                            ( Integer, Integer )
+
+                        Multiply ->
+                            ( Integer, Integer )
+
+                        Divide ->
+                            ( Integer, Integer )
+
+                        _ ->
+                            ( Integer, Boolean )
+            in
             infer env left
-                |> andThen (unify Integer)
+                |> andThen (unify operand)
                 |> andThen (\_ -> infer env right)
-                |> andThen (unify Integer)
-                |> andThen
-                    (\_ ->
-                        case operator of
-                            Add ->
-                                succeed Integer
-
-                            Subtract ->
-                                succeed Integer
-
-                            Multiply ->
-                                succeed Integer
-
-                            _ ->
-                                succeed Boolean
-                    )
+                |> andThen (unify operand)
+                |> andThen (\_ -> succeed result)
 
         If condition yes no ->
             infer env condition

@@ -115,6 +115,9 @@ type Operator
     = Add
     | Subtract
     | Multiply
+    | Divide
+    | And
+    | Or
     | Equal
     | NotEqual
     | Less
@@ -128,7 +131,8 @@ grammar =
     """
 File          <- Gap Header Gap Import* Declaration* (!. / {expectedDeclaration})
 Prelude       <- Gap ModuleHeader '(' Gap '..' Gap ')' Gap (PreludeImport Gap)* (!. / {unsupportedPreludeImport})
-PreludeImport <- 'import' Gap1 <Upper> {importModule} Gap1 'exposing' Gap '(' Gap (ListExposure / OpenType) Gap ')' H LineComment? (Eol / !.)
+PreludeImport <- 'import' Gap1 <Upper> {importModule} Gap1 'exposing' Gap '(' Gap (BasicsExposure / ListExposure / OpenType) Gap ')' H LineComment? (Eol / !.)
+BasicsExposure <- '..' {basicsImport}
 ListExposure  <- 'List' Gap ',' Gap '(' Gap '::' Gap ')' {listImport}
 OpenType      <- <Upper> {openType} AllConstructors
 AllConstructors <- Gap '(' Gap '..' Gap ')'
@@ -148,7 +152,7 @@ Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeA
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 <Name> {param})* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
-Expr          <- Case / If / Let / Lambda / Comparison
+Expr          <- Case / If / Let / Lambda / LogicalOr
 Lambda        <- <'\\\\'> {lambdaStart} H (<Name> {lambdaParam} / {expectedLambdaParam}) (H1 <Name> {lambdaParam})* H ('->' / {expectedLambdaArrow}) Gap (Expr / {expectedLambdaBody}) {lambdaEnd}
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
@@ -174,11 +178,13 @@ TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
 LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam})* H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 InKeyword     <- 'in' !IdentTail
+LogicalOr     <- LogicalAnd (H '||' H (LogicalOr / {expectedOperand}) {logicalOr})?
+LogicalAnd    <- Comparison (H '&&' H (LogicalAnd / {expectedOperand}) {logicalAnd})?
 Comparison    <- Cons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
 Compared      <- Cons / {expectedOperand}
 Cons          <- Sum (H '::' H (Cons / {expectedListExpr}) {exprCons})?
 Sum           <- Product (H ('+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
-Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
+Product       <- Value (H ('*' H (Value / {expectedOperand}) {multiply} / '//' H (Value / {expectedOperand}) {divide}))*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Qualified     <- ModuleName '.' Name
 Application   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart} (H1 Atom {callArg})* {callEnd}
@@ -353,6 +359,13 @@ parsePrelude source =
                 "importModule" ->
                     Ok ( value, imported )
 
+                "basicsImport" ->
+                    if current == "Basics" then
+                        addImport
+
+                    else
+                        Err "Only Basics can expose (..) in the prelude"
+
                 "listImport" ->
                     if current == "List" then
                         addImport
@@ -361,7 +374,7 @@ parsePrelude source =
                         Err "Only List exposes List and (::)"
 
                 "openType" ->
-                    if current == value && current /= "List" then
+                    if current == value && current /= "List" && current /= "Basics" then
                         addImport
 
                     else
@@ -1185,6 +1198,15 @@ action source lines event value offset state =
 
         "multiply" ->
             binary Multiply state
+
+        "divide" ->
+            binary Divide state
+
+        "logicalAnd" ->
+            binary And state
+
+        "logicalOr" ->
+            binary Or state
 
         "equal" ->
             binary Equal state
