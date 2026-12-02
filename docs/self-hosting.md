@@ -55,6 +55,10 @@ The integration suite compiles vendored [`Peg.Rule`](../deps/elm-peg/src/Peg/Rul
 
 The prelude loads the unchanged `elm/core` 1.0.5 `Basics.elm`. MicroElm validates the upstream fixities and kernel bindings for `&&`, `||`, and `//`. Their infix forms now run in Wasm with short-circuiting and signed division. The remainder of the upstream export surface stays intact in the source but is not yet compiled.
 
+## Completed milestone: upstream Bitwise
+
+Explicit imports now link the unchanged `elm/core` 1.0.5 `Bitwise.elm` to Wasm kernel operations. Tests cover all seven exports, shift operand order, and signed and zero-fill results. Bit patterns are preserved, but `shiftRightZfBy 0` does not widen a signed `Int` to an unsigned magnitude.
+
 ## Next
 
-Vendor upstream `Bitwise.elm` and implement the kernel operations used by the byte encoder. Test signed and unsigned bit patterns before using the unchanged encoder as the next execution target. [`Wasm.Core.Bytes`](../src/Wasm/Core/Bytes.elm) is a useful candidate: it has only one explicit import (`Bitwise`) and a native encoder test suite for comparison, but still needs syntax, library, and numeric support. Once the encoder runs, bring up the PEG parser and then `MicroElm.Compiler.compile`. Compare diagnostics and behavior against the reference compiler before attempting the second generation.
+Decide how the encoder should represent and compare unsigned 32-bit words without widening the existing host ABI. Also add the syntax still used by the encoder, including pipes and destructuring, before running its fixtures against MicroElm. [`Wasm.Core.Bytes`](../src/Wasm/Core/Bytes.elm) is a useful candidate: it has only one explicit import (`Bitwise`) and a native encoder test suite for comparison, but still needs syntax, library, and numeric support. Once the encoder runs, bring up the PEG parser and then `MicroElm.Compiler.compile`. Compare diagnostics and behavior against the reference compiler before attempting the second generation.

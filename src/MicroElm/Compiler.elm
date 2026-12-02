@@ -167,9 +167,15 @@ compileWithModules core applicationModules source =
 
                         else
                             Ok False
+                    bitwise =
+                        if List.any (.imports >> List.any (.name >> .text >> (==) "Bitwise")) (parsed :: libraries) then
+                            load readBitwise "Bitwise"
+
+                        else
+                            Ok []
                 in
-                Result.map3 (\list types enabled -> ( list, types, enabled )) listModule dataModules basics
-                    |> Result.andThen (\( list, types, enabled ) -> lower parsed libraries list types enabled)
+                Result.map4 (lower parsed libraries) listModule dataModules basics bitwise
+                    |> Result.andThen identity
             )
         |> Result.andThen
             (\( mod, exports ) ->
@@ -207,7 +213,7 @@ readBasics source =
             else if matches /= [ "infix" :: fixity ++ [ operator, "=", target ] ] then
                 Err { message = "Expected the upstream fixity and binding for " ++ operator }
 
-            else if not (String.contains ("\n" ++ target ++ " =\n  Elm.Kernel.Basics." ++ target ++ "\n") source) then
+            else if not (usesKernel "Basics" target source) then
                 Err { message = "Expected " ++ target ++ " to use Elm.Kernel.Basics." ++ target }
 
             else
@@ -219,6 +225,63 @@ readBasics source =
 
     else
         Err { message = "Expected the upstream Basics module" }
+
+
+usesKernel : String -> String -> String -> Bool
+usesKernel moduleName name source =
+    String.contains ("\n" ++ name ++ " =\n  Elm.Kernel." ++ moduleName ++ "." ++ name ++ "\n") source
+
+
+type alias NativeFunction =
+    { name : String, arity : Int, body : List Instruction }
+
+
+readBitwise : String -> Result { message : String } (List NativeFunction)
+readBitwise source =
+    let
+        header =
+            String.split "{-|" source |> List.head |> Maybe.withDefault ""
+
+        exports =
+            String.replace "," " " header
+                |> String.words
+                |> List.drop 3
+                |> List.filter (\word -> word /= "(" && word /= ")")
+                |> List.sort
+
+        binary name instruction =
+            { name = name, arity = 2, body = [ Wasm.LocalGet 0, Wasm.LocalGet 1, instruction ] }
+
+        shift name instruction =
+            -- Elm takes the shift count first; Wasm takes the value first.
+            { name = name, arity = 2, body = [ Wasm.LocalGet 1, Wasm.LocalGet 0, instruction ] }
+
+        functions =
+            [ binary "and" Wasm.I32And
+            , binary "or" Wasm.I32Or
+            , binary "xor" Wasm.I32Xor
+            , { name = "complement", arity = 1, body = [ Wasm.LocalGet 0, Wasm.I32Const -1, Wasm.I32Xor ] }
+            , shift "shiftLeftBy" Wasm.I32Shl
+            , shift "shiftRightBy" Wasm.I32ShrS
+            , shift "shiftRightZfBy" Wasm.I32ShrU
+            ]
+
+        check function =
+            let
+                signature =
+                    String.join " -> " (List.repeat (function.arity + 1) "Int")
+            in
+            if usesKernel "Bitwise" function.name source && String.contains ("\n" ++ function.name ++ " : " ++ signature ++ "\n") source then
+                Ok function
+
+            else
+                Err { message = "Expected the upstream signature and Elm.Kernel.Bitwise binding for " ++ function.name }
+    in
+    if String.startsWith "module Bitwise exposing" header && exports == List.sort (List.map .name functions) then
+        traverse check functions
+
+    else
+        Err { message = "Expected the upstream Bitwise export list" }
 
 
 parseSource : String -> Result Error Source
@@ -269,7 +332,7 @@ loadImports inputs entry =
                     if Set.member name.text active then
                         Err (at name.span ("Cyclic module import: " ++ name.text)) |> located
 
-                    else if Set.member name.text seen then
+                    else if name.text == "Bitwise" || Set.member name.text seen then
                         Ok existing
 
                     else
@@ -294,6 +357,9 @@ loadImports inputs entry =
     if Dict.size supplied /= List.length inputs then
         Err (problem "Compile" Nothing "Duplicate supplied module name")
 
+    else if Dict.member "Bitwise" supplied then
+        Err (problem "Compile" Nothing "Supply Bitwise as a trusted core module, not an application module")
+
     else
         walk (Set.singleton entry.name.text) entry True ( Set.empty, [] )
             |> Result.map (Tuple.second >> List.reverse)
@@ -314,8 +380,8 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : Source -> List Source -> Maybe Source -> List CustomType -> Bool -> Result Error ( Core.Module, List FunctionExport )
-lower source libraries core importedTypes basics =
+lower : Source -> List Source -> Maybe Source -> List CustomType -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
+lower source libraries core importedTypes basics bitwise =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -330,8 +396,14 @@ lower source libraries core importedTypes basics =
             coreCount =
                 core |> Maybe.map (.definitions >> List.length) |> Maybe.withDefault 0
 
+            ( nativeModules, nativeFunctions ) =
+                linkBitwise (appCount + coreCount) bitwise
+
+            liftStart =
+                appCount + coreCount + List.length nativeFunctions
+
             entryLifts =
-                localIndices (appCount + coreCount) source
+                localIndices liftStart source
 
             plan library ( nextFunction, nextLift, reversed ) =
                 let
@@ -341,7 +413,7 @@ lower source libraries core importedTypes basics =
                 ( nextFunction + List.length library.definitions, nextLift + Dict.size lifts, { source = library, start = nextFunction, lifts = lifts } :: reversed )
 
             ( _, coreLiftStart, reversedPlans ) =
-                List.foldl plan ( List.length source.definitions, appCount + coreCount + Dict.size entryLifts, [] ) libraries
+                List.foldl plan ( List.length source.definitions, liftStart + Dict.size entryLifts, [] ) libraries
 
             coreLifts =
                 core |> Maybe.map (localIndices coreLiftStart) |> Maybe.withDefault Dict.empty
@@ -366,7 +438,7 @@ lower source libraries core importedTypes basics =
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
-                                    (Ok ( Dict.empty, base, coreGroups ))
+                                    (Ok ( nativeModules, base, nativeFunctions :: coreGroups ))
                                     (List.reverse reversedPlans)
                                     |> Result.andThen
                                         (\( public, latest, dependencyGroups ) ->
@@ -388,6 +460,37 @@ lower source libraries core importedTypes basics =
                                         )
                             )
                 )
+
+
+linkBitwise : Int -> List NativeFunction -> ( Dict String ModuleExports, List IndexedFunction )
+linkBitwise start functions =
+    let
+        link offset function =
+            let
+                index =
+                    start + offset
+
+                name =
+                    { text = function.name, span = { start = 0, end = 0 } }
+
+                -- Native functions have a normal callable signature but no source body to lower.
+                definition =
+                    { name = name, params = List.repeat function.arity name, body = { span = name.span, node = IntLiteral 0 } }
+            in
+            ( ( function.name, { index = index, definition = definition, signature = integerSignature function.arity } )
+            , indexedFunction index function.arity { kind = Integer, code = function.body, localLimit = function.arity, lifted = [] }
+            )
+
+        ( names, bodies ) =
+            List.indexedMap link functions |> List.unzip
+    in
+    ( if List.isEmpty names then
+        Dict.empty
+
+      else
+        Dict.singleton "Bitwise" { functions = Dict.fromList names, types = Dict.empty }
+    , bodies
+    )
 
 
 type alias ModulePlan =

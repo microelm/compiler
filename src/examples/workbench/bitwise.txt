@@ -1,0 +1,6 @@
+module Demo exposing (secondByte)
+
+import Bitwise as B exposing (and)
+
+secondByte word =
+    and 255 (B.shiftRightZfBy 8 word)

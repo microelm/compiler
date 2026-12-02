@@ -9,7 +9,7 @@ const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', 
 const readCore = file => fs.readFileSync(path.join(__dirname, '../../src/core', file), 'utf8');
 const listCore = readCore('List.elm');
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
 function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
     return new Promise(resolve => {
@@ -535,6 +535,63 @@ test('Basics operators require the upstream core declarations and still type-che
     const mismatch = await compile('module Demo exposing (answer)\nanswer = if False && 1 then 0 else 42');
     assert.equal(mismatch.error?.stage, 'Compile');
     assert.match(mismatch.error.message, /Expected Bool, got Int/);
+});
+
+test('the upstream Bitwise exports execute on i32 bit patterns', async () => {
+    const example = await instantiate(read('workbench/bitwise.txt'));
+    assert.equal(example.exports.secondByte(42 * 256), 42);
+    assert.equal(example.exports.secondByte(-1), 255);
+
+    const { exports } = await instantiate(`module Demo exposing (mask, set, flip, invert, left, signed, unsigned, callback)
+import Bitwise as B exposing (and, or, xor, complement, shiftRightBy)
+
+mask a b = and a b
+set a b = or a b
+flip a b = xor a b
+invert a = complement a
+left amount value = B.shiftLeftBy amount value
+signed amount value = shiftRightBy amount value
+unsigned amount value = B.shiftRightZfBy amount value
+
+apply : (Int -> Int) -> Int -> Int
+apply f n = f n
+
+callback n = apply complement (apply (B.shiftLeftBy 2) n)
+`);
+    assert.equal(exports.mask(-1, 42), 42);
+    assert.equal(exports.set(-2147483648, 42), -2147483606);
+    assert.equal(exports.flip(-1, 42), ~42);
+    assert.equal(exports.invert(-1), 0);
+    for (const [amount, value] of [[1, -32], [0, -1], [31, 1], [32, -1], [33, 5], [-1, -1]]) {
+        assert.equal(exports.left(amount, value), value << amount);
+        assert.equal(exports.signed(amount, value), value >> amount);
+        assert.equal(exports.unsigned(amount, value) >>> 0, value >>> amount);
+    }
+    assert.equal(exports.unsigned(0, -1), -1);
+    assert.equal(exports.callback(10), ~40);
+});
+
+test('Bitwise loads on explicit import, including from a dependency, and validates its kernel bindings', async () => {
+    const entry = 'module Demo exposing (answer)\nimport Math\nanswer = Math.byte 42';
+    const math = { name: 'Math', source: 'module Math exposing (byte)\nimport Bitwise\nbyte n = Bitwise.and 255 n' };
+    const artifact = await compile(entry, listCore, 'module Prelude exposing (..)', coreData.filter(module => module.name === 'Bitwise'), [math]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.equal(instance.exports.answer(), 42);
+
+    const missing = await compile(entry, listCore, preludeCore, coreData.filter(module => module.name !== 'Bitwise'), [math]);
+    assert.equal(missing.error?.stage, 'Core');
+    assert.match(missing.error.message, /Bitwise.elm: Module source was not provided/);
+    const changed = coreData.map(module => module.name === 'Bitwise'
+        ? { ...module, source: module.source.replace('Elm.Kernel.Bitwise.and', 'Elm.Kernel.Bitwise.or') }
+        : module);
+    const invalid = await compile(entry, listCore, preludeCore, changed, [math]);
+    assert.equal(invalid.error?.stage, 'Core');
+    assert.match(invalid.error.message, /Elm.Kernel.Bitwise binding for and/);
+    const unimported = await compile('module Demo exposing (answer)\nanswer = Bitwise.and 255 42');
+    assert.equal(unimported.error?.stage, 'Compile');
+    assert.match(unimported.error.message, /Unknown or unexposed name: Bitwise.and/);
 });
 
 test('multiline, nested and inline conditionals execute both branches', async () => {
