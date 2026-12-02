@@ -2941,14 +2941,24 @@ initializeFunction functions annotated binding setup =
         references =
             Bindings.free binding.params binding.value
     in
-    case ( annotated, List.filter (\name -> name.text == binding.name.text) references |> List.head ) of
-        ( Nothing, Just reference ) ->
-            Infer.recursive (localInference functions setup.scope) binding
-                |> Result.fromMaybe (at reference.span ("Recursive local function needs a type annotation: " ++ reference.text))
-                |> Result.andThen (\signature -> lowerLocalFunction functions (Just signature) binding references setup)
-
-        _ ->
+    case annotated of
+        Just _ ->
             lowerLocalFunction functions annotated binding references setup
+
+        Nothing ->
+            let
+                inferred =
+                    Infer.localSignature (localInference functions setup.scope) binding
+
+                selfReference =
+                    List.filter (\name -> name.text == binding.name.text) references |> List.head
+            in
+            case ( inferred, selfReference ) of
+                ( Nothing, Just reference ) ->
+                    Err (at reference.span ("Recursive local function needs a type annotation: " ++ reference.text))
+
+                _ ->
+                    lowerLocalFunction functions inferred binding references setup
 
 
 localInference : Functions -> Scope -> Infer.Environment

@@ -1,6 +1,7 @@
-module MicroElm.Infer exposing (Environment, Signature, recursive, signature)
+module MicroElm.Infer exposing (Environment, Signature, localSignature, signature)
 
 import Dict exposing (Dict)
+import MicroElm.Bindings as Bindings
 import MicroElm.Kind as Kind exposing (Kind(..))
 import MicroElm.Parser exposing (Binding, Definition, Expr, Expression(..), Name, Operator(..), Pattern(..))
 import Set
@@ -45,8 +46,8 @@ signature global definition =
             )
 
 
-recursive : Environment -> Binding -> Maybe Signature
-recursive outer binding =
+localSignature : Environment -> Binding -> Maybe Signature
+localSignature outer binding =
     let
         solve params =
             fresh
@@ -200,9 +201,38 @@ infer env expr =
                                 )
                     )
 
-        -- shortcut: let, record updates, and standalone lambdas still require checking context.
+        Let [] bindings body ->
+            inferLet env bindings body
+
+        -- shortcut: annotated lets, record updates, and standalone lambdas still require checking context.
         _ ->
             fail
+
+
+inferLet : Environment -> List Binding -> Expr -> Infer Kind
+inferLet env bindings body =
+    let
+        byName =
+            List.map (\binding -> ( binding.name.text, binding )) bindings |> Dict.fromList
+
+        valuesOnly binding =
+            List.isEmpty binding.params && binding.pattern == Nothing
+
+        initialize binding current =
+            infer current binding.value
+                |> andThen (\kind -> succeed { current | locals = Dict.insert binding.name.text kind current.locals })
+    in
+    if List.all valuesOnly bindings then
+        case Bindings.order byName bindings of
+            Ok ordered ->
+                List.foldl (\binding -> andThen (initialize binding)) (succeed env) ordered
+                    |> andThen (\scope -> infer scope body)
+
+            Err _ ->
+                fail
+
+    else
+        fail
 
 
 inferPattern : Environment -> Kind -> Pattern -> Infer (Dict String Kind)

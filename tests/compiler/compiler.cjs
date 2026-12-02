@@ -2242,6 +2242,23 @@ test('rejects duplicate, shadowed, cyclic and out-of-scope local names', async (
     assert.match(missingIn.error?.message, /Expected 'in'/);
 });
 
+test('local functions infer non-Int parameters through dependency-ordered let values', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    let
+        score char =
+            let
+                total = code + n
+                code = Char.toCode char
+            in
+            total
+    in
+    score '*'
+`);
+    assert.equal(exports.answer(0), 42);
+    assert.equal(exports.answer(1), 43);
+});
+
 test('local recursion infers nested patterns and preserves the enclosing callback state type', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 type Part = Byte Int | Nested Chunk
@@ -2322,7 +2339,7 @@ test('rejects arity errors, underconstrained recursion, and out-of-scope local c
     const header = 'module Demo exposing (..)\n';
     for (const [body, startOf, token, message] of [
         ['answer = let helper a b = a + b in helper 1 2 3', 'helper 1', 'helper', 'expects 2 argument(s), got 3'],
-        ['answer = let helper a = a in helper', 'let helper a = a in helper', 'let helper a = a in helper', 'Expected Int, got (Int -> Int)'],
+        ['answer = let helper a = a + 0 in helper', 'let helper a = a + 0 in helper', 'let helper a = a + 0 in helper', 'Expected Int, got (Int -> Int)'],
         ['answer = let helper a = helper a in 0', 'helper a in', 'helper', 'Recursive local function needs a type annotation'],
         ['first = let helper a = a in helper 1\nanswer = helper 2', 'helper 2', 'helper', 'Unknown name: helper'],
         ['answer base = let helper base = base in helper 1', 'base = base', 'base', 'Local parameter shadows'],
