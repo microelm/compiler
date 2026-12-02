@@ -428,6 +428,27 @@ min64 = width (0 - (2147483648 * 4294967296))
     assert.equal(exports.min64(), 20);
 });
 
+test('String.toList decodes code points in order and preserves formatted content', async () => {
+    const { exports } = await instantiate(`module Demo exposing (code, minCode, empty)
+
+at : Int -> List Char -> Int
+at index chars =
+    case chars of
+        [] -> -1
+        char :: rest -> if index == 0 then Char.toCode char else at (index - 1) rest
+
+code index = at index (String.toList ("A🚀é" ++ String.fromInt (-42) ++ "🙈"))
+minCode index = at index (String.toList (String.fromInt (2147483648 * 4294967296)))
+empty = List.length (String.toList "")
+`);
+    for (const [exportName, expected] of [['code', 'A🚀é-42🙈'], ['minCode', '-9223372036854775808']]) {
+        const codes = Array.from(expected, char => char.codePointAt(0));
+        assert.deepEqual(codes.map((_, index) => exports[exportName](index)), codes);
+        assert.equal(exports[exportName](codes.length), -1);
+    }
+    assert.equal(exports.empty(), 0);
+});
+
 test('string append joins dynamic UTF-16 values, including across arena growth', async () => {
     const { exports } = await instantiate(`module Demo exposing (join, grow)
 join n = String.length (choose n ++ "" ++ ("🚀" ++ choose (n + 1)))
@@ -490,7 +511,7 @@ inspect rule =
     assert.deepEqual([0, 1, 0].map(instance.exports.score), [5, 65, 5]);
 });
 
-test('the unchanged Wasm.Core.Bytes encoder emits a byte in Wasm', { skip: !process.env.MICROELM_PROBE_ENCODER }, async () => {
+test('the unchanged Wasm.Core.Bytes encoder emits a byte in Wasm', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../src/Wasm/Core/Bytes.elm'), 'utf8');
     const artifact = await compile(`module Demo exposing (answer)
 import Wasm.Core.Bytes as Bytes

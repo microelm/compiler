@@ -3278,6 +3278,12 @@ builtinFunction context name =
         "String.fromInt" ->
             primitive "String" Integer Text (DirectHelper (runtimeHelperKey context 2) (CustomRuntime.formatInt context.allocatorIndex))
 
+        "String.toList" ->
+            Maybe.map2 (\nil cons -> CustomRuntime.stringChars nil.index cons.index)
+                (Dict.get "[]" context.constructors)
+                (Dict.get "::" context.constructors)
+                |> Maybe.andThen (DirectHelper (runtimeHelperKey context 4) >> primitive "String" Text (Custom "List" [ Character ]))
+
         "Char.toCode" ->
             primitive "Char" Character Integer (Direct [])
 

@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, formatInt, int, loadField, loadTag, storeField, storeTag, stringLiteral, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringLiteral, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -226,6 +226,67 @@ formatInt allocatorIndex =
             ++ negative
             ++ [ If Type.EmptyBlock [ LocalGet result, I32WrapI64, int 45, storeField 0 ] []
                , LocalGet result
+               ]
+    }
+
+
+{-| Decode UTF-16 back to front so prepending yields a list in source order.
+-}
+stringChars : Int -> Int -> { locals : Int, body : List Instruction }
+stringChars nil cons =
+    let
+        cursor =
+            1
+
+        chars =
+            2
+
+        trailing =
+            3
+
+        leading =
+            4
+
+        codeUnit =
+            [ LocalGet 0, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadTag
+
+        retreat =
+            [ LocalGet cursor, int 1, I64Sub, LocalSet cursor ]
+
+        inRange slot from to =
+            [ LocalGet slot, int from, I64Sub, int (to - from), I64LeU ]
+
+        pair =
+            [ LocalGet leading, int 55296, I64Sub, int 10, I64Shl
+            , LocalGet trailing, int 56320, I64Sub, I64Add, int 65536, I64Add, LocalSet trailing
+            ]
+                ++ retreat
+    in
+    { locals = 4
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalSet cursor, Call nil, LocalSet chars
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, I64Eqz, BrIf 1 ]
+                            ++ codeUnit
+                            ++ [ LocalSet trailing ]
+                            ++ retreat
+                            ++ inRange trailing 56320 57343
+                            ++ [ LocalGet cursor, I64Eqz, I32Eqz, I32And
+                               , If Type.EmptyBlock
+                                    (codeUnit
+                                        ++ [ LocalSet leading ]
+                                        ++ inRange leading 55296 56319
+                                        ++ [ If Type.EmptyBlock pair [] ]
+                                    )
+                                    []
+                               , LocalGet trailing, LocalGet chars, Call cons, LocalSet chars, Br 0
+                               ]
+                        )
+                    ]
+               , LocalGet chars
                ]
     }
 

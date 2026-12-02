@@ -665,8 +665,12 @@ action source lines event value offset state =
             { text = value, span = token }
 
         -- Give the core list constructors the same private names used by list syntax.
-        implicitListCall =
-            String.startsWith "List." value && not (List.any (\item -> item.qualifier.text == "List") state.imports)
+        usesImplicit qualifier =
+            not (List.any (\item -> item.qualifier.text == qualifier) state.imports)
+
+        requiresList =
+            (String.startsWith "List." value && usesImplicit "List")
+                || (value == "String.toList" && usesImplicit "String")
 
         constructorName =
             if state.trusted && value == "Nil" then
@@ -1039,10 +1043,10 @@ action source lines event value offset state =
             Err "Unterminated character literal"
 
         "reference" ->
-            push token (Apply constructorName []) { state | usesLists = state.usesLists || implicitListCall }
+            push token (Apply constructorName []) { state | usesLists = state.usesLists || requiresList }
 
         "callStart" ->
-            Ok { state | calls = ( constructorName, [] ) :: state.calls, usesLists = state.usesLists || value == "(::)" || implicitListCall }
+            Ok { state | calls = ( constructorName, [] ) :: state.calls, usesLists = state.usesLists || value == "(::)" || requiresList }
 
         "callArg" ->
             case ( state.calls, state.expressions ) of
