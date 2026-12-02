@@ -519,12 +519,50 @@ answer n =
     assert.equal(exports.answer(-1), 0);
 });
 
+test('named closures capture values, outlive their scope and keep independent environments', async () => {
+    const example = await instantiate(read('workbench/closures.txt'));
+    assert.equal(example.exports.answer(40), 42);
+
+    const artifact = await compile(`module Demo exposing (answer)
+make : Int -> Int -> (Int -> Int)
+make offset bonus =
+    let
+        helper n = offset * 10 + n
+        add n = helper n + bonus
+    in
+    add
+
+answer offset =
+    let
+        first = make offset 1
+        second = make 3 2
+        combine n = first n + second n
+        selected = if offset > 0 then combine else second
+    in
+    selected 2
+`, listCore, 'module Prelude exposing (..)', []);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(Object.keys(instance.exports), ['answer']);
+    assert.deepEqual([1, 2, -1, 1].map(instance.exports.answer), [47, 57, 34, 47]);
+});
+
+test('an unused callback consumer validates even without any closure values', async () => {
+    const artifact = await compile(`module Demo exposing (answer)
+apply : (Int -> Int) -> Int
+apply f = f 1
+answer = 42
+`, listCore, 'module Prelude exposing (..)', []);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.answer(), 42);
+});
+
 test('callback diagnostics reject type mismatches, bad arity and unsupported references', async () => {
     const source = 'module Demo exposing (answer)\n';
     for (const [body, message, token] of [
         ['apply : (Int -> Int) -> Int -> Int\napply f x = f x\nnegate : Bool -> Bool\nnegate b = if b then False else True\nanswer = apply negate 1', 'Expected (Int -> Int), got (Bool -> Bool)', 'negate'],
         ['apply : (Int -> Int -> Int) -> Int\napply f = f 1\nanswer = 0', 'f expects 2 argument(s), got 1', 'f'],
-        ['apply : (Int -> Int) -> Int\napply f = f 1\nanswer x =\n    let\n        add y = y + x\n    in\n    apply add', 'Cannot use a local function that captures values as a callback', 'add'],
         ['apply : (Int -> Int) -> Int\napply f = f 1\nidentity x = x\nanswer = apply identity', 'A callback needs a concrete signature: identity', 'identity'],
         ['answer : (Int -> Int) -> Int\nanswer f = f 1', 'Export answer must take and return only Int', 'answer'],
     ]) {

@@ -1,7 +1,7 @@
-module MicroElm.CustomRuntime exposing (attach, loadField, loadTag, storeField)
+module MicroElm.CustomRuntime exposing (attach, loadField, loadTag, storeField, storeTag)
 
 {-| Custom values are private pointers to a tag followed by zero or more
-32-bit fields. Records use the same field offsets but leave the tag slot unused.
+32-bit fields. Records leave the tag slot unused; closures store their table index there.
 The arena is shared by internal calls but reset at every host entry point.
 No pointer crosses the exported Int-only ABI.
 -}
@@ -58,7 +58,7 @@ construct allocatorIndex index { tag, arity } =
     { typeIndex = index
     , locals = [ Type.I32 ]
     , body =
-        [ I32Const (4 * (arity + 1)), Call allocatorIndex, LocalTee arity, I32Const tag, I32Store (field 0) ]
+        [ I32Const (4 * (arity + 1)), Call allocatorIndex, LocalTee arity, I32Const tag, storeTag ]
             ++ List.concatMap store (List.range 0 (arity - 1))
             ++ [ LocalGet arity ]
     }
@@ -103,6 +103,11 @@ field offset =
 loadTag : Instruction
 loadTag =
     I32Load (field 0)
+
+
+storeTag : Instruction
+storeTag =
+    I32Store (field 0)
 
 
 storeField : Int -> Instruction

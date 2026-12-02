@@ -1,0 +1,11 @@
+module Demo exposing (answer)
+
+apply : (Int -> Int) -> Int -> Int
+apply callback value =
+    callback value
+
+answer offset =
+    let
+        add n = n + offset
+    in
+    apply add 2

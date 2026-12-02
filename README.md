@@ -22,7 +22,7 @@ Custom types can be recursive and take type parameters, such as `type Chain a = 
 
 Unannotated private top-level functions can infer polymorphic signatures. For example, `identity x = x` works at both `Int` and `Bool` in the same module and compiles to one Wasm function. Inference handles arithmetic, conditionals, fully applied calls (including forward references and constructors), record literals, and access to fields of a known record type. `case`, `let`, record updates, and unannotated recursive groups keep the previous checking rules and may still need annotations. Try **Inferred polymorphism: reuse one identity function** in the workbench.
 
-Higher-order helpers can take callbacks, such as `apply : (Int -> Int) -> Int -> Int`. Pass a named function with a concrete signature, as in `apply increment 41`, or choose between callbacks at runtime. Top-level functions and local functions that capture no values can be passed; Wasm dispatches through a private table. Callback calls name a binding and supply all its arguments. Bare polymorphic named functions and custom type constructors are not supported as callbacks. Closures, lambdas, and partial application are not supported yet. Try **Higher-order functions: choose a callback** in the workbench.
+Higher-order helpers can take callbacks, such as `apply : (Int -> Int) -> Int -> Int`. Pass a named function with a concrete signature, as in `apply increment 41`, or choose between callbacks at runtime. Top-level and named local functions can be passed. A local function can capture values from its enclosing scope and be called after that scope returns. Wasm keeps captures in the private arena and dispatches through a private table. Try **Closures: capture an offset**, where `answer(40)` returns `42`. Callback calls name a binding and supply all its arguments. Bare polymorphic named functions and custom type constructors are not supported as callbacks. Lambdas and partial application are not supported yet. Try **Higher-order functions: choose a callback** in the workbench.
 
 Pairs and triples work in expressions, type signatures, and `case` patterns, including when nested in a custom value. Try **Tuples: return a value and offset** in the workbench. Tuples stay private to Wasm; tuple patterns in `let` bindings and function parameters are not supported yet.
 
@@ -36,7 +36,7 @@ Pass `.field` and record alias constructors directly as callbacks. The callback 
 
 ## Path toward self-hosting
 
-- Extend function values to support closures and partial application.
+- Add lambda syntax and partial application.
 - Extend inference to pattern matching, local bindings, callback calls, and recursive groups.
 - Expand the integer operators and multiline expression support, with execution tests for each new construct.
 - Extend local scope analysis to support mutually recursive siblings.

@@ -498,7 +498,7 @@ assemble usesRecords dataContext groups exports =
             { name = info.name, function = index, arity = List.length info.parameters }
 
         withArena =
-            if not usesRecords && Dict.isEmpty dataContext.constructors then
+            if not usesRecords && List.isEmpty generated && Dict.isEmpty dataContext.constructors && not (List.any (.body >> callsIndirectly) compiled.functions) then
                 compiled
 
             else
@@ -508,6 +508,22 @@ assemble usesRecords dataContext groups exports =
                     compiled
     in
     ( linkFunctionTable (Dict.fromList generated) withArena, List.map Tuple.second exports )
+
+
+callsIndirectly : List Instruction -> Bool
+callsIndirectly =
+    List.any
+        (\instruction ->
+            case instruction of
+                Wasm.CallIndirect _ _ ->
+                    True
+
+                Wasm.If _ yes no ->
+                    callsIndirectly yes || callsIndirectly no
+
+                _ ->
+                    False
+        )
 
 
 wasmSignature : Int -> List Type.Subtype
@@ -766,8 +782,21 @@ lowerWithExpected expected functions scope expr =
                             lowerRecordConstructor functions scope name args alias_
 
                     Nothing ->
-                        resolve functions scope name (List.length args)
-                            |> Result.andThen (lowerCall functions scope name args)
+                        let
+                            direct () =
+                                resolve functions scope name (List.length args)
+                                    |> Result.andThen (lowerCall functions scope name args)
+                        in
+                        if List.isEmpty args then
+                            case namedCallback functions scope name of
+                                Just callback ->
+                                    callback
+
+                                Nothing ->
+                                    direct ()
+
+                        else
+                            direct ()
 
         RecordExpr base fields ->
             lowerRecord functions scope base fields
@@ -876,10 +905,10 @@ lowerAccessorCallback scope expected field =
 
                             -- Accessor code depends only on the canonical field offset.
                             key =
-                                -(2 * index + 1)
+                                -(3 * index + 1)
                         in
-                        generatedCallback scope key (Function [ Record fields ] kind) 1
-                            { kind = kind, code = [ Wasm.LocalGet 0, CustomRuntime.loadField index ], localLimit = 1, lifted = [] }
+                        generatedCallback scope key (Function [ Record fields ] kind) 2 []
+                            { kind = kind, code = [ Wasm.LocalGet 1, CustomRuntime.loadField index ], localLimit = 2, lifted = [] }
                     )
 
         _ ->
@@ -907,19 +936,18 @@ lowerAliasCallback scope expected name alias_ =
                             if Kind.isResolved specialized then
                                 let
                                     arity =
-                                        List.length fields
+                                        1 + List.length fields
 
-                                    -- Alias helpers use even keys, disjoint from field offset helpers.
                                     key =
-                                        -2 * (1 + List.length (List.filter (\aliasName -> aliasName < name.text) (Dict.keys scope.dataContext.types.aliases)))
+                                        -(3 * fieldIndex name.text scope.dataContext.types.aliases + 2)
 
                                     load index ( field, kind ) =
-                                        ( field, { kind = kind, code = [ Wasm.LocalGet index ], localLimit = arity, lifted = [] } )
+                                        ( field, { kind = kind, code = [ Wasm.LocalGet (index + 1) ], localLimit = arity, lifted = [] } )
 
                                     body =
                                         emitRecord { scope | nextSlot = arity } (List.indexedMap load fields)
                                 in
-                                Ok (generatedCallback scope key specialized arity body)
+                                Ok (generatedCallback scope key specialized arity [] body)
 
                             else
                                 Err (at name.span ("Record constructor " ++ name.text ++ " needs a concrete callback type"))
@@ -927,16 +955,30 @@ lowerAliasCallback scope expected name alias_ =
             )
 
 
-generatedCallback : Scope -> Int -> Kind -> Int -> Typed -> Typed
-generatedCallback scope key kind arity body =
+{-| A function value is an arena pointer to a table index and its captures.
+Every indirect entry takes that pointer before the explicit arguments.
+Generated keys separate accessors, alias constructors, and named adapters.
+-}
+generatedCallback : Scope -> Int -> Kind -> Int -> List Local -> Typed -> Typed
+generatedCallback scope key kind arity captures body =
+    let
+        slot =
+            scope.nextSlot
+
+        store index local =
+            [ Wasm.LocalGet slot, Wasm.LocalGet local.index, CustomRuntime.storeField index ]
+    in
     { kind = kind
-    , code = [ Wasm.RefFunc key ]
-    , localLimit = scope.nextSlot
+    , code =
+        [ Wasm.I32Const (4 * (1 + List.length captures)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalTee slot, Wasm.RefFunc key, CustomRuntime.storeTag ]
+            ++ List.concat (List.indexedMap store captures)
+            ++ [ Wasm.LocalGet slot ]
+    , localLimit = slot + 1
     , lifted = [ indexedFunction key arity body ]
     }
 
 
-fieldIndex : String -> Dict String Kind -> Int
+fieldIndex : String -> Dict String a -> Int
 fieldIndex field fields =
     List.length (List.filter (\key -> key < field) (Dict.keys fields))
 
@@ -1577,8 +1619,8 @@ initializeFunction functions annotated binding setup =
                     )
 
 
-{-| A call to an enclosing local function implicitly uses that function's
-captures too. A deterministic order makes caller and callee agree on slots.
+{-| A reference to an enclosing local function implicitly uses that function's
+captures too. A deterministic order makes the caller and closure adapter agree on slots.
 -}
 captureNames : Scope -> List Name -> List String
 captureNames scope references =
@@ -1613,7 +1655,12 @@ resolve functions scope name argumentCount =
                     Ok { params = [], kind = local.kind, suffix = [ Wasm.LocalGet local.index ], prefix = [] }
 
                 ( _, Function params result ) ->
-                    Ok { params = params, kind = result, suffix = [ Wasm.LocalGet local.index, Wasm.CallIndirect (List.length params) 0 ], prefix = [] }
+                    Ok
+                        { params = params
+                        , kind = result
+                        , suffix = [ Wasm.LocalGet local.index, CustomRuntime.loadTag, Wasm.CallIndirect (1 + List.length params) 0 ]
+                        , prefix = [ Wasm.LocalGet local.index ]
+                        }
 
                 _ ->
                     Err (arityError name 0 argumentCount)
@@ -1621,46 +1668,62 @@ resolve functions scope name argumentCount =
         Nothing ->
             case Dict.get name.text scope.localFunctions of
                 Just local ->
-                    if argumentCount == 0 then
-                        if List.isEmpty local.captures then
-                            functionValue name local.index local.params local.kind
-
-                        else
-                            Err (at name.span ("Cannot use a local function that captures values as a callback: " ++ name.text))
-
-                    else
-                        traverse (lookupCapture scope name) local.captures
-                            |> Result.map
-                                (\captures ->
-                                    { params = local.params
-                                    , kind = local.kind
-                                    , suffix = [ Wasm.Call local.index ]
-                                    , prefix = List.map (.index >> Wasm.LocalGet) captures
-                                    }
-                                )
+                    traverse (lookupCapture scope name) local.captures
+                        |> Result.map
+                            (\captures ->
+                                { params = local.params
+                                , kind = local.kind
+                                , suffix = [ Wasm.Call local.index ]
+                                , prefix = List.map (.index >> Wasm.LocalGet) captures
+                                }
+                            )
 
                 Nothing ->
-                    case Dict.get name.text functions of
-                        Just function ->
-                            if argumentCount == 0 && not (List.isEmpty function.signature.params) then
-                                functionValue name function.index function.signature.params function.signature.result
+                    resolveGlobal functions scope.dataContext name
+
+
+namedCallback : Functions -> Scope -> Name -> Maybe (Result Error Typed)
+namedCallback functions scope name =
+    if Dict.member name.text scope.locals then
+        Nothing
+
+    else
+        case Dict.get name.text scope.localFunctions of
+            Just local ->
+                traverse (lookupCapture scope name) local.captures
+                    |> Result.andThen (functionValue scope name local.index local.params local.kind)
+                    |> Just
+
+            Nothing ->
+                Dict.get name.text functions
+                    |> Maybe.andThen
+                        (\function ->
+                            if List.isEmpty function.signature.params then
+                                Nothing
 
                             else
-                                resolveGlobal functions scope.dataContext name
-
-                        Nothing ->
-                            resolveGlobal functions scope.dataContext name
+                                Just (functionValue scope name function.index function.signature.params function.signature.result [])
+                        )
 
 
-functionValue : Name -> Int -> List Kind -> Kind -> Result Error CallTarget
-functionValue name index params result =
+functionValue : Scope -> Name -> Int -> List Kind -> Kind -> List Local -> Result Error Typed
+functionValue scope name index params result captures =
     let
         kind =
             Function params result
     in
     -- shortcut: instantiate polymorphic function references when calls can check them bidirectionally.
     if Kind.isResolved kind then
-        Ok { params = [], kind = kind, suffix = [ Wasm.I32Const index ], prefix = [] }
+        let
+            arity =
+                1 + List.length params
+
+            code =
+                List.concatMap (\slot -> [ Wasm.LocalGet 0, CustomRuntime.loadField slot ]) (List.range 0 (List.length captures - 1))
+                    ++ List.map Wasm.LocalGet (List.range 1 (arity - 1))
+                    ++ [ Wasm.Call index ]
+        in
+        Ok (generatedCallback scope (-3 * (index + 1)) kind arity captures { kind = result, code = code, localLimit = arity, lifted = [] })
 
     else
         Err (at name.span ("A callback needs a concrete signature: " ++ name.text))
