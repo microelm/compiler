@@ -126,7 +126,7 @@ lower source =
         unique "definition" indexed
             |> Result.andThen
                 (\definitions ->
-                    collectDataContext (topCount + Dict.size liftIndices) source.customTypes
+                    collectDataContext (topCount + Dict.size liftIndices) (source.customTypes ++ List.map builtinTuple source.tuples)
                         |> Result.andThen
                             (\dataContext ->
                                 validateSignatures "signature"
@@ -152,6 +152,18 @@ lower source =
                                         )
                             )
                 )
+
+
+{-| Each tuple arity is a private product type with one constructor. The names
+cannot be written as ordinary Elm type or constructor identifiers.
+-}
+builtinTuple : ( Name, Int ) -> CustomType
+builtinTuple ( name, arity ) =
+    let
+        params =
+            List.range 1 arity |> List.map (\index -> { name | text = "field" ++ String.fromInt index })
+    in
+    { name = name, params = params, variants = [ { name = name, fields = List.map (\param -> TypeRef param []) params } ] }
 
 
 collectDataContext : Int -> List CustomType -> Result Error DataContext
@@ -619,7 +631,11 @@ resolvePattern dataContext kind pattern =
 
                 ( Custom owner args, Just constructor ) ->
                     if constructor.owner /= owner then
-                        Err (at name.span ("Constructor " ++ name.text ++ " belongs to " ++ constructor.owner ++ ", not " ++ owner))
+                        if String.startsWith "(" name.text then
+                            Err (at name.span ("Tuple pattern has " ++ String.fromInt (List.length fields) ++ " fields; subject has type " ++ Kind.text kind))
+
+                        else
+                            Err (at name.span ("Constructor " ++ name.text ++ " belongs to " ++ constructor.owner ++ ", not " ++ owner))
 
                     else if List.length constructor.fields /= List.length fields then
                         Err

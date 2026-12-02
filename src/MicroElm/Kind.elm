@@ -129,10 +129,23 @@ text kind =
             let
                 argument arg =
                     case arg of
-                        Custom _ (_ :: _) ->
-                            "(" ++ text arg ++ ")"
+                        Custom child (_ :: _) ->
+                            if isTuple child then
+                                text arg
+
+                            else
+                                "(" ++ text arg ++ ")"
 
                         _ ->
                             text arg
             in
-            String.join " " (name :: List.map argument args)
+            if isTuple name then
+                "(" ++ String.join ", " (List.map text args) ++ ")"
+
+            else
+                String.join " " (name :: List.map argument args)
+
+
+isTuple : String -> Bool
+isTuple name =
+    name == "(,)" || name == "(,,)"

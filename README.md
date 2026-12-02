@@ -20,8 +20,11 @@ Seven of the original eight examples run through this path. V006 still needs new
 
 Custom types can be recursive and take type parameters, such as `type Chain a = End | Link a (Chain a)`. Constructors infer type arguments from their fields; the same declaration can be used as `Chain Int` or `Chain Expr`. Private top-level annotations can quantify type variables, as in `length : Chain a -> Int`. Each call infers its own type arguments, but all calls share one Wasm function. Local annotations still require concrete types. Ambiguous `case` subjects such as bare `End` still need a typed binding first. `case` supports nested constructor patterns like `Add (Literal x) (Literal y)` and reports missing or unreachable branches. A name binds the matched value, and `_` ignores it; both can be used as a fallback arm. The arms share an indentation level, and a multiline arm body is indented below its pattern. Custom values stay internal: private top-level functions and local functions can accept and return them, but the host ABI stays `Int`-only. Use an explicit `exposing` list when a module includes private helpers with non-`Int` signatures. Try **Recursive types: expression trees** for private `build` and `eval` functions, **Parameterized types: Chain Int and Chain Expr** for two instantiations of the same type, or **Polymorphic functions: one length helper** to use one function at both types. [`CustomRuntime`](src/MicroElm/CustomRuntime.elm) stores values in a private linear-memory arena, reset on each host call and bounded to 16 MiB per invocation.
 
+Pairs and triples work in expressions, type signatures, and `case` patterns, including when nested in a custom value. Try **Tuples: return a value and offset** in the workbench. Tuples stay private to Wasm; tuple patterns in `let` bindings and function parameters are not supported yet.
+
 ## Path toward self-hosting
 
+- Add list and record syntax so the compiler can represent its own collections and state.
 - Add inferred polymorphism and higher-order functions.
 - Expand the integer operators and multiline expression support, with execution tests for each new construct.
 - Extend the scope analysis to support mutually recursive groups and functions as values.

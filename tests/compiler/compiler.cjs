@@ -453,6 +453,52 @@ test('nested coverage diagnoses missing combinations, unreachable arms, and inva
     }
 });
 
+test('tuples carry distinct field types and destructure in nested case patterns', async () => {
+    const { exports } = await instantiate(read('workbench/tuples.txt'));
+    assert.deepEqual(Object.keys(exports), ['scanScore']);
+    assert.equal(exports.scanScore(81, 8), 42);
+    assert.equal(exports.scanScore(48, 0), 1);
+
+    const result = await instantiate(`module Demo exposing (answer)
+type Item = Empty | Full (Int, Bool)
+
+answer n =
+    case inspect (n, True, 2) of
+        (Full (found, flag), _, extra) -> if flag then found + extra else 0
+        (Empty, _, extra) -> extra
+
+inspect : (Int, Bool, Int) -> (Item, (Int, Int), Int)
+inspect triple =
+    case triple of
+        (value, flag, extra) ->
+            ( if value > 0 then Full (value, flag) else Empty
+            , (0, 0)
+            , extra
+            )
+`);
+    assert.equal(result.exports.answer(40), 42);
+    assert.equal(result.exports.answer(0), 2);
+});
+
+test('tuple diagnostics preserve type, field order, and export boundaries', async () => {
+    const header = 'module Demo exposing (answer)\n';
+    for (const [body, stage, message] of [
+        ['answer = take (True, 1)\ntake : (Int, Bool) -> Int\ntake pair = 1', 'Compile', 'Expected (Int, Bool), got (Bool, Int)'],
+        ['answer =\n    case (1, 2) of\n        (a, b, c) -> a', 'Compile', 'Tuple pattern has 3 fields; subject has type (Int, Int)'],
+        ['answer =\n    case (1, 2) of\n        (a, a) -> a', 'Compile', 'Pattern name shadows'],
+        ['answer = (1, 2, 3, 4)', 'Parse', 'Tuples can have only two or three elements'],
+        ['answer =\n    case (1, 2, 3) of\n        (a, b, c, d) -> a', 'Parse', 'Tuples can have only two or three elements'],
+        ['answer : (Int, Int, Int, Int) -> Int\nanswer input = 0', 'Parse', 'Tuples can have only two or three elements'],
+        ['answer = (1, )', 'Parse', 'Expected a tuple expression'],
+        ['answer : (Int, Int)\nanswer = (1, 2)', 'Compile', 'Export answer must take and return only Int'],
+    ]) {
+        const { error, bytes } = await compile(header + body);
+        assert.equal(error?.stage, stage, body);
+        assert.ok(error.message.includes(message), error.message);
+        assert.deepEqual(bytes, []);
+    }
+});
+
 test('the private custom-value arena grows within a call and resets between calls', async () => {
     const { exports } = await instantiate(`module Demo exposing (allocateMany)
 type Item = Item Int Int Int

@@ -19,6 +19,7 @@ type alias Source =
     , definitions : List Definition
     , signatures : List ( Name, List TypeRef )
     , customTypes : List CustomType
+    , tuples : List ( Name, Int )
     }
 
 
@@ -113,7 +114,8 @@ Expr          <- Case / If / Let / Comparison
 Case          <- <'case'> !IdentTail {caseStart} Gap (Expr / {expectedScrutinee}) Gap ('of' !IdentTail / {expectedOf}) {ofEnd} Gap (&{firstArmIndent} / {expectedArmIndent}) CaseArm (Gap &{nextArmIndent} &PatternHead CaseArm)* {caseEnd}
 CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArmArrow}) {armBodyStart} Gap (&{armBodyIndent} / {expectedArmBodyIndent}) (Expr / {expectedArmBody}) {armEnd}
 Pattern       <- <ConstructorName> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' H Pattern H ')' / <ConstructorName> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / <ConstructorName> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 PatternHead   <- ConstructorName / Name / '_' / '('
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
@@ -122,7 +124,8 @@ LocalEntry    <- LocalSignature / LocalBinding
 LocalSignature <- <Name> {localName} H ':' H LocalType (H '->' H LocalType)* {localSignatureEnd}
 LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
 TypeExpr      <- TypeAtom {typeRefStart} (H1 TypeAtom {typeArg})* {typeRefEnd}
-TypeAtom      <- '(' H TypeExpr H ')' / <(Upper / Name)> {simpleType}
+TypeAtom      <- '(' Gap TypeExpr Gap TypeTuple? ')' / <(Upper / Name)> {simpleType}
+TypeTuple     <- ',' Gap (TypeExpr / {expectedTupleType}) Gap (',' Gap (TypeExpr / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
 LocalBinding  <- (<Name> {localName} / {expectedBinding}) (H1 <Name> {localParam})* H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 InKeyword     <- 'in' !IdentTail
 Comparison    <- Sum (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' H Compared {less} / '>' H Compared {greater} ))?
@@ -132,7 +135,9 @@ Product       <- Value (H '*' H (Value / {expectedOperand}) {multiply})*
 Value         <- Application / <'-' [0-9]+> {integer} / Atom
 Application   <- (<(Name / ConstructorName)> / <('(+)' / '(-)' / '(*)')>) {callStart} (H1 Atom {callArg})* {callEnd}
 Atom          <- Group / <[0-9]+> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Name / ConstructorName)> {reference}
-Group         <- <'('> {groupStart} H Expr H ')' {groupEnd}
+Group         <- <'('> {groupStart} Gap Expr Gap ExprTuple? ')' {groupEnd}
+ExprTuple     <- ',' Gap (Expr / {expectedTupleExpr}) Gap (',' Gap (Expr / {expectedTupleExpr}) Gap {exprTriple} / {exprPair}) TupleEnd
+TupleEnd      <- (&',' {tupleTooWide}) / !','
 Name          <- !Keyword [a-z] IdentTail*
 Keyword       <- ('if' / 'then' / 'else' / 'let' / 'in' / 'case' / 'of' / 'module' / 'import' / 'exposing' / 'type' / 'port' / 'as') !IdentTail
 Upper         <- [A-Z] IdentTail*
@@ -202,6 +207,7 @@ type alias State =
     , types : List TypeRef
     , typeFrames : List ( TypeRef, List TypeRef )
     , customTypes : List CustomType
+    , tuples : List ( Name, Int )
     , bodyStart : Int
     }
 
@@ -227,6 +233,7 @@ initial =
     , types = []
     , typeFrames = []
     , customTypes = []
+    , tuples = []
     , bodyStart = 0
     }
 
@@ -255,6 +262,7 @@ parse source =
                 , definitions = List.reverse state.definitions
                 , signatures = List.reverse state.signatures
                 , customTypes = List.reverse state.customTypes
+                , tuples = List.reverse state.tuples
                 }
             )
 
@@ -457,6 +465,12 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing type application"
 
+        "typePair" ->
+            finishTypeTuple 2 offset state
+
+        "typeTriple" ->
+            finishTypeTuple 3 offset state
+
         "topType" ->
             popType (\ref -> Ok { state | signatureTypes = ref :: state.signatureTypes })
 
@@ -544,6 +558,12 @@ action source lines event value offset state =
 
         "groupStart" ->
             Ok { state | groups = token.start :: state.groups }
+
+        "exprPair" ->
+            finishExprTuple 2 offset state
+
+        "exprTriple" ->
+            finishExprTuple 3 offset state
 
         "groupEnd" ->
             case ( state.groups, state.expressions ) of
@@ -679,6 +699,12 @@ action source lines event value offset state =
 
                 [] ->
                     Err "Missing constructor pattern"
+
+        "patternPair" ->
+            finishPatternTuple 2 offset state
+
+        "patternTriple" ->
+            finishPatternTuple 3 offset state
 
         "patternLeaf" ->
             Ok { state | patterns = Match name [] :: state.patterns }
@@ -830,6 +856,18 @@ action source lines event value offset state =
         "expectedArmBody" ->
             Err "Expected a branch expression after '->'"
 
+        "expectedTupleExpr" ->
+            Err "Expected a tuple expression after ','"
+
+        "expectedTupleType" ->
+            Err "Expected a tuple field type after ','"
+
+        "expectedTuplePattern" ->
+            Err "Expected a tuple field pattern after ','"
+
+        "tupleTooWide" ->
+            Err "Tuples can have only two or three elements"
+
         "expectedLineEnd" ->
             Err "Unexpected token; expected the end of the declaration"
 
@@ -838,6 +876,63 @@ action source lines event value offset state =
 
         _ ->
             Err ("Unknown grammar action: " ++ event)
+
+
+finishTuple : Int -> Int -> (item -> Span) -> (Name -> List item -> item) -> List item -> (List item -> State -> State) -> State -> Result String State
+finishTuple arity offset spanOf build stack store state =
+    case List.reverse (List.take arity stack) of
+        first :: rest ->
+            let
+                span =
+                    { start = (spanOf first).start, end = offset }
+
+                name =
+                    { text = "(" ++ String.repeat (arity - 1) "," ++ ")", span = span }
+
+                tuples =
+                    if List.any (Tuple.second >> (==) arity) state.tuples then
+                        state.tuples
+
+                    else
+                        ( name, arity ) :: state.tuples
+            in
+            Ok (store (build name (first :: rest) :: List.drop arity stack) { state | tuples = tuples })
+
+        [] ->
+            Err "Missing tuple elements"
+
+
+finishExprTuple : Int -> Int -> State -> Result String State
+finishExprTuple arity offset state =
+    finishTuple arity
+        offset
+        .span
+        (\name args -> { span = name.span, node = Apply name args })
+        state.expressions
+        (\items current -> { current | expressions = items })
+        state
+
+
+finishTypeTuple : Int -> Int -> State -> Result String State
+finishTypeTuple arity offset state =
+    finishTuple arity
+        offset
+        (\(TypeRef name _) -> name.span)
+        TypeRef
+        state.types
+        (\items current -> { current | types = items })
+        state
+
+
+finishPatternTuple : Int -> Int -> State -> Result String State
+finishPatternTuple arity offset state =
+    finishTuple arity
+        offset
+        patternSpan
+        Match
+        state.patterns
+        (\items current -> { current | patterns = items })
+        state
 
 
 push : Span -> Expression -> State -> Result String State

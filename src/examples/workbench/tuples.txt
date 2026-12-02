@@ -1,0 +1,13 @@
+module Demo.Tuples exposing (scanScore)
+
+-- Try scanScore(81, 8). The private helper returns a value and next offset.
+scanScore : Int -> Int -> Int
+scanScore code offset =
+    case readDigit code offset of
+        ( value, nextOffset ) ->
+            value + nextOffset
+
+
+readDigit : Int -> Int -> ( Int, Int )
+readDigit code offset =
+    ( code - 48, offset + 1 )
