@@ -65,4 +65,6 @@ Pipes now work for named calls, including indented chains. Existing tuple and co
 
 ## Next
 
-Run a compile probe against the unchanged byte encoder to identify the first remaining blocker. Plan unsigned 32-bit word handling without widening the host ABI, and implement only the missing syntax and core calls the probe exercises. [`Wasm.Core.Bytes`](../src/Wasm/Core/Bytes.elm) is a useful candidate: it has only one explicit import (`Bitwise`) and a native encoder test suite for comparison, but still needs syntax, library, and numeric support. Once the encoder runs, bring up the PEG parser and then `MicroElm.Compiler.compile`. Compare diagnostics and behavior against the reference compiler before attempting the second generation.
+Run `MICROELM_PROBE_ENCODER=1 make test-compiler` to compile the unchanged [`Wasm.Core.Bytes`](../src/Wasm/Core/Bytes.elm) with an `Int -> Int` entry point that calls `Bytes.finish` on `Bytes.byte`. The probe is opt-in while the encoder cannot compile. The first failure is at `Bytes.elm:77:21` (offset 1542): in `label ++ " out of range: "`, the parser consumes the first `+` as addition and reports “Expected an expression after the operator” at the second `+`.
+
+Add string concatenation with Elm's `++` fixity, then rerun the probe. Unsigned 32-bit word handling remains a separate gap; keep the host ABI unchanged. Once the encoder runs, compare its outputs with the existing encoder fixtures, then bring up the PEG parser and `MicroElm.Compiler.compile` before attempting the second generation.

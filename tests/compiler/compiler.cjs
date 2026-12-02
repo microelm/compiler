@@ -433,6 +433,25 @@ inspect rule =
     assert.deepEqual([0, 1, 0].map(instance.exports.score), [5, 65, 5]);
 });
 
+test('the unchanged Wasm.Core.Bytes encoder emits a byte in Wasm', { skip: !process.env.MICROELM_PROBE_ENCODER }, async () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../src/Wasm/Core/Bytes.elm'), 'utf8');
+    const artifact = await compile(`module Demo exposing (answer)
+import Wasm.Core.Bytes as Bytes
+
+answer input =
+    case Bytes.finish addByte 0 (Bytes.byte input) of
+        Ok sum -> sum
+        Err _ -> -1
+
+addByte : Int -> Int -> Int
+addByte n sum = n + sum
+`, listCore, preludeCore, coreData, [{ name: 'Wasm.Core.Bytes', source }]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.answer(42), 42);
+    assert.equal(instance.exports.answer(256), -1);
+});
+
 test('text literal and type errors are reported without widening the host ABI', async () => {
     const header = 'module Demo exposing (answer)\n';
     for (const [body, stage, message] of [
