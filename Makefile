@@ -58,6 +58,7 @@ test-compiler:
 	trap 'rm -rf "$$tmp"' EXIT
 	$(ELM) make $(SRC)/MicroElm/Workbench.elm tests/compiler/PegChecks.elm --optimize --output="$$tmp/compiler.js"
 	node tests/compiler/compiler.cjs "$$tmp/compiler.js"
+	node tests/compiler/highlight.mjs
 
 clean:
 	@rm -rf elm-stuff

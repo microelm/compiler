@@ -25,7 +25,38 @@ h2 { font-size: 1.125rem; }
 a { color: #7dd3fc; }
 textarea, input, select, button { font: inherit; color: inherit; border: 1px solid var(--border); border-radius: .375rem; }
 select, input, textarea { background: #151416; padding: .5rem; }
-textarea { min-height: 20rem; width: 100%; resize: vertical; font: .95rem/1.6 ui-monospace, monospace; tab-size: 4; }
+.source-editor { position: relative; }
+#source, #source-highlight {
+    margin: 0;
+    padding: .5rem;
+    font: .95rem/1.6 ui-monospace, monospace;
+    font-variant-ligatures: none;
+    tab-size: 4;
+    white-space: pre;
+    overflow: auto;
+}
+#source { position: relative; display: block; min-height: 20rem; width: 100%; resize: vertical; }
+#source-highlight {
+    position: absolute;
+    inset: 0;
+    border: 1px solid transparent;
+    border-radius: .375rem;
+    background: #151416;
+    pointer-events: none;
+    scrollbar-color: transparent transparent;
+}
+#source-highlight:not([hidden]) + #source { color: transparent; background: transparent; caret-color: #f0edf4; }
+#source::selection { color: inherit; background: #7dd3fc55; }
+.elm-keyword { color: var(--accent); }
+.elm-constructor { color: #7dd3fc; }
+.elm-number { color: #fcd49a; }
+.elm-operator { color: #f9a8d4; }
+.elm-comment { color: #a3a0ad; }
+@media (forced-colors: active) {
+    #source-highlight { visibility: hidden; }
+    #source-highlight:not([hidden]) + #source { color: CanvasText; background: Canvas; caret-color: auto; }
+    #source::selection { color: HighlightText; background: Highlight; }
+}
 button { color: #1a1223; background: var(--accent); font-weight: 700; padding: .5rem .75rem; cursor: pointer; }
 button:disabled, select:disabled { opacity: .6; cursor: default; }
 :focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }
@@ -45,5 +76,5 @@ details p { margin-top: .5rem; }
 .shortcut { font-size: .875rem; }
 @media (max-width: 48rem) {
     .workspace { grid-template-columns: minmax(0, 1fr); }
-    textarea { min-height: 14rem; }
+    #source { min-height: 14rem; }
 }

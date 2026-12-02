@@ -1,5 +1,8 @@
+import { highlightElm } from './elm-highlight.js';
+
 const $ = id => document.getElementById(id);
 const source = $('source');
+const sourceHighlight = $('source-highlight');
 const example = $('example');
 const compile = $('compile');
 const status = $('status');
@@ -9,6 +12,17 @@ const exportsList = $('exports');
 const download = $('download');
 
 let downloadUrl;
+
+function syncSourceScroll() {
+    sourceHighlight.scrollTop = source.scrollTop;
+    sourceHighlight.scrollLeft = source.scrollLeft;
+}
+
+function refreshSourceHighlight() {
+    highlightElm(source.value, sourceHighlight);
+    sourceHighlight.hidden = false;
+    syncSourceScroll();
+}
 
 function showStatus(message, state = 'normal') {
     status.textContent = message;
@@ -99,6 +113,7 @@ async function loadExample(name) {
         const response = await fetch(`examples/workbench/${name}.txt`);
         if (!response.ok) throw new Error(`Could not load example (${response.status}).`);
         source.value = await response.text();
+        refreshSourceHighlight();
         showStatus('Ready to compile.');
     } catch (error) {
         showError('Example load', error.message);
@@ -142,7 +157,9 @@ async function init() {
         showStatus('Compiling Elm to Wasm…');
         worker.ports.compileSource.send(pendingSource);
     });
+    source.addEventListener('scroll', syncSourceScroll);
     source.addEventListener('input', () => {
+        refreshSourceHighlight();
         example.value = '';
         clearResults();
         showStatus('Source changed. Compile to see updated exports.');

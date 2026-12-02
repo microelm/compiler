@@ -39,7 +39,10 @@
                         <option value="">Custom source</option>
                     </select>
                 </div>
-                <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea>
+                <div class="source-editor">
+                    <pre id="source-highlight" aria-hidden="true" hidden></pre>
+                    <textarea id="source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea>
+                </div>
                 <div class="controls">
                     <button id="compile" type="button" disabled>Compile to Wasm</button>
                     <span class="muted shortcut">Ctrl / ⌘ + Enter</span>
