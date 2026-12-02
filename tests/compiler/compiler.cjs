@@ -1462,6 +1462,24 @@ answer = 42
     assert.equal(instance.exports.answer(), 42);
 });
 
+test('trailing signature arrows describe returned functions callable in the same expression', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+make : Int -> Int -> Int
+make offset = \\value -> value + offset
+
+alias : Int -> Int
+alias = make 2
+
+answer n =
+    let
+        local : Int -> Int -> Int
+        local offset = \\value -> value + offset
+    in
+    make n 1 + alias 2 + local 3 4
+`);
+    assert.equal(exports.answer(30), 42);
+});
+
 test('callback diagnostics reject type mismatches, bad arity and unsupported references', async () => {
     const source = 'module Demo exposing (answer)\n';
     for (const [body, message, token] of [
@@ -2138,7 +2156,7 @@ test('validates local signatures and rejects mutual recursion', async () => {
     for (const [lines, location, token, message] of [
         [['helper : Int -> Int'], 'helper :', 'helper', 'local annotation has no definition'],
         [['helper : Int -> Int', 'helper : Int -> Int', 'helper x = x'], 'helper :', 'helper', 'Duplicate local annotation'],
-        [['helper : Int -> Int -> Int', 'helper x = x'], 'helper :', 'helper', 'expects 2 argument(s), got 1'],
+        [['helper : Int -> Int -> Int', 'helper x = x'], 'x\n', 'x', 'Expected (Int -> Int), got Int'],
         [['flag : Int', 'flag = False'], 'False', 'False', 'Expected Int, got Bool'],
         [['helper : Int -> Int', 'helper x = x > 0'], 'x > 0', 'x > 0', 'Expected Int, got Bool'],
         [['helper : Int -> Int', 'helper x = helper x x'], 'helper x x', 'helper', 'expects 1 argument(s), got 2'],

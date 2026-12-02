@@ -1746,11 +1746,53 @@ lowerCall expected functions scope name args target =
         lowerPartial expected functions scope name args target remaining
 
     else
-        checkArguments functions scope name target.params args
-            |> Result.map
-                (\( substitutions, values ) ->
-                    emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
-                )
+        let
+            arity =
+                List.length target.params
+
+            invoke applied =
+                checkArguments functions scope name target.params applied
+                    |> Result.map
+                        (\( substitutions, values ) ->
+                            emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (callSuffix target target.environment) values
+                        )
+        in
+        if count <= arity then
+            invoke args
+
+        else
+            case target.kind of
+                Function _ _ ->
+                    invoke (List.take arity args)
+                        |> Result.andThen (applyReturned expected functions scope name (List.drop arity args))
+
+                _ ->
+                    Err (arityError name arity count)
+
+
+applyReturned : Kind -> Functions -> Scope -> Name -> List Expr -> Typed -> Result Error Typed
+applyReturned expected functions scope name args closure =
+    case closure.kind of
+        Function params result ->
+            let
+                slot =
+                    scope.nextSlot
+
+                target =
+                    { params = params, kind = result, environment = [ [ Wasm.LocalGet slot ] ], invocation = Indirect }
+            in
+            lowerCall expected functions { scope | nextSlot = slot + 1 } name args target
+                |> Result.map
+                    (\call ->
+                        { call
+                            | code = closure.code ++ [ Wasm.LocalSet slot ] ++ call.code
+                            , localLimit = max closure.localLimit call.localLimit
+                            , lifted = closure.lifted ++ call.lifted
+                        }
+                    )
+
+        _ ->
+            Err (at name.span "Expected a returned function to apply")
 
 
 callSuffix : CallTarget -> List (List Instruction) -> List Instruction
@@ -2527,8 +2569,8 @@ validateSignatures label isParameter variants arityOf signatures =
         |> Result.map Dict.fromList
 
 
-{-| A type alias can put some or all of a declaration's arrows in the last
-annotation component. Keep any arrows not consumed by named parameters as the result.
+{-| Arrows not consumed by declared parameters describe a returned function.
+Expand aliases in the result only when there are parameters left to account for.
 -}
 signatureForArity : Int -> List Kind -> Kind -> Signature
 signatureForArity arity params result =
@@ -2536,21 +2578,19 @@ signatureForArity arity params result =
         missing =
             arity - List.length params
     in
-    case result of
-        Function more rest ->
-            if missing <= 0 then
+    if missing < 0 then
+        { params = List.take arity params, result = Function (List.drop arity params) result }
+
+    else if missing == 0 then
+        { params = params, result = result }
+
+    else
+        case result of
+            Function more rest ->
+                signatureForArity arity (params ++ more) rest
+
+            _ ->
                 { params = params, result = result }
-
-            else
-                case List.drop missing more of
-                    [] ->
-                        signatureForArity arity (params ++ more) rest
-
-                    remaining ->
-                        { params = params ++ List.take missing more, result = Function remaining rest }
-
-        _ ->
-            { params = params, result = result }
 
 
 checkUnshadowed : String -> Functions -> Scope -> Name -> Result Error ()
