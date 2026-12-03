@@ -225,10 +225,11 @@ Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOp
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
 ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
-Value         <- Application / <'-' IntegerDigits> {integer} / Atom
+Value         <- Application / NegativeLiteral / Atom
+NegativeLiteral <- <'-' IntegerDigits> {integer}
 IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
-Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} Atom {callArg})* {callEnd}
+Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (NegativeLiteral / Atom) {callArg})* {callEnd}
 NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart}
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*

@@ -921,6 +921,14 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('a minus adjacent to an argument literal stays distinct from subtraction', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+combine a b c = c - a - b
+answer n = combine -2147483648 2147483647 -0x1 + n-1
+`);
+    assert.equal(exports.answer(43), 42);
+});
+
 test('hexadecimal literals share the exact Int range and arithmetic of decimal literals', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer, maximum, minimum)
 answer = 0xAb - 0x7f + (-0x2)
