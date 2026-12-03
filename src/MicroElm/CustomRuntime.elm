@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringIndexes, stringLiteral, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -517,6 +517,74 @@ stringStartsWith =
                         )
                     ]
                , int 1
+               ]
+    }
+
+
+{-| Return non-overlapping match offsets in UTF-16 units, as in Elm's String.indexes.
+-}
+stringIndexes : Int -> Int -> { locals : Int, body : List Instruction }
+stringIndexes nilIndex consIndex =
+    let
+        width =
+            2
+
+        limit =
+            3
+
+        start =
+            4
+
+        offset =
+            5
+
+        nil =
+            6
+
+        head =
+            7
+
+        tail =
+            8
+
+        next =
+            9
+
+        unit indices =
+            indices ++ [ int 1, I64Add, int 8, I64Mul, I64Add ] ++ loadTag
+
+        save =
+            [ LocalGet start, LocalGet nil, Call consIndex, LocalSet next
+            , LocalGet tail, LocalGet nil, I64Eq
+            , If Type.EmptyBlock [ LocalGet next, LocalSet head ]
+                [ LocalGet tail, I32WrapI64, LocalGet next, storeField 1 ]
+            , LocalGet next, LocalSet tail, LocalGet width
+            ]
+    in
+    { locals = 8
+    , body =
+        [ Call nilIndex, LocalTee nil, LocalTee head, LocalSet tail, LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee width, I64Eqz, If Type.EmptyBlock [ LocalGet nil, Return ] [], LocalGet 1 ]
+            ++ loadTag
+            ++ [ LocalGet width, I64Sub, LocalSet limit
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        [ LocalGet start, LocalGet limit, I64GtS, BrIf 1, int 0, LocalSet offset
+                        , Block Type.EmptyBlock
+                            [ Loop Type.EmptyBlock
+                                ([ LocalGet offset, LocalGet width, I64Eq, BrIf 1 ]
+                                    ++ unit [ LocalGet 0, LocalGet offset ]
+                                    ++ unit [ LocalGet 1, LocalGet start, LocalGet offset, I64Add ]
+                                    ++ [ I64Ne, BrIf 1, LocalGet offset, int 1, I64Add, LocalSet offset, Br 0 ]
+                                )
+                            ]
+                        , LocalGet start, LocalGet offset, LocalGet width, I64Eq
+                        , If (Type.ResultBlock Type.I64) save [ int 1 ]
+                        , I64Add, LocalSet start, Br 0
+                        ]
+                    ]
+               , LocalGet head
                ]
     }
 

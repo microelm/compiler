@@ -955,6 +955,19 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('String.indexes returns ascending UTF-16 offsets for non-overlapping matches', async () => {
+    const { exports } = await instantiate(`module Demo exposing (matches, empty, missing)
+
+matches =
+    String.indexes "aa" "🚀aa🚀aaaa"
+        |> List.foldl (\\index count -> count * 10 + index) 0
+
+empty = List.length (String.indexes "" "abc")
+missing = List.length (String.indexes "abcd" "abc")
+`);
+    assert.deepEqual([exports.matches(), exports.empty(), exports.missing()], [268, 0, 0]);
+});
+
 test('unchanged upstream Array runs tree operations on the native kernel', async () => {
     const artifact = await compile(`module Demo exposing (answer, maximum)
 import Array

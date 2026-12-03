@@ -425,6 +425,9 @@ readString source =
     if List.take 3 header /= [ "module", "String", "exposing" ] || not (List.all (\name -> List.member name header) (pure ++ List.map (\( name, _, _ ) -> name) natives)) then
         Err { message = "Expected the upstream String module and its exports" }
 
+    else if not (List.member "indexes" header && usesKernel "String" "indexes" source && String.contains "\nindexes : String -> String -> List Int\n" source) then
+        Err { message = "Expected the upstream String.indexes export and kernel binding" }
+
     else
         Result.map2 (++) (traverse (stockDeclaration "String" source) pure) (traverse native natives)
             |> Result.andThen
@@ -4300,6 +4303,22 @@ builtinFunction context name =
 
         "String.fromInt" ->
             primitive "String" Integer Text (DirectHelper (runtimeHelperKey context 2) (CustomRuntime.formatInt context.allocatorIndex))
+
+        "String.indexes" ->
+            if Set.member "String" context.importedQualifiers then
+                Nothing
+
+            else
+                Maybe.map2
+                    (\nil cons ->
+                        { params = [ Text, Text ]
+                        , kind = Custom "List" [ Integer ]
+                        , environment = []
+                        , invocation = DirectHelper (runtimeHelperKey context 27) (CustomRuntime.stringIndexes nil.index cons.index)
+                        }
+                    )
+                    (Dict.get "[]" context.constructors)
+                    (Dict.get "::" context.constructors)
 
         "String.toList" ->
             Maybe.map2 (\nil cons -> CustomRuntime.stringChars nil.index cons.index)

@@ -699,7 +699,7 @@ action source lines event value offset state =
 
         requiresList =
             (String.startsWith "List." value && usesImplicit "List")
-                || (value == "String.toList" && usesImplicit "String")
+                || (List.member value [ "String.toList", "String.indexes" ] && usesImplicit "String")
 
         constructorName =
             if state.trusted && value == "Nil" then
