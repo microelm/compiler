@@ -264,10 +264,8 @@ infer env expr =
             in
             case operand of
                 Just kind ->
-                    infer env left
-                        |> andThen (unify kind)
-                        |> andThen (\_ -> infer env right)
-                        |> andThen (unify kind)
+                    inferAs env kind left
+                        |> andThen (\_ -> inferAs env kind right)
                         |> andThen (\_ -> succeed kind)
 
                 Nothing ->
@@ -573,7 +571,7 @@ applySignature : Environment -> Signature -> List Expr -> Infer Kind
 applySignature env target args =
     let
         check ( template, arg ) =
-            infer env arg |> andThen (unify template)
+            inferAs env template arg
     in
     collect check (List.map2 Tuple.pair target.params args)
         |> andThen
@@ -585,6 +583,16 @@ applySignature env target args =
                     remaining ->
                         succeed (Function remaining target.result)
             )
+
+
+inferAs : Environment -> Kind -> Expr -> Infer ()
+inferAs env expected expr state =
+    case ( normalize state expected, expr.node ) of
+        ( Floating, IntLiteral _ ) ->
+            succeed () state
+
+        _ ->
+            (infer env expr |> andThen (unify expected)) state
 
 
 normalize : State -> Kind -> Kind

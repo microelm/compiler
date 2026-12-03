@@ -69,6 +69,7 @@ type alias DataContext =
     , importedQualifiers : Set String
     , basics : Bool
     , basicsQualifier : Maybe String
+    , basicsKernel : Bool
     , stringKernel : Bool
     , jsArrayKernel : Bool
     , allocatorIndex : Int
@@ -177,6 +178,14 @@ compileWithModules core applicationModules source =
                                             readPreludeData name
                                         )
                                         name
+                                )
+                            |> Result.andThen
+                                (\decls ->
+                                    if List.member "Basics" imports && List.any referencesLogBase (parsed :: libraries) then
+                                        load readLogBase "Basics" |> Result.map (\decl -> decl :: decls)
+
+                                    else
+                                        Ok decls
                                 )
 
                     basics =
@@ -292,6 +301,40 @@ stockDeclaration moduleName source name =
 
         _ ->
             missing
+
+
+referencesLogBase : Source -> Bool
+referencesLogBase source =
+    let
+        qualifier =
+            source.imports
+                |> List.filter (\item -> item.name.text == "Basics")
+                |> List.head
+                |> Maybe.map (.qualifier >> .text)
+                |> Maybe.withDefault "Basics"
+
+        implicit =
+            not (List.any (.name >> .text >> (==) "logBase") source.definitions)
+
+        needs name =
+            name.text == qualifier ++ ".logBase" || (implicit && name.text == "logBase")
+    in
+    List.any (\definition -> List.any needs (Bindings.free definition.params definition.body)) source.definitions
+
+
+readLogBase : String -> Result { message : String } PreludeData
+readLogBase source =
+    if not (List.member "logBase" (stockHeader source)) then
+        Err { message = "Expected the upstream Basics.logBase export" }
+
+    else
+        stockDeclaration "Basics" source "logBase"
+            |> Result.andThen
+                (\body ->
+                    Parser.parse ("module Basics exposing (logBase)\n\n" ++ body)
+                        |> Result.map (\parsed -> { types = [], implementation = Just parsed })
+                        |> Result.mapError (\error -> { message = error.message })
+                )
 
 
 readJsArray : String -> Result Error Source
@@ -924,7 +967,7 @@ preludeExports basics types sources context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "ceiling", "compare", "floor", "modBy", "not", "toFloat" ]
+    [ "ceiling", "compare", "floor", "logBase", "modBy", "not", "toFloat" ]
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -1390,16 +1433,26 @@ lowerPreludeFunctions base plans =
 
                 context =
                     restrictTypes (source.customTypes ++ List.map builtinTuple source.tuples)
-                        { base | stringKernel = source.name.text == "String" }
+                        { base | basicsKernel = source.name.text == "Basics", stringKernel = source.name.text == "String" }
 
-                qualified name =
-                    source.name.text ++ "." ++ name
+                public functions =
+                    let
+                        qualified =
+                            Dict.toList functions
+                                |> List.map (Tuple.mapFirst (\name -> source.name.text ++ "." ++ name))
+                                |> Dict.fromList
+                    in
+                    if context.basicsKernel then
+                        Dict.union qualified functions
+
+                    else
+                        qualified
             in
             prepareFunctions context plan.start source
                 |> Result.andThen
                     (\functions ->
                         traverse (lowerFunction functions plan.lifts context) (Dict.values functions)
-                            |> Result.map (Tuple.pair (Dict.toList functions |> List.map (Tuple.mapFirst qualified) |> Dict.fromList))
+                            |> Result.map (Tuple.pair (public functions))
                     )
                 |> Result.mapError (.message >> coreError source.name.text)
     in
@@ -1497,6 +1550,7 @@ baseDataContext allocatorIndex coreTypes tuples basics =
                     , importedQualifiers = Set.empty
                     , basics = basics
                     , basicsQualifier = Just "Basics"
+                    , basicsKernel = False
                     , stringKernel = False
                     , jsArrayKernel = False
                     , allocatorIndex = allocatorIndex
@@ -2002,7 +2056,11 @@ lowerWithExpected expected functions scope expr =
     in
     case expr.node of
         IntLiteral number ->
-            Ok (emit Integer [ CustomRuntime.int number ])
+            if expected == Floating then
+                Ok (emit Floating [ CustomRuntime.int number, Wasm.F64ConvertI64S, Wasm.I64ReinterpretF64 ])
+
+            else
+                Ok (emit Integer [ CustomRuntime.int number ])
 
         BoolLiteral value ->
             Ok
@@ -4031,6 +4089,25 @@ builtinFunction context name =
                                 ]
                             }
                     }
+
+            else
+                Nothing
+
+        "Elm.Kernel.Basics.log" ->
+            if context.basicsKernel then
+                Just { params = [ Floating ], kind = Floating, environment = [], invocation = DirectHelper (runtimeHelperKey context 14) CustomRuntime.naturalLog }
+
+            else
+                Nothing
+
+        "fdiv" ->
+            if context.basicsKernel then
+                let
+                    -- Both operands arrive in the uniform i64 lane.
+                    body =
+                        [ Wasm.LocalGet 0, Wasm.F64ReinterpretI64, Wasm.LocalGet 1, Wasm.F64ReinterpretI64, Wasm.F64Div, Wasm.I64ReinterpretF64 ]
+                in
+                Just { params = [ Floating, Floating ], kind = Floating, environment = [], invocation = DirectHelper (runtimeHelperKey context 15) { locals = 0, body = body } }
 
             else
                 Nothing

@@ -955,6 +955,50 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('Basics.logBase links portable Wasm only when the application references it', async () => {
+    const source = `module Demo exposing (scaled, tiny, special, depth)
+import Basics as B exposing (logBase)
+
+scaled base x = floor (B.logBase (toFloat base) (toFloat x / 1000) / (1 / 10000000))
+
+halve : Int -> Float -> Float
+halve steps value = if steps == 0 then value else halve (steps - 1) (value / 2)
+
+tiny steps = ceiling (logBase 2 (halve steps 1))
+depth n = floor (logBase 32 (toFloat n))
+special mode =
+    if mode == 0 then floor (logBase 2 0)
+    else if mode == 1 then floor (logBase 2 -1)
+    else if mode == 2 then floor (logBase 2 (1 / 0))
+    else floor (logBase 2 (0 / 0))
+`;
+    const artifact = await compile(source);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance, module } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    for (const base of [2, 3, 10, 32, 199]) {
+        for (const x of [1, 299, 500, 999, 1000, 1001, 1414, 1415, 6000, 32000, 32768000, 2147483647]) {
+            const reference = Math.floor(Math.log(x / 1000) / Math.log(base) * 1e7);
+            assert.ok(Math.abs(instance.exports.scaled(base, x) - reference) <= 1, `${base}: ${x}`);
+        }
+    }
+    assert.deepEqual([0, 1, 1022, 1023, 1074].map(instance.exports.tiny), [0, -1, -1022, -1023, -1074]);
+    for (let depth = 1; depth <= 6; depth++) {
+        assert.equal(instance.exports.depth(32 ** depth), depth);
+        assert.equal(instance.exports.depth(32 ** depth - 1), depth - 1);
+    }
+    for (const mode of [0, 1, 2, 3]) assert.throws(() => instance.exports.special(mode), WebAssembly.RuntimeError);
+
+    const unused = 'module Demo exposing (answer)\nimport Basics as B exposing (logBase)\nanswer = 42';
+    const mutated = coreData.map(item => item.name === 'Basics'
+        ? { ...item, source: item.source.replace('fdiv\n    (Elm.Kernel.Basics.log number)', '^\n    (Elm.Kernel.Basics.log number)') }
+        : item);
+    const omit = await compile(unused, listCore, preludeCore, mutated);
+    assert.equal(omit.error, null, JSON.stringify(omit.error));
+    assert.deepEqual(omit.bytes, (await compile(unused)).bytes);
+    assert.equal((await compile(source, listCore, preludeCore, mutated)).error?.stage, 'Core');
+});
+
 test('Float division and rounding use f64 internally without widening the host ABI', async () => {
     const { exports } = await instantiate(`module Demo exposing (lower, upper)
 import Basics as B exposing (toFloat)

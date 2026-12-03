@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -557,6 +557,108 @@ stringCons allocatorIndex =
                , LocalGet tail, int 8, I64Mul, I32WrapI64, MemoryCopy 0 0
                , LocalGet output
                ]
+    }
+
+
+{-| Compute ln(x) in a standalone module. Inputs, outputs and locals use the i64
+value lane; floating-point operations use f64 on the operand stack.
+-}
+naturalLog : { locals : Int, body : List Instruction }
+naturalLog =
+    let
+        f64 hi lo =
+            F64Const { high = hi, low = lo }
+
+        bits hi =
+            [ f64 hi 0, I64ReinterpretF64 ]
+
+        get slot =
+            [ LocalGet slot, F64ReinterpretI64 ]
+
+        set slot =
+            [ I64ReinterpretF64, LocalSet slot ]
+
+        exponent =
+            [ LocalGet 0, int 52, I64ShrU, int 2047, I64And ]
+
+        scale =
+            1
+
+        s =
+            2
+
+        square =
+            3
+
+        one =
+            f64 0x3FF00000 0
+
+        two =
+            f64 0x40000000 0
+
+        -- For m in [sqrt(1/2), sqrt(2)], s = (m-1)/(m+1) has |s| < 0.172.
+        -- The omitted tail of 2*atanh(s) is below 7e-21 before f64 rounding.
+        coefficients =
+            [ one
+            , f64 0x3FD55555 0x55555555
+            , f64 0x3FC99999 0x9999999A
+            , f64 0x3FC24924 0x92492492
+            , f64 0x3FBC71C7 0x1C71C71C
+            , f64 0x3FB745D1 0x745D1746
+            , f64 0x3FB3B13B 0x13B13B14
+            , f64 0x3FB11111 0x11111111
+            , f64 0x3FAE1E1E 0x1E1E1E1E
+            , f64 0x3FAAF286 0xBCA1AF28
+            , f64 0x3FA86186 0x18618618
+            ]
+
+        -- Generate Horner evaluation for 1 + s²/3 + ... + s^22/23.
+        polynomial =
+            [ f64 0x3FA642C8 0x590B2164 ]
+                ++ List.concatMap (\coefficient -> get square ++ [ F64Mul, coefficient, F64Add ]) (List.reverse coefficients)
+    in
+    { locals = 3
+    , body =
+        get 0
+            ++ [ f64 0 0, F64Eq, If Type.EmptyBlock (bits 0xFFF00000 ++ [ Return ]) [] ]
+            ++ get 0
+            ++ [ f64 0 0, F64Lt, If Type.EmptyBlock (bits 0x7FF80000 ++ [ Return ]) [] ]
+            ++ exponent
+            ++ [ int 2047, I64Eq, If Type.EmptyBlock [ LocalGet 0, Return ] [] ]
+            ++ exponent
+            ++ [ I64Eqz
+               , If Type.EmptyBlock
+                    (get 0 ++ [ f64 0x43500000 0, F64Mul ] ++ set 0 ++ [ int -54, LocalSet scale ])
+                    []
+               ]
+            ++ exponent
+            ++ [ int 1023, I64Sub, LocalGet scale, I64Add, LocalSet scale
+               , LocalGet 0, int 4503599627370495, I64And, one, I64ReinterpretF64, I64Or, LocalSet 0
+               ]
+            ++ get 0
+            ++ [ f64 0x3FF6A09E 0x667F3BCD, F64Gt
+               , If Type.EmptyBlock
+                    (get 0 ++ [ f64 0x3FE00000 0, F64Mul ] ++ set 0 ++ [ LocalGet scale, int 1, I64Add, LocalSet scale ])
+                    []
+               ]
+            ++ get 0
+            ++ [ one, F64Sub ]
+            ++ set 0
+            ++ get 0
+            ++ get 0
+            ++ [ two, F64Add, F64Div ]
+            ++ set s
+            ++ get s
+            ++ get s
+            ++ [ F64Mul ]
+            ++ set square
+            ++ [ LocalGet scale, F64ConvertI64S, f64 0x3FE62E42 0, F64Mul
+               , LocalGet scale, F64ConvertI64S, f64 0x3E9FDF47 0x3DE6AF28, F64Mul
+               ]
+            ++ get s
+            ++ [ two, F64Mul ]
+            ++ polynomial
+            ++ [ F64Mul, F64Add, F64Add, I64ReinterpretF64 ]
     }
 
 
