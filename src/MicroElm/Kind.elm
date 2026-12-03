@@ -64,7 +64,7 @@ constrain : Kind -> Kind -> Dict String Kind -> Maybe (Dict String Kind)
 constrain template actual substitutions =
     case ( template, actual ) of
         ( Parameter parameter, _ ) ->
-            if parameter == "comparable" && not (comparable actual || actual == Unresolved) then
+            if parameter == "comparable" && not (comparableWithHoles True actual) then
                 Nothing
 
             else
@@ -99,8 +99,21 @@ constrain template actual substitutions =
 
 
 comparable : Kind -> Bool
-comparable kind =
-    List.member kind [ Integer, Text, Character, Rigid "comparable" ]
+comparable =
+    comparableWithHoles False
+
+
+comparableWithHoles : Bool -> Kind -> Bool
+comparableWithHoles allowHoles kind =
+    case kind of
+        Custom name args ->
+            (name == "List" || isTuple name) && List.all (comparableWithHoles allowHoles) args
+
+        Unresolved ->
+            allowHoles
+
+        _ ->
+            List.member kind [ Integer, Text, Character, Rigid "comparable" ]
 
 
 pairedFields : Dict String Kind -> Dict String Kind -> Maybe (List ( String, Kind, Kind ))

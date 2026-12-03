@@ -715,11 +715,43 @@ before key bound = key < bound
     assert.deepEqual([41, 43].map(instance.exports.answer), [42, 0]);
 });
 
+test('comparable orders lists and tuples lexicographically through generic calls', async () => {
+    const { exports } = await instantiate(`module Demo exposing (nested, prefix, partial, lastField)
+
+order : comparable -> comparable -> Int
+order a b =
+    case compare a b of
+        LT -> -1
+        EQ -> 0
+        GT -> 1
+
+through : comparable -> comparable -> Int
+through a b = order ([a], 9) ([b], 9)
+
+nested n =
+    if n < 0 then through ("a", 9) ("b", 0)
+    else if n == 0 then through ("a", 0) ("a", 0)
+    else through ("a", 1) ("a", 0)
+prefix n = order [] [ n ]
+partial n =
+    let
+        before = order [ 3, 5 ]
+    in
+    before [ 3, n ]
+lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
+`);
+    assert.deepEqual([-1, 0, 1].map(exports.nested), [-1, 0, 1]);
+    assert.equal(exports.prefix(42), -1);
+    assert.deepEqual([4, 5, 6].map(exports.partial), [1, 0, -1]);
+    assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
+});
+
 test('comparable does not accept Bool, records, or mixed operand types', async () => {
     for (const [body, message] of [
         ['compare True False', /Expected comparable, got Bool/],
-        ['{ key = 1 } < { key = 2 }', /Expected comparable Int, String, or Char/],
+        ['{ key = 1 } < { key = 2 }', /Expected comparable Int, String, Char, list, or tuple/],
         ['compare "1" 1', /Expected String, got Int/],
+        ['compare [True] [False]', /Expected comparable, got List Bool/],
     ]) {
         const { error } = await compile(`module Demo exposing (answer)\nanswer = let test = ${body} in 0`);
         assert.equal(error?.stage, 'Compile', JSON.stringify(error));

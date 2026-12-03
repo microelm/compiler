@@ -1602,6 +1602,20 @@ linkCallbackInstructions base helperIndices instructions indices =
                 Wasm.Call key ->
                     ( (Dict.get key helperIndices |> Maybe.map Wasm.Call |> Maybe.withDefault instruction) :: reversed, known )
 
+                Wasm.Block block body ->
+                    let
+                        ( linked, updated ) =
+                            linkCallbackInstructions base helperIndices body known
+                    in
+                    ( Wasm.Block block linked :: reversed, updated )
+
+                Wasm.Loop block body ->
+                    let
+                        ( linked, updated ) =
+                            linkCallbackInstructions base helperIndices body known
+                    in
+                    ( Wasm.Loop block linked :: reversed, updated )
+
                 Wasm.If block yes no ->
                     let
                         ( left, afterLeft ) =
@@ -2007,8 +2021,11 @@ lowerCall expected functions scope name args target =
                             witnessArgument scope name target substitutions
                                 |> Result.map
                                     (\witness ->
-                                        emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (witness ++ callSuffix target target.environment) values
-                                            |> linkDirectHelper target
+                                        let
+                                            value =
+                                                emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (witness.code ++ callSuffix target target.environment) values
+                                        in
+                                        linkDirectHelper scope.dataContext target { value | lifted = value.lifted ++ witness.lifted }
                                     )
                         )
         in
@@ -2025,8 +2042,8 @@ lowerCall expected functions scope name args target =
                     Err (arityError name arity count)
 
 
-linkDirectHelper : CallTarget -> Typed -> Typed
-linkDirectHelper target value =
+linkDirectHelper : DataContext -> CallTarget -> Typed -> Typed
+linkDirectHelper context target value =
     let
         link key arity helper =
             { value
@@ -2040,6 +2057,7 @@ linkDirectHelper target value =
 
         OrderedHelper key helper ->
             link key (1 + List.length target.params) helper
+                |> (\linked -> { linked | lifted = comparisonFunction context :: linked.lifted })
 
         _ ->
             value
@@ -2055,28 +2073,80 @@ comparisonSlot =
     "$comparison"
 
 
-comparisonWitness : Scope -> Span -> Kind -> Result Error (List Instruction)
+type alias Witness =
+    { code : List Instruction, lifted : List IndexedFunction }
+
+
+comparisonFunction : DataContext -> IndexedFunction
+comparisonFunction context =
+    let
+        key =
+            runtimeHelperKey context 5
+
+        helper =
+            CustomRuntime.compareValues key
+    in
+    indexedFunction key 3 { kind = Integer, code = helper.body, localLimit = 3 + helper.locals, lifted = [] }
+
+
+comparisonWitness : Scope -> Span -> Kind -> Result Error Witness
 comparisonWitness scope span kind =
+    let
+        single code =
+            { code = [ code ], lifted = [] }
+
+        unsupported =
+            Err (at span ("Expected comparable Int, String, Char, list, or tuple, got " ++ Kind.text kind))
+
+        descriptor count fixed children =
+            let
+                key =
+                    runtimeHelperKey scope.dataContext 7
+
+                helper =
+                    CustomRuntime.comparisonDescriptor scope.dataContext.allocatorIndex
+
+                pack parts =
+                    { code = [ CustomRuntime.int count ] ++ List.concatMap .code parts ++ fixed ++ [ Wasm.Call key ]
+                    , lifted = indexedFunction key 4 { kind = Integer, code = helper.body, localLimit = 4 + helper.locals, lifted = [] } :: List.concatMap .lifted parts
+                    }
+            in
+            traverse (comparisonWitness scope span) children |> Result.map pack
+    in
     case kind of
         Integer ->
-            Ok [ CustomRuntime.int 0 ]
+            Ok (single (CustomRuntime.int 0))
 
         Text ->
-            Ok [ CustomRuntime.int 1 ]
+            Ok (single (CustomRuntime.int 1))
 
         Character ->
-            Ok [ CustomRuntime.int 2 ]
+            Ok (single (CustomRuntime.int 2))
 
         Rigid "comparable" ->
             Dict.get comparisonSlot scope.locals
-                |> Maybe.map (.index >> Wasm.LocalGet >> List.singleton)
+                |> Maybe.map (.index >> Wasm.LocalGet >> single)
                 |> Result.fromMaybe (at span "Missing comparison witness")
 
+        Custom "List" [ item ] ->
+            case Dict.get "[]" scope.dataContext.constructors of
+                Just nil ->
+                    descriptor 1 [ CustomRuntime.int nil.tag, CustomRuntime.int 0 ] [ item ]
+
+                Nothing ->
+                    unsupported
+
+        Custom "(,)" ([ _, _ ] as items) ->
+            descriptor 2 [ CustomRuntime.int 0 ] items
+
+        Custom "(,,)" ([ _, _, _ ] as items) ->
+            descriptor 3 [] items
+
         _ ->
-            Err (at span ("Expected comparable Int, String, or Char, got " ++ Kind.text kind))
+            unsupported
 
 
-witnessArgument : Scope -> Name -> CallTarget -> Dict String Kind -> Result Error (List Instruction)
+witnessArgument : Scope -> Name -> CallTarget -> Dict String Kind -> Result Error Witness
 witnessArgument scope name target substitutions =
     let
         resolveWitness () =
@@ -2090,7 +2160,7 @@ witnessArgument scope name target substitutions =
             resolveWitness ()
 
         _ ->
-            Ok []
+            Ok { code = [], lifted = [] }
 
 
 applyReturned : Kind -> Functions -> Scope -> Name -> List Expr -> Typed -> Result Error Typed
@@ -2165,7 +2235,7 @@ lowerPartial expected functions scope name args target remaining =
                     Kind.instantiate substitutions signature
 
                 extra =
-                    if List.isEmpty witness then
+                    if List.isEmpty witness.code then
                         []
 
                     else
@@ -2183,15 +2253,15 @@ lowerPartial expected functions scope name args target remaining =
                     -(4 * (name.span.start * scope.dataContext.allocatorIndex + scope.functionIndex + 1))
 
                 closure =
-                    generatedCallback scope key kind arity (target.environment ++ List.map .code values ++ (if List.isEmpty witness then [] else [ witness ]))
+                    generatedCallback scope key kind arity (target.environment ++ List.map .code values ++ (if List.isEmpty witness.code then [] else [ witness.code ]))
                         { kind = target.kind, code = code, localLimit = arity, lifted = [] }
             in
             if Kind.isResolved kind then
                 Ok
-                    (linkDirectHelper target
+                    (linkDirectHelper scope.dataContext target
                         { closure
                             | localLimit = List.foldl (.localLimit >> max) closure.localLimit values
-                            , lifted = closure.lifted ++ List.concatMap .lifted values
+                            , lifted = closure.lifted ++ List.concatMap .lifted values ++ witness.lifted
                         }
                     )
 
@@ -3330,10 +3400,9 @@ functionValue expected scope name index params result captures =
                 Maybe.andThen (Dict.get "comparable") substitutions
                     |> Maybe.withDefault Unresolved
                     |> comparisonWitness scope name.span
-                    |> Result.map List.singleton
 
             else
-                Ok []
+                Ok { code = [], lifted = [] }
 
         captureCodes =
             List.map (.index >> Wasm.LocalGet >> List.singleton) captures
@@ -3346,13 +3415,23 @@ functionValue expected scope name index params result captures =
 
         generate extra =
             let
+                capturedWitness =
+                    if List.isEmpty extra.code then
+                        []
+
+                    else
+                        [ extra.code ]
+
                 code =
                     List.concatMap loadCapture (List.range 0 (List.length captures - 1))
                         ++ List.map Wasm.LocalGet (List.range 1 (arity - 1))
-                        ++ (if List.isEmpty extra then [] else loadCapture (List.length captures))
+                        ++ (if List.isEmpty capturedWitness then [] else loadCapture (List.length captures))
                         ++ [ Wasm.Call index ]
+
+                closure =
+                    generatedCallback scope (-(4 * index + 3)) kind arity (captureCodes ++ capturedWitness) { kind = result, code = code, localLimit = arity, lifted = [] }
             in
-            generatedCallback scope (-(4 * index + 3)) kind arity (captureCodes ++ extra) { kind = result, code = code, localLimit = arity, lifted = [] }
+            { closure | lifted = closure.lifted ++ extra.lifted }
     in
     if Kind.isResolved kind then
         Result.map generate witness
@@ -3481,15 +3560,17 @@ coreCompare context =
                 , environment = []
                 , invocation =
                     OrderedHelper (runtimeHelperKey context 6)
-                        (CustomRuntime.compareValues
-                            [ Wasm.LocalTee 6, CustomRuntime.int 0, Wasm.I64LtS
+                        { locals = 1
+                        , body =
+                            [ Wasm.LocalGet 0, Wasm.LocalGet 1, Wasm.LocalGet 2
+                            , Wasm.Call (runtimeHelperKey context 5), Wasm.LocalTee 3, CustomRuntime.int 0, Wasm.I64LtS
                             , Wasm.If (Type.ResultBlock Type.I64)
                                 [ Wasm.Call lt.index ]
-                                [ Wasm.LocalGet 6, Wasm.I64Eqz
+                                [ Wasm.LocalGet 3, Wasm.I64Eqz
                                 , Wasm.If (Type.ResultBlock Type.I64) [ Wasm.Call eq.index ] [ Wasm.Call gt.index ]
                                 ]
                             ]
-                        )
+                        }
                 }
             )
             (Dict.get "LT" context.constructors)
@@ -3553,15 +3634,12 @@ lowerBinary functions scope span operator left right =
                                                         key =
                                                             runtimeHelperKey scope.dataContext 5
 
-                                                        helper =
-                                                            CustomRuntime.compareValues []
-
                                                         value =
-                                                            combine Boolean (\first second -> first ++ second ++ witness ++ [ Wasm.Call key, CustomRuntime.int 0 ] ++ flag) a b
+                                                            combine Boolean (\first second -> first ++ second ++ witness.code ++ [ Wasm.Call key, CustomRuntime.int 0 ] ++ flag) a b
                                                     in
                                                     { value
                                                         | lifted =
-                                                            indexedFunction key 3 { kind = Integer, code = helper.body, localLimit = 3 + helper.locals, lifted = [] } :: value.lifted
+                                                            comparisonFunction scope.dataContext :: (value.lifted ++ witness.lifted)
                                                     }
                                                 )
                                 )

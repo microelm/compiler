@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringLiteral, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringLiteral, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -291,11 +291,11 @@ stringChars nil cons =
     }
 
 
-{-| Witness 0 compares signed Ints, 1 compares UTF-16 strings, and 2 compares Chars
-in Elm's UTF-16 order. `finish` consumes the resulting -1, 0, or 1.
+{-| Return -1, 0, or 1. Scalar witnesses order signed Ints and UTF-16 text.
+Negative witnesses point to a descriptor for lexicographic list or tuple ordering.
 -}
-compareValues : List Instruction -> { locals : Int, body : List Instruction }
-compareValues finish =
+compareValues : Int -> { locals : Int, body : List Instruction }
+compareValues index =
     let
         left =
             4
@@ -320,6 +320,64 @@ compareValues finish =
         readUnit slot =
             [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadTag
 
+        descriptor =
+            cursor
+
+        element =
+            right
+
+        readIndexed pointer =
+            [ LocalGet pointer, LocalGet element, int 8, I64Mul, I64Add ] ++ loadTag
+
+        stopIfDifferent =
+            [ Call index, LocalTee a, I64Eqz, I32Eqz, If Type.EmptyBlock [ LocalGet a, Return ] [] ]
+
+        emptyList slot =
+            [ LocalGet slot ] ++ loadTag ++ [ LocalGet descriptor ] ++ loadField 1 ++ [ I64Eq, I64ExtendI32U ]
+
+        lists =
+            [ Loop Type.EmptyBlock
+                (emptyList 0
+                    ++ [ LocalSet a ]
+                    ++ emptyList 1
+                    ++ [ LocalTee b, LocalGet a, I64Or, I32WrapI64, If Type.EmptyBlock (order b a ++ [ Return ]) []
+                       , LocalGet 0
+                       ]
+                    ++ loadField 0
+                    ++ [ LocalGet 1 ]
+                    ++ loadField 0
+                    ++ [ LocalGet descriptor ]
+                    ++ loadField 0
+                    ++ stopIfDifferent
+                    ++ [ LocalGet 0 ]
+                    ++ loadField 1
+                    ++ [ LocalSet 0, LocalGet 1 ]
+                    ++ loadField 1
+                    ++ [ LocalSet 1, Br 0 ]
+                )
+            , Unreachable
+            ]
+
+        tuples =
+            [ int 1, LocalSet element
+            , Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet element, LocalGet left, I64GtU, BrIf 1 ]
+                        ++ readIndexed 0
+                        ++ readIndexed 1
+                        ++ readIndexed descriptor
+                        ++ stopIfDifferent
+                        ++ [ LocalGet element, int 1, I64Add, LocalSet element, Br 0 ]
+                    )
+                ]
+            , int 0, Return
+            ]
+
+        composite =
+            [ int -1, LocalGet 2, I64Sub, LocalTee descriptor ]
+                ++ loadTag
+                ++ [ LocalTee left, int 1, I64Eq, If Type.EmptyBlock lists tuples ]
+
         charKey slot =
             let
                 relative =
@@ -337,7 +395,8 @@ compareValues finish =
     in
     { locals = 5
     , body =
-        [ Block (Type.ResultBlock Type.I64)
+        [ LocalGet 2, int 0, I64LtS, If Type.EmptyBlock composite []
+        , Block (Type.ResultBlock Type.I64)
             ([ LocalGet 2, I64Eqz, If Type.EmptyBlock (order 0 1 ++ [ Br 1 ]) []
              , LocalGet 2, int 2, I64Eq
              , If Type.EmptyBlock (charKey 0 ++ [ LocalSet a ] ++ charKey 1 ++ [ LocalSet b ] ++ order a b ++ [ Br 1 ]) []
@@ -365,7 +424,22 @@ compareValues finish =
                 ++ order left right
             )
         ]
-            ++ finish
+    }
+
+
+{-| Store the shape and child witnesses in the arena. Negative descriptors cannot
+be confused with the scalar witnesses 0, 1, and 2, even at arena address zero.
+-}
+comparisonDescriptor : Int -> { locals : Int, body : List Instruction }
+comparisonDescriptor allocatorIndex =
+    { locals = 1
+    , body =
+        [ int 32, Call allocatorIndex, LocalTee 4, I32WrapI64, LocalGet 0, storeTag
+        , LocalGet 4, I32WrapI64, LocalGet 1, storeField 0
+        , LocalGet 4, I32WrapI64, LocalGet 2, storeField 1
+        , LocalGet 4, I32WrapI64, LocalGet 3, storeField 2
+        , int -1, LocalGet 4, I64Sub
+        ]
     }
 
 
