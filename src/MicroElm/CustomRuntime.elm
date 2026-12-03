@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -29,7 +29,7 @@ attach usesArena allocatorIndex constructors entries mod =
                 { mod
                     | types = mod.types ++ [ valueSignature 1 ] ++ List.map (.arity >> valueSignature) constructors
                     , functions = mod.functions ++ [ allocator allocatorIndex ] ++ constructorFunctions
-                    , memories = [ Type.Limits32 { minimum = 1, maximum = Just 256 } ]
+                    , memories = [ Type.Limits32 { minimum = 1, maximum = Just arenaPages } ]
                     , globals = [ { globalType = { value = Type.I32, mutable = True }, initializer = [ I32Const 0 ] } ]
                 }
 
@@ -662,6 +662,84 @@ naturalLog =
     }
 
 
+{-| Build a fixed array by calling the initializer once for each offset in order.
+-}
+initializeArray : Int -> { locals : Int, body : List Instruction }
+initializeArray allocatorIndex =
+    let
+        output =
+            3
+
+        cursor =
+            4
+    in
+    { locals = 2
+    , body =
+        allocateArray allocatorIndex output
+            ++ [ LocalGet output, I32WrapI64, LocalGet 0, storeTag
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, LocalGet 0, I64GeU, BrIf 1
+                         , LocalGet output, LocalGet cursor, int 8, I64Mul, I64Add, I32WrapI64
+                         , LocalGet 2, LocalGet 1, LocalGet cursor, I64Add
+                         , LocalGet 2
+                         ]
+                            ++ loadTag
+                            ++ [ I32WrapI64, CallIndirect 2 0, storeField 0
+                               , LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0
+                               ]
+                        )
+                    ]
+               , LocalGet output
+               ]
+    }
+
+
+{-| Build a prefix array and return the unconsumed list, using the original tail.
+-}
+initializeArrayFromList : Int -> Int -> Int -> { locals : Int, body : List Instruction }
+initializeArrayFromList allocatorIndex nilTag pairIndex =
+    let
+        output =
+            2
+
+        cursor =
+            3
+    in
+    { locals = 2
+    , body =
+        allocateArray allocatorIndex output
+            ++ [ Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, LocalGet 0, I64GeU, BrIf 1, LocalGet 1 ]
+                            ++ loadTag
+                            ++ [ int nilTag, I64Eq, BrIf 1
+                               , LocalGet output, LocalGet cursor, int 8, I64Mul, I64Add, I32WrapI64, LocalGet 1
+                               ]
+                            ++ loadField 0
+                            ++ [ storeField 0, LocalGet 1 ]
+                            ++ loadField 1
+                            ++ [ LocalSet 1, LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0 ]
+                        )
+                    ]
+               , LocalGet output, I32WrapI64, LocalGet cursor, storeTag
+               , LocalGet output, LocalGet 1, Call pairIndex
+               ]
+    }
+
+
+allocateArray : Int -> Int -> List Instruction
+allocateArray allocatorIndex output =
+    [ LocalGet 0, int ((arenaPages * 65536 // 8) - 1), I64GtU, If Type.EmptyBlock [ Unreachable ] []
+    , LocalGet 0, int 1, I64Add, int 8, I64Mul, Call allocatorIndex, LocalSet output
+    ]
+
+
+arenaPages : Int
+arenaPages =
+    256
+
+
 allocator : Int -> Core.Function
 allocator index =
     { typeIndex = index
@@ -673,7 +751,7 @@ allocator index =
         , I32WrapI64
         , I32Add
         , LocalTee 2
-        , I32Const (256 * 65536)
+        , I32Const (arenaPages * 65536)
         , I32GtU
         , If Type.EmptyBlock [ Unreachable ] []
         , LocalGet 2

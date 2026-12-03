@@ -347,6 +347,8 @@ readJsArray source =
             [ ( "empty", "JsArray a", [] )
             , ( "singleton", "a -> JsArray a", [ "value" ] )
             , ( "length", "JsArray a -> Int", [ "array" ] )
+            , ( "initialize", "Int -> Int -> (Int -> a) -> JsArray a", [ "size", "offset", "fn" ] )
+            , ( "initializeFromList", "Int -> List a -> ( JsArray a, List a )", [ "size", "list" ] )
             , ( "unsafeGet", "Int -> JsArray a -> a", [ "index", "array" ] )
             ]
 
@@ -359,7 +361,7 @@ readJsArray source =
 
         projectedModule declarations =
             String.join "\n\n"
-                ("module Elm.JsArray exposing (JsArray, empty, singleton, length, unsafeGet)"
+                (("module Elm.JsArray exposing (JsArray, " ++ String.join ", " (List.map (\( name, _, _ ) -> name) supported) ++ ")")
                     :: "type JsArray a = JsArray a"
                     :: declarations
                 )
@@ -4132,6 +4134,23 @@ builtinFunction context name =
 
         "Elm.Kernel.JsArray.length" ->
             jsArray [ array ] Integer (Direct CustomRuntime.loadTag)
+
+        "Elm.Kernel.JsArray.initialize" ->
+            jsArray [ Integer, Integer, Function [ Integer ] element ] array
+                (DirectHelper (runtimeHelperKey context 17) (CustomRuntime.initializeArray context.allocatorIndex))
+
+        "Elm.Kernel.JsArray.initializeFromList" ->
+            Maybe.map2 (\nil pair -> CustomRuntime.initializeArrayFromList context.allocatorIndex nil.tag pair.index)
+                (Dict.get "[]" context.constructors)
+                (Dict.get "(,)" context.constructors)
+                |> Maybe.andThen
+                    (\body ->
+                        let
+                            list =
+                                Custom "List" [ element ]
+                        in
+                        jsArray [ Integer, list ] (Custom "(,)" [ array, list ]) (DirectHelper (runtimeHelperKey context 18) body)
+                    )
 
         "Elm.Kernel.JsArray.unsafeGet" ->
             jsArray [ Integer, array ] element

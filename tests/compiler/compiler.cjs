@@ -955,6 +955,35 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('Elm.JsArray initializes from a captured callback or a list prefix', async () => {
+    const { exports } = await instantiate(`module Demo exposing (generate, prefix, empty)
+import Elm.JsArray as Array
+
+generate size captured =
+    let
+        values = Array.initialize size 5 (\\i -> i + captured)
+    in
+    Array.unsafeGet (size - 1) values
+
+prefix take =
+    let
+        ( values, rest ) = Array.initializeFromList take [ 1, 2, 39 ]
+        head =
+            case rest of
+                value :: _ -> value
+                [] -> 0
+    in
+    Array.length values + head
+
+empty = Array.length (Array.initialize 0 0 (\\_ -> modBy 0 0))
+`);
+    assert.equal(exports.generate(1, 37), 42);
+    assert.equal(exports.generate(9000, 3), 9007);
+    assert.throws(() => exports.generate(-1, 0), WebAssembly.RuntimeError);
+    assert.deepEqual([0, 1, 2, 3, 5].map(exports.prefix), [1, 3, 41, 3, 3]);
+    assert.equal(exports.empty(), 0);
+});
+
 test('remainderBy uses the dividend sign and rejects division by zero', async () => {
     const { exports } = await instantiate(`module Demo exposing (remainder)
 import Basics as B exposing (remainderBy)
