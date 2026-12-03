@@ -25,14 +25,18 @@ type alias Infer a =
 
 
 type alias Environment =
-    { locals : Dict String Kind, global : Name -> Maybe Signature, constructor : Name -> Maybe Signature }
+    { locals : Dict String Kind
+    , global : Name -> Maybe Signature
+    , constructor : Name -> Maybe Signature
+    , isEnum : Kind -> Bool
+    }
 
 
 {-| Infer a signature in a fresh context. Unsolved variables become the parameters
 of the signature, which the caller instantiates independently at every call.
 -}
-signature : (Name -> Maybe Signature) -> Definition -> Maybe Signature
-signature global definition =
+signature : (Kind -> Bool) -> (Name -> Maybe Signature) -> Definition -> Maybe Signature
+signature isEnum global definition =
     collect (always fresh) definition.params initial
         |> Maybe.andThen
             (\( params, state ) ->
@@ -41,9 +45,10 @@ signature global definition =
                         { locals = parameterBindings definition.params params
                         , global = global
                         , constructor = always Nothing
+                        , isEnum = isEnum
                         }
                 in
-                (infer environment definition.body |> andThen (\body -> solveComparisons |> andThen (\_ -> succeed body))) state
+                (infer environment definition.body |> andThen (\body -> solveComparisons isEnum |> andThen (\_ -> succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -67,7 +72,7 @@ localSignature outer binding =
                         in
                         infer env binding.value
                             |> andThen (unify result)
-                            |> andThen (\_ -> solveComparisons)
+                            |> andThen (\_ -> solveComparisons outer.isEnum)
                             |> andThen
                                 (\_ state ->
                                     let
@@ -240,8 +245,8 @@ requireComparison allowBool kind state =
     Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
 
 
-solveComparisons : Infer ()
-solveComparisons state =
+solveComparisons : (Kind -> Bool) -> Infer ()
+solveComparisons isEnum state =
     let
         check ( allowBool, kind ) current =
             case normalize current kind of
@@ -250,7 +255,7 @@ solveComparisons state =
                     unify Integer kind current
 
                 resolved ->
-                    if Kind.comparable resolved || (allowBool && resolved == Boolean) then
+                    if Kind.comparable resolved || (allowBool && (resolved == Boolean || isEnum resolved)) then
                         succeed () current
 
                     else

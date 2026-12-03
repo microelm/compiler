@@ -1190,7 +1190,7 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
                             inferred =
                                 if acyclic then
                                     -- Lowering still checks every body and reports source diagnostics.
-                                    Infer.signature (lookup ready) function.definition
+                                    Infer.signature (isEnum dataContext) (lookup ready) function.definition
                                         |> Maybe.map (\signature -> Dict.insert name { function | signature = signature } ready)
                                         |> Maybe.withDefault ready
 
@@ -2921,6 +2921,15 @@ namedConstructors dataContext kind =
             []
 
 
+isEnum : DataContext -> Kind -> Bool
+isEnum context kind =
+    let
+        constructors =
+            namedConstructors context kind
+    in
+    not (List.isEmpty constructors) && List.all (Tuple.second >> .fields >> List.isEmpty) constructors
+
+
 constructorsFor : DataContext -> Kind -> List Patterns.Constructor
 constructorsFor dataContext kind =
     case kind of
@@ -3385,6 +3394,7 @@ localInference functions scope =
                     resolveGlobal functions scope.dataContext name
                         |> Result.toMaybe
                         |> Maybe.map (\target -> { params = target.params, result = target.kind })
+    , isEnum = isEnum scope.dataContext
     , constructor =
         \name ->
             Dict.get name.text scope.dataContext.constructors
@@ -3846,6 +3856,9 @@ lowerBinary functions scope span operator left right =
                                     in
                                     if b.kind == Integer || (equality && b.kind == Boolean) then
                                         Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
+
+                                    else if equality && isEnum scope.dataContext b.kind then
+                                        Ok (combine Boolean (\first second -> first ++ CustomRuntime.loadTag ++ second ++ CustomRuntime.loadTag ++ flag) a b)
 
                                     else
                                         comparisonWitness scope left.span b.kind

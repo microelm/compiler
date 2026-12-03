@@ -811,6 +811,21 @@ lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
     assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
 });
 
+test('equality on payload-free custom types compares constructor tags, not pointers', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+type Code = Critical | Recoverable
+code n = if n < 0 then Critical else Recoverable
+isCritical item = item == Critical
+
+answer n = if isCritical (code n) && code n /= code 0 then 42 else 0
+`);
+    assert.deepEqual([-1, 0].map(exports.answer), [42, 0]);
+    const { error } = await compile('module Demo exposing (answer)\ntype Code = Critical | Recoverable\nanswer = if Critical < Recoverable then 1 else 0');
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Expected comparable/);
+});
+
 test('comparable does not accept Bool, records, or mixed operand types', async () => {
     for (const [body, message] of [
         ['compare True False', /Expected comparable, got Bool/],
