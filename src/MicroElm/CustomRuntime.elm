@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -731,6 +731,58 @@ comparisonDescriptor allocatorIndex =
         , LocalGet 4, I32WrapI64, LocalGet 2, storeField 1
         , LocalGet 4, I32WrapI64, LocalGet 3, storeField 2
         , int -1, LocalGet 4, I64Sub
+        ]
+    }
+
+
+{-| Zip two lists up to the shorter length, applying the closure in order.
+-}
+listMap2 : Int -> Int -> Int -> { locals : Int, body : List Instruction }
+listMap2 nilIndex nilTag consIndex =
+    let
+        nil =
+            3
+
+        head =
+            4
+
+        tail =
+            5
+
+        next =
+            6
+
+        stop slot =
+            [ LocalGet slot ] ++ loadTag ++ [ int nilTag, I64Eq, BrIf 1 ]
+
+        advance slot =
+            [ LocalGet slot ] ++ loadField 1 ++ [ LocalSet slot ]
+    in
+    { locals = 4
+    , body =
+        [ Call nilIndex, LocalTee nil, LocalTee head, LocalSet tail
+        , Block Type.EmptyBlock
+            [ Loop Type.EmptyBlock
+                (stop 1
+                    ++ stop 2
+                    ++ [ LocalGet 0, LocalGet 1 ]
+                    ++ loadField 0
+                    ++ [ LocalGet 2 ]
+                    ++ loadField 0
+                    ++ [ LocalGet 0 ]
+                    ++ loadTag
+                    ++ [ I32WrapI64, CallIndirect 3 0, LocalGet nil, Call consIndex, LocalSet next
+                       , LocalGet tail, LocalGet nil, I64Eq
+                       , If Type.EmptyBlock [ LocalGet next, LocalSet head ]
+                            [ LocalGet tail, I32WrapI64, LocalGet next, storeField 1 ]
+                       , LocalGet next, LocalSet tail
+                       ]
+                    ++ advance 1
+                    ++ advance 2
+                    ++ [ Br 0 ]
+                )
+            ]
+        , LocalGet head
         ]
     }
 

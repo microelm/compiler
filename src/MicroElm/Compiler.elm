@@ -251,7 +251,7 @@ compileFor profile core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "isEmpty", "length", "map", "range", "repeat", "reverse", "singleton", "sort", "sortBy" ]
+    [ "all", "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "indexedMap", "isEmpty", "length", "map", "map2", "partition", "range", "repeat", "reverse", "singleton", "sort", "sortBy", "take", "unzip" ]
 
 
 type alias ListModule =
@@ -274,15 +274,22 @@ readList hasMaybe source =
             else
                 List.filter (\helper -> helper /= "head" && helper /= "filterMap") listHelpers
 
-        sortBySignature =
-            "sortBy : (a -> comparable) -> List a -> List a"
+        natives =
+            [ ( "sortBy", "sortBy : (a -> comparable) -> List a -> List a", "key xs" )
+            , ( "map2", "map2 : (a -> b -> result) -> List a -> List b -> List result", "fn left right" )
+            ]
+
+        kernelValid ( name, signature, _ ) =
+            usesKernel "List" name source && String.contains ("\n" ++ signature ++ "\n") source
 
         private =
-            if hasMaybe then
-                [ "foldrHelper", "maybeCons", "rangeHelp", "repeatHelp" ]
+            [ "foldrHelper", "rangeHelp", "repeatHelp", "takeFast", "takeTailRec", "takeReverse" ]
+                ++ (if hasMaybe then
+                        [ "maybeCons" ]
 
-            else
-                [ "foldrHelper", "rangeHelp", "repeatHelp" ]
+                    else
+                        []
+                   )
     in
     if not (String.contains "\nimport Elm.Kernel.List\n" source) then
         -- Continue accepting an explicit trusted list implementation supplied by the caller.
@@ -294,11 +301,11 @@ readList hasMaybe source =
     else if not (String.contains "\ninfix right 5 (::) = cons\n" source && usesKernel "List" "cons" source) then
         Err { message = "Expected the upstream (::) fixity and kernel binding" }
 
-    else if not (usesKernel "List" "sortBy" source && String.contains ("\n" ++ sortBySignature ++ "\n") source) then
-        Err { message = "Expected the upstream List.sortBy signature and kernel binding" }
+    else if not (List.all kernelValid natives) then
+        Err { message = "Expected the upstream List.sortBy and List.map2 signatures and kernel bindings" }
 
     else
-        traverse (stockDeclaration "List" source) (private ++ List.filter (\helper -> helper /= "sortBy") helpers)
+        traverse (stockDeclaration "List" source) (private ++ List.filter (\helper -> helper /= "sortBy" && helper /= "map2") helpers)
             |> Result.andThen
                 (\bodies ->
                     parse
@@ -307,10 +314,9 @@ readList hasMaybe source =
                                 :: "type List a = Nil | Cons a (List a)"
                                 :: "infix right 5 (::) = cons"
                                 :: "cons : a -> List a -> List a\ncons head tail = Cons head tail"
-                                :: (sortBySignature ++ "\nsortBy key xs = Elm.Kernel.List.sortBy key xs")
                                 -- The projected sort body uses identity even without Basics in Prelude.
                                 :: "identity : a -> a\nidentity x =\n  x"
-                                :: bodies
+                                :: (List.map (\( name, signature, args ) -> signature ++ "\n" ++ name ++ " " ++ args ++ " = Elm.Kernel.List." ++ name ++ " " ++ args) natives ++ bodies)
                             )
                         )
                         |> Result.map (\parsed -> { source = parsed, stock = True, usesMaybe = hasMaybe })
@@ -953,7 +959,7 @@ lower profile source libraries listModule importedData basics bitwise =
                     []
 
             appCount =
-                List.sum (List.map (.definitions >> List.length) appSources)
+                List.foldl (\item count -> List.length item.definitions + count) 0 appSources
 
             listCount =
                 core |> Maybe.map (.definitions >> List.length) |> Maybe.withDefault 0
@@ -962,7 +968,7 @@ lower profile source libraries listModule importedData basics bitwise =
                 List.filterMap .implementation importedData
 
             coreCount =
-                listCount + List.sum (List.map (.definitions >> List.length) dataSources)
+                List.foldl (\item count -> List.length item.definitions + count) listCount dataSources
 
             ( nativeModules, nativeFunctions ) =
                 linkBitwise (appCount + coreCount) bitwise
@@ -1000,7 +1006,7 @@ lower profile source libraries listModule importedData basics bitwise =
                     ++ List.concatMap .types importedData
 
             tuples =
-                List.concatMap .tuples (dataSources ++ appSources)
+                List.concatMap .tuples (dataSources ++ appSources ++ (Maybe.map List.singleton core |> Maybe.withDefault []))
                     |> List.map (\( name, arity ) -> ( arity, ( name, arity ) ))
                     |> Dict.fromList
                     |> Dict.values
@@ -1409,6 +1415,12 @@ importedFunctions modules source =
         locals =
             List.map (.name >> .text) source.definitions |> Set.fromList
 
+        references =
+            source.definitions
+                |> List.concatMap (\definition -> Bindings.free definition.params definition.body)
+                |> List.map .text
+                |> Set.fromList
+
         add item names =
             let
                 public =
@@ -1436,7 +1448,7 @@ importedFunctions modules source =
                 selected =
                     if item.all then
                         Dict.keys public
-                            |> List.filter (\key -> not (Set.member key locals))
+                            |> List.filter (\key -> Set.member key references && not (Set.member key locals))
                             |> List.map (\key -> { text = key, span = item.name.span })
 
                     else
@@ -1631,7 +1643,8 @@ lowerCore dataContext imports liftIndices start core =
         Just { source, stock } ->
             let
                 scope =
-                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports)) { dataContext | basics = False, listKernel = stock }
+                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports) ++ List.map (Tuple.first >> .text) source.tuples)
+                        { dataContext | basics = stock, listKernel = stock }
 
                 checked =
                     case source.imports of
@@ -4804,6 +4817,29 @@ builtinFunction context name =
                         , invocation =
                             OrderedHelper (runtimeHelperKey context 34)
                                 (CustomRuntime.listSortBy context.allocatorIndex nil.tag cons.index (runtimeHelperKey context 5))
+                        }
+                    )
+                    (Dict.get "[]" context.constructors)
+                    (Dict.get "::" context.constructors)
+
+            else
+                Nothing
+
+        "Elm.Kernel.List.map2" ->
+            if context.listKernel then
+                Maybe.map2
+                    (\nil cons ->
+                        let
+                            second =
+                                Parameter "b"
+
+                            output =
+                                Parameter "result"
+                        in
+                        { params = [ Function [ element, second ] output, Custom "List" [ element ], Custom "List" [ second ] ]
+                        , kind = Custom "List" [ output ]
+                        , environment = []
+                        , invocation = DirectHelper (runtimeHelperKey context 43) (CustomRuntime.listMap2 nil.index nil.tag cons.index)
                         }
                     )
                     (Dict.get "[]" context.constructors)

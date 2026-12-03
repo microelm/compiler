@@ -1381,6 +1381,30 @@ answer n =
     assert.deepEqual([-1, 33].map(exports.answer), [41, 42]);
 });
 
+test('wildcards only collide when an ambiguous value is used unqualified', async () => {
+    const source = 'module Demo exposing (answer)\nimport List exposing (..)\nimport Maybe exposing (..)\n';
+    const { exports } = await instantiate(source + 'answer = List.length (List.map2 (+) [1] [2])');
+    assert.equal(exports.answer(), 1);
+    const { error } = await compile(source + 'answer = List.length (map2 (+) [1] [2])');
+    assert.match(error?.message, /Ambiguous imported value: map2/);
+});
+
+test('upstream List tuple helpers and map2 share the native list representation', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer =
+    let
+        values = List.map2 (\\left right -> left + right) [ 10, 20, 30 ] [ 1, 2 ]
+        ( odds, evens ) = List.partition (\\value -> modBy 2 value == 1) values
+        ( names, numbers ) = List.unzip (List.indexedMap (\\index value -> (String.fromInt index, value)) (List.take 2 (odds ++ evens)))
+    in
+    if List.all (\\name -> String.length name == 1) names then
+        List.foldl (\\value acc -> value + acc) 9 numbers
+    else
+        0
+`);
+    assert.equal(exports.answer(), 42);
+});
+
 test('upstream List filtering, generation, and concatenation compose in Wasm', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 answer =
