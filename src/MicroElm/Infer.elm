@@ -324,6 +324,9 @@ inferPattern env kind pattern =
                 Nothing ->
                     fail
 
+        IntPattern _ _ ->
+            unify Integer kind |> andThen (\_ -> succeed Dict.empty)
+
         RecordPattern _ _ ->
             fail
 

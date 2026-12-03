@@ -96,6 +96,7 @@ type Pattern
     | Bind Name
     | Alias Pattern Name
     | RecordPattern Span (List Name)
+    | IntPattern Span Int
     | Ignore Span
 
 
@@ -112,6 +113,9 @@ patternSpan pattern =
             { start = (patternSpan inner).start, end = name.span.end }
 
         RecordPattern span _ ->
+            span
+
+        IntPattern span _ ->
             span
 
         Ignore span ->
@@ -185,13 +189,13 @@ CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArm
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
 ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / <'-'? IntegerDigits> {patternInteger} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
 RecordPattern <- <'{'> {recordPatternStart} Gap RecordPatField (',' Gap RecordPatField)* '}' {recordPatternEnd}
 RecordPatField <- <Name> {recordPatternField} Gap
-PatternHead   <- ConstructorRef / Name / '_' / '(' / '[' / '{'
+PatternHead   <- ConstructorRef / Name / '_' / '(' / '[' / '{' / '-' / [0-9]
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -988,69 +992,10 @@ action source lines event value offset state =
                     Err "Expected one function body"
 
         "integer" ->
-            let
-                limit =
-                    9007199254740991
+            parseInteger value |> Result.andThen (\number -> push token (IntLiteral number) state)
 
-                negative =
-                    String.startsWith "-" value
-
-                digits =
-                    if negative then
-                        String.dropLeft 1 value
-
-                    else
-                        value
-
-                hexadecimal =
-                    String.startsWith "0x" digits
-
-                ( radix, payload ) =
-                    if hexadecimal then
-                        ( 16, String.dropLeft 2 digits )
-
-                    else
-                        ( 10, digits )
-
-                digitValue digit =
-                    let
-                        code =
-                            Char.toCode digit
-                    in
-                    if code <= 57 then
-                        code - 48
-
-                    else if code <= 70 then
-                        code - 55
-
-                    else
-                        code - 87
-
-                -- The grammar guarantees valid digits. Stop accumulating once out of range.
-                step digit total =
-                    if total > limit then
-                        total
-
-                    else
-                        radix * total + digitValue digit
-
-                magnitude =
-                    String.foldl step 0 payload
-            in
-            if magnitude > limit then
-                Err "Integer literals must be within the exact range ±9007199254740991"
-
-            else
-                push token
-                    (IntLiteral
-                        (if negative then
-                            0 - magnitude
-
-                         else
-                            magnitude
-                        )
-                    )
-                    state
+        "patternInteger" ->
+            parseInteger value |> Result.map (\number -> { state | patterns = IntPattern token number :: state.patterns })
 
         "boolean" ->
             push token (BoolLiteral (value == "True")) state
@@ -1836,6 +1781,67 @@ finishExprTuple arity offset state =
         state.expressions
         (\items current -> { current | expressions = items })
         state
+
+
+parseInteger : String -> Result String Int
+parseInteger value =
+    let
+        limit =
+            9007199254740991
+
+        negative =
+            String.startsWith "-" value
+
+        digits =
+            if negative then
+                String.dropLeft 1 value
+
+            else
+                value
+
+        hexadecimal =
+            String.startsWith "0x" digits
+
+        ( radix, payload ) =
+            if hexadecimal then
+                ( 16, String.dropLeft 2 digits )
+
+            else
+                ( 10, digits )
+
+        digitValue digit =
+            let
+                code =
+                    Char.toCode digit
+            in
+            if code <= 57 then
+                code - 48
+
+            else if code <= 70 then
+                code - 55
+
+            else
+                code - 87
+
+        -- The grammar guarantees valid digits. Stop accumulating once out of range.
+        step digit total =
+            if total > limit then
+                total
+
+            else
+                radix * total + digitValue digit
+
+        magnitude =
+            String.foldl step 0 payload
+    in
+    if magnitude > limit then
+        Err "Integer literals must be within the exact range ±9007199254740991"
+
+    else if negative then
+        Ok (0 - magnitude)
+
+    else
+        Ok magnitude
 
 
 hiddenName : String -> Span -> Name

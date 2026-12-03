@@ -10,6 +10,7 @@ type Pattern
     | Bind Name Kind
     | Alias Pattern Name Kind
     | Fields (List ( Int, Name, Kind ))
+    | Number Int
     | Match Int (List Pattern)
 
 
@@ -61,6 +62,22 @@ search constructors kinds rows candidate =
                 Match tag fields ->
                     List.any (\constructor -> constructor.tag == tag && descend constructor fields) available
 
+                Number number ->
+                    let
+                        matching row =
+                            case row of
+                                Number previous :: tail ->
+                                    if previous == number then
+                                        Just tail
+
+                                    else
+                                        Nothing
+
+                                _ ->
+                                    defaultRow row
+                    in
+                    search constructors otherKinds (List.filterMap matching rows) rest
+
                 _ ->
                     let
                         heads =
@@ -92,6 +109,9 @@ defaultRow row =
         (Match _ _) :: _ ->
             Nothing
 
+        Number _ :: _ ->
+            Nothing
+
         _ :: rest ->
             Just rest
 
@@ -108,6 +128,9 @@ specialize constructor row =
 
             else
                 Nothing
+
+        Number _ :: _ ->
+            Nothing
 
         _ :: rest ->
             Just (List.map (always Ignore) constructor.fields ++ rest)

@@ -75,6 +75,9 @@ bindingNames binding =
                 RecordPattern _ fields ->
                     fields
 
+                IntPattern _ _ ->
+                    []
+
                 Ignore _ ->
                     []
     in
@@ -189,6 +192,9 @@ bindPattern pattern bound =
 
         RecordPattern _ fields ->
             bindNames fields bound
+
+        IntPattern _ _ ->
+            bound
 
         Ignore _ ->
             bound

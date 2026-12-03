@@ -2762,6 +2762,11 @@ lowerCase functions scope span subject arms =
                                 , lifted = value.lifted ++ List.concatMap (.result >> .lifted) branches
                                 }
                             )
+
+        lowerBranches value =
+            resolveArms scope.dataContext value.kind subject.span arms
+                |> Result.andThen (traverse (lowerArm functions armScope slot))
+                |> Result.andThen (finish value)
     in
     lowerExpr functions scope subject
         |> Result.andThen
@@ -2770,15 +2775,16 @@ lowerCase functions scope span subject arms =
                     Custom _ _ ->
                         -- shortcut: an ambiguous subject needs a concrete annotation until we infer types across case arms.
                         if Kind.isResolved value.kind then
-                            resolveArms scope.dataContext value.kind subject.span arms
-                                |> Result.andThen (traverse (lowerArm functions armScope slot))
-                                |> Result.andThen (finish value)
+                            lowerBranches value
 
                         else
                             Err (at subject.span ("Case subject needs a concrete type annotation: " ++ Kind.text value.kind))
 
+                    Integer ->
+                        lowerBranches value
+
                     _ ->
-                        Err (at subject.span ("Case expects a custom type, got " ++ Kind.text value.kind))
+                        Err (at subject.span ("Case expects a custom type or Int, got " ++ Kind.text value.kind))
             )
 
 
@@ -2828,7 +2834,10 @@ resolveArms dataContext kind span arms =
                 in
                 Err
                     (at span
-                        (if List.isEmpty missing then
+                        (if kind == Integer then
+                            "Missing case branches: add a fallback for other integers"
+
+                         else if List.isEmpty missing then
                             "Missing case branches: nested patterns do not cover every value"
 
                          else if List.length spellings /= List.length missing then
@@ -2888,6 +2897,9 @@ resolvePattern dataContext kind pattern =
         Parser.Alias inner name ->
             resolvePattern dataContext kind inner
                 |> Result.map (\resolved -> Alias resolved name kind)
+
+        Parser.IntPattern span number ->
+            unifyKind span Integer kind |> Result.map (always (Number number))
 
         Parser.RecordPattern span names ->
             recordFields span kind
@@ -2958,6 +2970,9 @@ planPattern access pattern plan =
 
         Alias inner name kind ->
             planPattern access inner (planPattern access (Bind name kind) plan)
+
+        Number number ->
+            { plan | checks = (access ++ [ CustomRuntime.int number, Wasm.I64Eq ]) :: plan.checks }
 
         Fields fields ->
             List.foldr

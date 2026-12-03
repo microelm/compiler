@@ -1917,6 +1917,39 @@ answer left right =
     assert.deepEqual([[19, 23], [2, 0], [0, 3], [0, 0]].map(([a, b]) => matrix.exports.answer(a, b)), [42, 12, 21, 22]);
 });
 
+test('integer patterns match signed and wide literals inside constructors and cases', async () => {
+    const { exports } = await instantiate(`module Demo exposing (match, wide)
+
+type Box = Box Int Int | Empty
+
+match input =
+    case Box input 42 of
+        Box 0 n -> n
+        Box (-1) n -> n + 1
+        Box _ n -> n + 2
+        Empty -> 0
+
+wide =
+    case 4294967295 of
+        -1 -> 0
+        0xFFFFFFFF -> 42
+        _ -> 2
+`);
+    assert.deepEqual([0, -1, 21].map(exports.match), [42, 43, 44]);
+    assert.equal(exports.wide(), 42);
+});
+
+test('integer coverage rejects duplicate literals and requires a fallback', async () => {
+    for (const [arms, message] of [
+        [['42 -> 1'], /add a fallback for other integers/],
+        [['42 -> 1', '0x2A -> 2', '_ -> 0'], /unreachable pattern/],
+        [['_ -> 0', '42 -> 1'], /unreachable pattern/],
+    ]) {
+        const source = 'module Demo exposing (answer)\nanswer n =\n    case n of\n        ' + arms.join('\n        ');
+        assert.match((await compile(source)).error?.message, message);
+    }
+});
+
 test('nested coverage diagnoses missing combinations, unreachable arms, and invalid fields', async () => {
     const header = 'module Demo exposing (answer)\ntype Item = Empty | Full Int\ntype Pair = Pair Item Item\nanswer =\n    case Pair Empty Empty of\n';
     for (const [arms, token, message] of [
@@ -2461,7 +2494,7 @@ test('validates case exhaustiveness, layout, fields, and the Int export ABI', as
         ['answer =\n    case Add 1 of\n        Other -> 0', 'Compile', 'Other', 'belongs to Other, not Adjustment'],
         ['answer =\n    case Add 1 of\n        Add -> 0', 'Compile', 'Add', 'needs a field pattern'],
         ['answer =\n    case NoChange of\n        NoChange delta -> 0', 'Compile', 'NoChange', 'has no field to match'],
-        ['answer =\n    case 42 of\n        Add _ -> 0', 'Compile', '42', 'Case expects a custom type, got Int'],
+        ['answer =\n    case 42 of\n        Add _ -> 0', 'Compile', 'Add', 'belongs to Adjustment, not Int'],
         ['answer = Add 42', 'Compile', 'Add 42', 'Expected Int, got Adjustment'],
         ['answer =\n    case NoChange of\n    NoChange -> 0', 'Parse', 'NoChange', 'Indent a pattern'],
         ['answer =\n    case NoChange of\n        NoChange ->\n        42', 'Parse', '42', 'Indent the branch expression'],
