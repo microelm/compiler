@@ -291,6 +291,9 @@ readPreludeData name source =
                 "Result" ->
                     [ "map", "andThen" ]
 
+                "Tuple" ->
+                    [ "first", "mapBoth", "mapFirst", "mapSecond", "pair", "second" ]
+
                 _ ->
                     []
     in
@@ -305,8 +308,15 @@ readPreludeData name source =
             |> Result.andThen
                 (\parsed ->
                     let
+                        typeNames =
+                            if name == "Tuple" then
+                                []
+
+                            else
+                                [ name ]
+
                         exposed =
-                            List.any (\item -> item.name.text == name && item.open) parsed.exportedTypes
+                            List.all (\typeName -> List.any (\item -> item.name.text == typeName && item.open) parsed.exportedTypes) typeNames
 
                         selected item =
                             List.member item.text supported
@@ -317,7 +327,7 @@ readPreludeData name source =
                         definitions =
                             List.filter (.name >> selected) parsed.definitions
                     in
-                    if parsed.name.text /= name || not exposed || List.map (.name >> .text) parsed.customTypes /= [ name ] then
+                    if parsed.name.text /= name || not exposed || List.map (.name >> .text) parsed.customTypes /= typeNames then
                         Err { message = "Expected the upstream " ++ name ++ " type and module" }
 
                     else if List.sort (List.map .text exports) /= List.sort supported || List.sort (List.map (.name >> .text) definitions) /= List.sort supported then
@@ -648,7 +658,7 @@ lower source libraries core importedData basics bitwise =
                     ++ List.concatMap .types importedData
 
             tuples =
-                List.concatMap .tuples appSources
+                List.concatMap .tuples (dataSources ++ appSources)
                     |> List.map (\( name, arity ) -> ( arity, ( name, arity ) ))
                     |> Dict.fromList
                     |> Dict.values
@@ -667,7 +677,7 @@ lower source libraries core importedData basics bitwise =
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
-                                    (Ok ( Dict.union nativeModules (preludeExports basics coreTypes base operators), base, nativeFunctions :: coreGroups ))
+                                    (Ok ( Dict.union nativeModules (preludeExports basics coreTypes dataSources base operators), base, nativeFunctions :: coreGroups ))
                                     (List.reverse reversedPlans)
                                     |> Result.andThen
                                         (\( public, latest, dependencyGroups ) ->
@@ -761,9 +771,19 @@ restrictTypes allowed context =
     }
 
 
-preludeExports : Bool -> List CustomType -> DataContext -> Functions -> Dict String ModuleExports
-preludeExports basics types context functions =
+preludeExports : Bool -> List CustomType -> List Source -> DataContext -> Functions -> Dict String ModuleExports
+preludeExports basics types sources context functions =
     let
+        exportsOf owner =
+            let
+                prefix =
+                    owner ++ "."
+            in
+            Dict.toList functions
+                |> List.filter (Tuple.first >> String.startsWith prefix)
+                |> List.map (Tuple.mapFirst (String.dropLeft (String.length prefix)))
+                |> Dict.fromList
+
         expose decl =
             let
                 name =
@@ -776,15 +796,6 @@ preludeExports basics types context functions =
                     else
                         name
 
-                prefix =
-                    owner ++ "."
-
-                exported =
-                    Dict.toList functions
-                        |> List.filter (Tuple.first >> String.startsWith prefix)
-                        |> List.map (Tuple.mapFirst (String.dropLeft (String.length prefix)))
-                        |> Dict.fromList
-
                 constructors =
                     if name == "List" then
                         Dict.empty
@@ -793,9 +804,11 @@ preludeExports basics types context functions =
                         Dict.get name context.catalog |> Maybe.withDefault [] |> Dict.fromList
             in
             Dict.get name context.types.variants
-                |> Maybe.map (\info -> ( owner, { functions = exported, types = Dict.singleton name (PublicCustom info constructors) } ))
+                |> Maybe.map (\info -> ( owner, { functions = exportsOf owner, types = Dict.singleton name (PublicCustom info constructors) } ))
     in
-    List.filterMap expose types |> Dict.fromList
+    Dict.union
+        (List.filterMap expose types |> Dict.fromList)
+        (List.map (\source -> ( source.name.text, { functions = exportsOf source.name.text, types = Dict.empty } )) sources |> Dict.fromList)
 
 
 basicsFunctions : List String
@@ -1261,7 +1274,7 @@ lowerPreludeFunctions base plans =
                     plan.source
 
                 context =
-                    restrictTypes source.customTypes base
+                    restrictTypes (source.customTypes ++ List.map builtinTuple source.tuples) base
 
                 qualified name =
                     source.name.text ++ "." ++ name

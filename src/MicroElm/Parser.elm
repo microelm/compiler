@@ -155,7 +155,7 @@ grammar =
     """
 File          <- Gap Header Gap Import* Declaration* (!. / {expectedDeclaration})
 Prelude       <- Gap ModuleHeader '(' Gap '..' Gap ')' Gap (PreludeImport Gap)* (!. / {unsupportedPreludeImport})
-PreludeImport <- 'import' Gap1 <Upper> {importModule} Gap1 'exposing' Gap '(' Gap (BasicsExposure / ListExposure / OpenType) Gap ')' H LineComment? (Eol / !.)
+PreludeImport <- 'import' Gap1 <Upper> {importModule} (Gap1 'exposing' Gap '(' Gap (BasicsExposure / ListExposure / OpenType) Gap ')' / {qualifiedImport}) H LineComment? (Eol / !.)
 BasicsExposure <- '..' {basicsImport}
 ListExposure  <- 'List' Gap ',' Gap '(' Gap '::' Gap ')' {listImport}
 OpenType      <- <Upper> {openType} AllConstructors
@@ -419,6 +419,13 @@ parsePrelude source =
             case event of
                 "importModule" ->
                     Ok ( value, imported )
+
+                "qualifiedImport" ->
+                    if current == "Tuple" then
+                        addImport
+
+                    else
+                        Err "Only Tuple can be qualified-only in the prelude"
 
                 "basicsImport" ->
                     if current == "Basics" then

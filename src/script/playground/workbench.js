@@ -134,7 +134,7 @@ async function init() {
     };
     const [prelude, modules] = await Promise.all([
         loadCore('Prelude'),
-        Promise.all(['Basics', 'Bitwise', 'List', 'Maybe', 'Result'].map(async name => ({ name, source: await loadCore(name) }))),
+        Promise.all(['Basics', 'Bitwise', 'List', 'Maybe', 'Result', 'Tuple'].map(async name => ({ name, source: await loadCore(name) }))),
     ]);
     const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
     let pendingSource;

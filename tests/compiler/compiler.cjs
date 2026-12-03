@@ -15,7 +15,7 @@ cons : a -> List a -> List a
 cons head tail = Cons head tail
 `;
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result'].map(name => ({ name, source: readCore(`${name}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result', 'Tuple'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
 function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
     return new Promise(resolve => {
@@ -2459,6 +2459,17 @@ test('Maybe and Result come from ordinary prelude imports', async () => {
     const isolated = await compile(read('workbench/lists.txt'), customList.replace('Cons head tail', 'Just head'));
     assert.equal(isolated.error?.stage, 'Core');
     assert.match(isolated.error.message, /^List\.elm: .*Unknown name: Just/);
+});
+
+test('the qualified Tuple prelude runs unchanged upstream tuple helpers', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    let
+        pair = Tuple.mapSecond (\\value -> value + 1) (Tuple.pair 2 n)
+    in
+    Tuple.first pair + Tuple.second pair
+`);
+    assert.equal(exports.answer(39), 42);
 });
 
 test('qualified prelude helpers run the upstream Maybe and Result bodies', async () => {
