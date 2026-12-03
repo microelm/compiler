@@ -79,7 +79,15 @@ test('bootstrap compiler request framing matches the stock Workbench oracle', as
     assert.equal(missingTrusted.error.offset, null);
     assert.equal(missingTrusted.error.endOffset, null);
 
-    for (const malformed of ['', '2:', ':', '1:999999999999:', wire.slice(0, -1), wire + 'x']) {
+    const entry = 'module Demo exposing (run)\nrun : String -> List Int\nrun text = [String.length text]';
+    const child = decodeResponse(Uint8Array.from(await adapt(encodeRequest(core, [], entry, true))));
+    assert.equal(child.error, null);
+    const wasm = new WebAssembly.Instance(new WebAssembly.Module(child.bytes)).exports;
+    writeBootstrapInput(wasm, '🚀!');
+    assert.equal(wasm.run(), 0);
+    assert.deepEqual(readBootstrapResult(wasm), [3]);
+
+    for (const malformed of ['', '2:', ':', '1:2:', '1:0:999999999999:', wire.slice(0, -1), wire + 'x']) {
         const invalid = Uint8Array.from(await adapt(malformed));
         assert.deepEqual(invalid, Uint8Array.of(2));
         assert.throws(() => decodeResponse(invalid), /Invalid bootstrap request/);
@@ -855,7 +863,7 @@ normal value = value
 });
 
 test('bootstrap mailbox bounds UTF-16 input and packed output across requests and failures', async () => {
-    const inputCapacity = 524288;
+    const inputCapacity = 1048576;
     const resultCapacity = 524288;
     const artifact = await compileBootstrap(`module Demo exposing (run)
 
@@ -952,7 +960,7 @@ run input =
     request('\uffff');
     assert.deepEqual(readBootstrapResult(wasm), [1, 255, 255]);
     request('a'.repeat(inputCapacity - 1) + 'Z');
-    assert.deepEqual(readBootstrapResult(wasm), [8, 90]);
+    assert.deepEqual(readBootstrapResult(wasm), [16, 90]);
 
     for (let i = 0; i < 2; i++) {
         request('x'); // Each request fills most of scratch; this needs a fresh arena.

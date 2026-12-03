@@ -1,10 +1,10 @@
 'use strict';
 
 // Offsets and lengths on the request side count UTF-16 code units, not scalars.
-function encodeRequest(core, libraries, entry) {
+function encodeRequest(core, libraries, entry, bootstrap = false) {
     const text = value => `${value.length}:${value}`;
     const modules = entries => `${entries.length}:` + entries.map(({ name, source }) => text(name) + text(source)).join('');
-    return '1:' + text(core.prelude) + modules(core.modules) + modules(libraries) + text(entry);
+    return (bootstrap ? '1:1:' : '1:0:') + text(core.prelude) + modules(core.modules) + modules(libraries) + text(entry);
 }
 
 function decodeResponse(bytes) {

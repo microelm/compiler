@@ -97,7 +97,7 @@ attachBootstrap allocatorIndex constructors entry mod =
 -- The packed mailbox is preallocated; the rest of the regular arena is still grown on demand.
 inputUnitCapacity : Int
 inputUnitCapacity =
-    524288
+    1048576
 
 
 resultByteCapacity : Int

@@ -14,7 +14,7 @@ type alias Source =
 
 
 type alias Request =
-    { prelude : String, trusted : List Source, libraries : List Source, entry : String }
+    { bootstrap : Bool, prelude : String, trusted : List Source, libraries : List Source, entry : String }
 
 
 type alias Cursor =
@@ -28,7 +28,15 @@ run wire =
             [ 2 ]
 
         Ok request ->
-            case Compiler.compileWithModules { prelude = request.prelude, modules = request.trusted } request.libraries request.entry of
+            let
+                compile =
+                    if request.bootstrap then
+                        Compiler.compileBootstrapWithModules
+
+                    else
+                        Compiler.compileWithModules
+            in
+            case compile { prelude = request.prelude, modules = request.trusted } request.libraries request.entry of
                 Ok artifact ->
                     0 :: artifact.bytes
 
@@ -46,11 +54,24 @@ decode wire =
         |> Result.andThen
             (\( version, afterVersion ) ->
                 if version == 1 then
-                    readText afterVersion
+                    readCount afterVersion
 
                 else
                     Err "Unsupported request version"
             )
+        |> Result.andThen
+            (\( mode, afterMode ) ->
+                if mode == 0 || mode == 1 then
+                    decodeBody (mode == 1) afterMode
+
+                else
+                    Err "Unsupported compilation profile"
+            )
+
+
+decodeBody : Bool -> Cursor -> Result String Request
+decodeBody bootstrap cursor =
+    readText cursor
         |> Result.andThen
             (\( prelude, afterPrelude ) ->
                 readSources afterPrelude
@@ -63,7 +84,7 @@ decode wire =
                                             |> Result.andThen
                                                 (\( entry, end ) ->
                                                     if end.offset == end.length then
-                                                        Ok { prelude = prelude, trusted = trusted, libraries = libraries, entry = entry }
+                                                        Ok { bootstrap = bootstrap, prelude = prelude, trusted = trusted, libraries = libraries, entry = entry }
 
                                                     else
                                                         Err "Trailing request input"
