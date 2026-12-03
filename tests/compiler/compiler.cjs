@@ -1127,6 +1127,37 @@ answer = if ${replace} "a" "b" "a" == "b" then 42 else 0
     }
 });
 
+test('the unchanged PEG grammar parser produces executable rules in Wasm', async () => {
+    const modules = [
+        ...['Peg.PegInPeg', 'Peg.Parse', 'Peg.Rule'].map(name => ({ name, source: fs.readFileSync(path.join(__dirname, '../../deps/elm-peg/src', name.replace('.', '/') + '.elm'), 'utf8') })),
+        ...['Array', 'Dict'].map(name => ({ name, source: readCore(`${name}.elm`) })),
+    ];
+    const artifact = await compile(String.raw`module Demo exposing (run)
+import Peg.PegInPeg as Grammar
+import Peg.Parse as Peg
+
+capture : String -> String -> Int -> Result String Int
+capture label value state =
+    if label == "take" && value == "abc" then Ok (state + 2) else Err "wrong capture"
+
+run mode =
+    let
+        source = if mode == 2 then "start <- (" else "start <- < [a-c]+ > {take} '\\n' !."
+        input = if mode == 1 then "abc?" else "abc\n"
+    in
+    case Grammar.fromString source of
+        Ok grammar ->
+            case Peg.parse grammar 40 capture (\_ _ state -> (True, state)) input of
+                Ok value -> value
+                Err error -> 0 - (error.position + 1)
+
+        Err _ -> -99
+`, listCore, preludeCore, coreData, modules);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual([0, 1, 2].map(instance.exports.run), [42, -4, -99]);
+});
+
 test('unchanged upstream Array runs tree operations on the native kernel', async () => {
     const artifact = await compile(`module Demo exposing (answer, maximum)
 import Array

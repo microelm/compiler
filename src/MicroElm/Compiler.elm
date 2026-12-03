@@ -2405,7 +2405,12 @@ lowerLambda expected functions scope marker params body =
                         )
 
             else
-                Err (at marker.span "Lambda needs known parameter types")
+                case Infer.lambdaKind (localInference functions scope) parameterKinds result params body of
+                    Just solved ->
+                        lowerLambda solved functions scope marker params body
+
+                    Nothing ->
+                        Err (at marker.span "Lambda needs known parameter types")
 
         _ ->
             -- shortcut: infer standalone lambda parameters when inference supports function bodies.
@@ -3256,8 +3261,11 @@ lowerCase functions scope span subject arms =
                     Boolean ->
                         lowerBranches value
 
+                    Character ->
+                        lowerBranches value
+
                     _ ->
-                        Err (at subject.span ("Case expects a custom type, Int, or Bool, got " ++ Kind.text value.kind))
+                        Err (at subject.span ("Case expects a custom type, Int, Bool, or Char, got " ++ Kind.text value.kind))
             )
 
 
@@ -3312,6 +3320,9 @@ resolveArms dataContext kind span arms =
                     (at span
                         (if kind == Integer then
                             "Missing case branches: add a fallback for other integers"
+
+                         else if kind == Character then
+                            "Missing case branches: add a fallback for other characters"
 
                          else if kind == Boolean then
                             "Missing case branches: "

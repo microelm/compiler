@@ -1,4 +1,4 @@
-module MicroElm.Infer exposing (Environment, Signature, applicationKinds, groupSignatures, letSignatures, localSignature, signature)
+module MicroElm.Infer exposing (Environment, Signature, applicationKinds, groupSignatures, lambdaKind, letSignatures, localSignature, signature)
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
@@ -276,6 +276,55 @@ applicationKinds env expected params body args =
                     )
     in
     (collect (infer env) args |> andThen solve) initial |> Maybe.map Tuple.first
+
+
+lambdaKind : Environment -> List Kind -> Kind -> List Name -> Expr -> Maybe Kind
+lambdaKind outer templateParams templateResult names body =
+    let
+        hydrate kind =
+            case kind of
+                Unresolved ->
+                    fresh
+
+                Custom owner args ->
+                    collect hydrate args |> andThen (Custom owner >> succeed)
+
+                Record fields ->
+                    collect (\( field, value ) -> hydrate value |> andThen (Tuple.pair field >> succeed)) (Dict.toList fields)
+                        |> andThen (Dict.fromList >> Record >> succeed)
+
+                Function params result ->
+                    collect hydrate params |> andThen (\args -> hydrate result |> andThen (Function args >> succeed))
+
+                _ ->
+                    succeed kind
+
+        check params result =
+            let
+                env =
+                    { outer | locals = Dict.union (parameterBindings names params) outer.locals }
+            in
+            inferAs env result body
+                |> andThen (\_ -> solveDeferred)
+                |> andThen
+                    (\_ state ->
+                        let
+                            known =
+                                normalize state (Function params result)
+                        in
+                        if Kind.isResolved known then
+                            succeed known state
+
+                        else
+                            Nothing
+                    )
+    in
+    if List.length names == List.length templateParams then
+        (collect hydrate templateParams |> andThen (\params -> hydrate templateResult |> andThen (check params))) initial
+            |> Maybe.map Tuple.first
+
+    else
+        Nothing
 
 
 parameterBindings : List Name -> List Kind -> Dict String Kind
