@@ -955,6 +955,21 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('Elm.JsArray updates and appends without mutating earlier values', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+import Elm.JsArray as Array
+
+answer n =
+    let
+        original = Array.push 2 (Array.singleton 1)
+        changed = Array.unsafeSet 1 n original
+        extended = Array.push 3 changed
+    in
+    Array.unsafeGet 1 original + Array.unsafeGet 1 changed + Array.unsafeGet 2 extended
+`);
+    assert.equal(exports.answer(37), 42);
+});
+
 test('Elm.JsArray initializes from a captured callback or a list prefix', async () => {
     const { exports } = await instantiate(`module Demo exposing (generate, prefix, empty)
 import Elm.JsArray as Array

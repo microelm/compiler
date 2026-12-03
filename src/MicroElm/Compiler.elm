@@ -350,6 +350,8 @@ readJsArray source =
             , ( "initialize", "Int -> Int -> (Int -> a) -> JsArray a", [ "size", "offset", "fn" ] )
             , ( "initializeFromList", "Int -> List a -> ( JsArray a, List a )", [ "size", "list" ] )
             , ( "unsafeGet", "Int -> JsArray a -> a", [ "index", "array" ] )
+            , ( "unsafeSet", "Int -> a -> JsArray a -> JsArray a", [ "index", "value", "array" ] )
+            , ( "push", "a -> JsArray a -> JsArray a", [ "value", "array" ] )
             ]
 
         project ( name, signature, params ) =
@@ -4165,6 +4167,14 @@ builtinFunction context name =
                             ++ CustomRuntime.loadField 0
                     }
                 )
+
+        "Elm.Kernel.JsArray.unsafeSet" ->
+            jsArray [ Integer, element, array ] array
+                (DirectHelper (runtimeHelperKey context 19) (CustomRuntime.arrayUpdate context.allocatorIndex False))
+
+        "Elm.Kernel.JsArray.push" ->
+            jsArray [ element, array ] array
+                (DirectHelper (runtimeHelperKey context 20) (CustomRuntime.arrayUpdate context.allocatorIndex True))
 
         "Elm.Kernel.String.slice" ->
             stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.stringSlice context.allocatorIndex))

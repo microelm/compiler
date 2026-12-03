@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -724,6 +724,64 @@ initializeArrayFromList allocatorIndex nilTag pairIndex =
                     ]
                , LocalGet output, I32WrapI64, LocalGet cursor, storeTag
                , LocalGet output, LocalGet 1, Call pairIndex
+               ]
+    }
+
+
+{-| Copy an array before setting an element or appending one.
+-}
+arrayUpdate : Int -> Bool -> { locals : Int, body : List Instruction }
+arrayUpdate allocatorIndex push =
+    let
+        arity =
+            if push then
+                2
+
+            else
+                3
+
+        source =
+            arity - 1
+
+        width =
+            arity
+
+        output =
+            arity + 1
+
+        checkedIndex =
+            if push then
+                []
+
+            else
+                [ LocalGet 0, LocalGet width, I64GeU, If Type.EmptyBlock [ Unreachable ] [] ]
+
+        index =
+            if push then
+                width
+
+            else
+                0
+
+        extra =
+            if push then
+                1
+
+            else
+                0
+    in
+    { locals = 2
+    , body =
+        [ LocalGet source ]
+            ++ loadTag
+            ++ [ LocalSet width ]
+            ++ checkedIndex
+            ++ [ LocalGet width, int (extra + 1), I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, I32WrapI64, LocalGet source, I32WrapI64
+               , LocalGet width, int 1, I64Add, int 8, I64Mul, I32WrapI64, MemoryCopy 0 0
+               , LocalGet output, I32WrapI64, LocalGet width, int extra, I64Add, storeTag
+               , LocalGet output, LocalGet index, int 8, I64Mul, I64Add, I32WrapI64
+               , LocalGet (arity - 2), storeField 0, LocalGet output
                ]
     }
 
