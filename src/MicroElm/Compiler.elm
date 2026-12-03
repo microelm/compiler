@@ -193,7 +193,7 @@ compileWithModules core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "foldl", "foldr", "length", "map", "reverse" ]
+    [ "foldl", "foldr", "isEmpty", "length", "map", "reverse", "singleton" ]
 
 
 readList : String -> Result { message : String } Source
@@ -407,6 +407,9 @@ readBasics source =
 
                     else if not (usesKernel "Basics" "modBy" source && String.contains "\nmodBy : Int -> Int -> Int\n" source && List.member "modBy" (String.words (String.replace "," " " header))) then
                         Err { message = "Expected the upstream modBy export and kernel binding" }
+
+                    else if not (usesKernel "Basics" "not" source && String.contains "\nnot : Bool -> Bool\n" source && List.member "not" (String.words (String.replace "," " " header))) then
+                        Err { message = "Expected the upstream not export and kernel binding" }
 
                     else
                         verifyPipeDefinitions
@@ -797,7 +800,7 @@ preludeExports basics types context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "compare", "modBy" ]
+    [ "compare", "modBy", "not" ]
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -3675,6 +3678,13 @@ builtinFunction context name =
     case localName of
         "compare" ->
             coreCompare context
+
+        "not" ->
+            if context.basics then
+                Just { params = [ Boolean ], kind = Boolean, environment = [], invocation = Direct [ Wasm.I64Eqz, Wasm.I64ExtendI32U ] }
+
+            else
+                Nothing
 
         "modBy" ->
             if context.basics then

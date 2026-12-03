@@ -824,6 +824,14 @@ test('comparable does not accept Bool, records, or mixed operand types', async (
     }
 });
 
+test('Basics.not negates a Bool through either imported name', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+import Basics as Base exposing (not)
+answer n = if Base.not (not (n == 42)) then 42 else 0
+`);
+    assert.deepEqual([41, 42].map(exports.answer), [0, 42]);
+});
+
 test('Basics.modBy uses the modulus sign and traps on zero', async () => {
     const { exports } = await instantiate(`module Demo exposing (modulo, byteOf, wide)
 modulo modulus n = modBy modulus n
@@ -2303,7 +2311,7 @@ count items =
 });
 
 test('the upstream List helpers preserve order and use qualified names', async () => {
-    const { exports } = await instantiate(`module Demo exposing (answer)
+    const { exports } = await instantiate(`module Demo exposing (answer, singleton)
 
 answer n =
     let
@@ -2312,8 +2320,15 @@ answer n =
     case values of
         [ ten, one ] -> ten * 10 + one
         _ -> 0
+
+singleton n =
+    let
+        values = Maybe.withDefault [] (Maybe.map List.singleton (Just n))
+    in
+    if List.isEmpty values then 0 else List.length values
 `);
     assert.equal(exports.answer(1), 42);
+    assert.equal(exports.singleton(42), 1);
 });
 
 test('list operators call the trusted core target without changing literals or patterns', async () => {
