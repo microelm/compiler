@@ -431,7 +431,7 @@ parsePrelude source =
         importModule event value ( current, imported ) =
             let
                 addImport =
-                    if List.member current imported then
+                    if List.any (\existing -> current == existing) imported then
                         Err ("Duplicate import: " ++ current)
 
                     else
@@ -715,7 +715,7 @@ action source lines event value offset state =
 
         requiresList =
             (String.startsWith "List." value && usesImplicit "List")
-                || (List.member value [ "String.toList", "String.indexes" ] && usesImplicit "String")
+                || ((value == "String.toList" || value == "String.indexes") && usesImplicit "String")
 
         unitName =
             { name | text = "()" }
