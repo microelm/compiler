@@ -125,6 +125,7 @@ type Invocation
     = Direct (List Instruction)
     | DirectOrdered Int
     | DirectHelper Int { locals : Int, body : List Instruction }
+    | LinkedHelper Int { locals : Int, body : List Instruction } (List IndexedFunction)
     | OrderedHelper Int { locals : Int, body : List Instruction }
     | Indirect
 
@@ -155,8 +156,11 @@ compileWithModules core applicationModules source =
                             |> Result.fromMaybe (coreError name "Module source was not provided")
                             |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
+                    stringPartsNeeded =
+                        List.member "String" imports && List.any referencesStringParts (parsed :: libraries)
+
                     listModule =
-                        if not (List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
+                        if not (stringPartsNeeded || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
@@ -172,7 +176,7 @@ compileWithModules core applicationModules source =
                                 (\name ->
                                     load
                                         (if name == "String" then
-                                            readString
+                                            readString stringPartsNeeded
 
                                          else
                                             readPreludeData name
@@ -407,14 +411,53 @@ readJsArray source =
             |> Result.andThen (projectedModule >> parseSource >> Result.mapError (.message >> coreError "Elm.JsArray"))
 
 
-readString : String -> Result { message : String } PreludeData
-readString source =
+stringParts : List String
+stringParts =
+    [ "replace", "split", "join" ]
+
+
+referencesStringParts : Source -> Bool
+referencesStringParts source =
+    let
+        imports =
+            List.filter (.name >> .text >> (==) "String") source.imports
+
+        qualifiers =
+            List.map (.qualifier >> .text) imports
+                ++ (if List.any (.qualifier >> .text >> (==) "String") source.imports then
+                        []
+
+                    else
+                        [ "String" ]
+                   )
+
+        referenced =
+            List.concatMap (\definition -> Bindings.free definition.params definition.body) source.definitions
+                |> List.map .text
+                |> Set.fromList
+
+        needs name =
+            List.any (\qualifier -> Set.member (qualifier ++ "." ++ name) referenced) qualifiers
+                || List.any (\item -> List.any (.text >> (==) name) item.exposed) imports
+                || (List.any .all imports && Set.member name referenced && not (List.any (.name >> .text >> (==) name) source.definitions))
+    in
+    List.any needs stringParts
+
+
+readString : Bool -> String -> Result { message : String } PreludeData
+readString withListParts source =
     let
         header =
             stockHeader source
 
         pure =
             [ "dropLeft", "fromChar", "isEmpty" ]
+                ++ (if withListParts then
+                        stringParts
+
+                    else
+                        []
+                   )
 
         natives =
             [ ( "slice", "Int -> Int -> String -> String", "start end text" )
@@ -961,11 +1004,11 @@ type alias ModulePlan =
     { source : Source, start : Int, lifts : Dict Int Int }
 
 
-restrictTypes : List CustomType -> DataContext -> DataContext
+restrictTypes : List String -> DataContext -> DataContext
 restrictTypes allowed context =
     let
         names =
-            Set.fromList (List.map (.name >> .text) allowed)
+            Set.fromList allowed
     in
     { context
         | types = { variants = Dict.filter (\name _ -> Set.member name names) context.types.variants, aliases = Dict.empty, pendingAliases = Dict.empty }
@@ -1431,7 +1474,7 @@ lowerCore dataContext imports liftIndices start core =
         Just source ->
             let
                 scope =
-                    restrictTypes (source.customTypes ++ imports) { dataContext | basics = False }
+                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports)) { dataContext | basics = False }
 
                 checked =
                     case source.imports of
@@ -1479,9 +1522,15 @@ lowerPreludeFunctions base plans =
                 source =
                     plan.source
 
+                stringKernel =
+                    source.name.text == "String"
+
+                allowed =
+                    List.map (.name >> .text) source.customTypes ++ List.map (Tuple.first >> .text) source.tuples
+
                 context =
-                    restrictTypes (source.customTypes ++ List.map builtinTuple source.tuples)
-                        { base | basicsKernel = source.name.text == "Basics", stringKernel = source.name.text == "String" }
+                    restrictTypes (if stringKernel then "List" :: allowed else allowed)
+                        { base | basicsKernel = source.name.text == "Basics", stringKernel = stringKernel }
 
                 public functions =
                     let
@@ -2521,6 +2570,10 @@ linkDirectHelper context target value =
         DirectHelper key helper ->
             link key (List.length target.params) helper
 
+        LinkedHelper key helper dependencies ->
+            link key (List.length target.params) helper
+                |> (\linked -> { linked | lifted = dependencies ++ linked.lifted })
+
         OrderedHelper key helper ->
             link key (1 + List.length target.params) helper
                 |> (\linked -> { linked | lifted = comparisonFunction context :: linked.lifted })
@@ -2667,6 +2720,9 @@ callSuffix target environment =
             [ Wasm.Call key ]
 
         DirectHelper key _ ->
+            [ Wasm.Call key ]
+
+        LinkedHelper key _ _ ->
             [ Wasm.Call key ]
 
         Indirect ->
@@ -4099,6 +4155,9 @@ builtinFunction context name =
             else
                 Nothing
 
+        stringList =
+            Custom "List" [ Text ]
+
         element =
             Parameter "a"
 
@@ -4330,6 +4389,22 @@ builtinFunction context name =
         "Elm.Kernel.String.length" ->
             stringKernel [ Text ] Integer (Direct CustomRuntime.loadTag)
 
+        "Elm.Kernel.String.split" ->
+            Maybe.map2 (stringSplitHelper context) (Dict.get "[]" context.constructors) (Dict.get "::" context.constructors)
+                |> Maybe.andThen (stringKernel [ Text, Text ] stringList)
+
+        "Elm.Kernel.String.join" ->
+            Dict.get "[]" context.constructors
+                |> Maybe.andThen
+                    (\nil -> stringKernel [ Text, stringList ] Text (DirectHelper (runtimeHelperKey context 29) (CustomRuntime.stringJoin context.allocatorIndex nil.tag)))
+
+        -- The String projection represents the kernel's intermediate JS arrays as lists.
+        "Elm.Kernel.List.fromArray" ->
+            stringKernel [ stringList ] stringList (Direct [])
+
+        "Elm.Kernel.List.toArray" ->
+            stringKernel [ stringList ] stringList (Direct [])
+
         "String.length" ->
             primitive "String" Text Integer (Direct CustomRuntime.loadTag)
 
@@ -4363,6 +4438,24 @@ builtinFunction context name =
 
         _ ->
             Nothing
+
+
+stringSplitHelper : DataContext -> Constructor -> Constructor -> Invocation
+stringSplitHelper context nil cons =
+    let
+        slice =
+            runtimeHelperKey context 8
+
+        indexes =
+            runtimeHelperKey context 27
+
+        dependency key arity kind helper =
+            indexedFunction key arity { kind = kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] }
+    in
+    LinkedHelper (runtimeHelperKey context 28) (CustomRuntime.stringSplit slice indexes nil.index nil.tag cons.index)
+        [ dependency slice 3 Text (CustomRuntime.vectorSlice context.allocatorIndex)
+        , dependency indexes 2 (Custom "List" [ Integer ]) (CustomRuntime.stringIndexes nil.index cons.index)
+        ]
 
 
 coreCompare : DataContext -> Maybe CallTarget

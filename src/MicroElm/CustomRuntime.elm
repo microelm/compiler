@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringIndexes, stringLiteral, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -586,6 +586,157 @@ stringIndexes nilIndex consIndex =
                     ]
                , LocalGet head
                ]
+    }
+
+
+{-| The String projection uses a list for the split kernel's JS array result.
+-}
+stringSplit : Int -> Int -> Int -> Int -> Int -> { locals : Int, body : List Instruction }
+stringSplit sliceIndex indexesIndex nilIndex nilTag consIndex =
+    let
+        separatorLength =
+            2
+
+        textLength =
+            3
+
+        nil =
+            4
+
+        head =
+            5
+
+        cursor =
+            6
+
+        start =
+            7
+
+        end =
+            8
+
+        tail =
+            9
+
+        last =
+            10
+
+        sliceTo stop =
+            [ LocalGet start, LocalGet stop, LocalGet 1, Call sliceIndex ]
+
+        isNil slot =
+            [ LocalGet slot ] ++ loadTag ++ [ int nilTag, I64Eq ]
+
+        codeUnits =
+            [ LocalGet nil, LocalSet head, LocalGet textLength, LocalSet end
+            , Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet end, I64Eqz, BrIf 1, LocalGet end, int 1, I64Sub, LocalSet start ]
+                        ++ sliceTo end
+                        ++ [ LocalGet head, Call consIndex, LocalSet head, LocalGet start, LocalSet end, Br 0 ]
+                    )
+                ]
+            , LocalGet head
+            ]
+
+        -- The offsets are private, fresh cons cells; reuse them for the chunks.
+        chunks =
+            [ LocalGet 0, LocalGet 1, Call indexesIndex, LocalTee head, LocalSet cursor
+            , Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    (isNil cursor
+                        ++ [ BrIf 1, LocalGet cursor ]
+                        ++ loadField 0
+                        ++ [ LocalSet end, LocalGet cursor, I32WrapI64 ]
+                        ++ sliceTo end
+                        ++ [ storeField 0, LocalGet end, LocalGet separatorLength, I64Add, LocalSet start
+                           , LocalGet cursor, LocalTee tail
+                           ]
+                        ++ loadField 1
+                        ++ [ LocalSet cursor, Br 0 ]
+                    )
+                ]
+            ]
+                ++ sliceTo textLength
+                ++ [ LocalGet nil, Call consIndex, LocalSet last ]
+                ++ isNil head
+                ++ [ If (Type.ResultBlock Type.I64)
+                        [ LocalGet last ]
+                        [ LocalGet tail, I32WrapI64, LocalGet last, storeField 1, LocalGet head ]
+                   ]
+    in
+    { locals = 9
+    , body =
+        [ LocalGet 1 ]
+            ++ loadTag
+            ++ [ LocalSet textLength, Call nilIndex, LocalSet nil, LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee separatorLength, I64Eqz, If (Type.ResultBlock Type.I64) codeUnits chunks ]
+    }
+
+
+{-| Count the UTF-16 slots first, then copy chunks and separators into one vector.
+-}
+stringJoin : Int -> Int -> { locals : Int, body : List Instruction }
+stringJoin allocatorIndex nilTag =
+    let
+        cursor =
+            2
+
+        length =
+            3
+
+        output =
+            4
+
+        destination =
+            5
+
+        chunk =
+            6
+
+        bytes =
+            7
+
+        walk emit =
+            [ LocalGet 1, LocalSet cursor
+            , Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet cursor ]
+                        ++ loadTag
+                        ++ [ int nilTag, I64Eq, BrIf 1, LocalGet cursor, LocalGet 1, I64Ne
+                           , If Type.EmptyBlock (emit [ LocalGet 0 ]) []
+                           ]
+                        ++ emit ([ LocalGet cursor ] ++ loadField 0)
+                        ++ [ LocalGet cursor ]
+                        ++ loadField 1
+                        ++ [ LocalSet cursor, Br 0 ]
+                    )
+                ]
+            ]
+
+        count getChunk =
+            getChunk ++ loadTag ++ [ LocalGet length, I64Add, LocalSet length ]
+
+        copy getChunk =
+            getChunk
+                ++ [ LocalTee chunk ]
+                ++ loadTag
+                ++ [ int 8, I64Mul, LocalSet bytes, LocalGet destination, I32WrapI64
+                   , LocalGet chunk, int 8, I64Add, I32WrapI64, LocalGet bytes, I32WrapI64, MemoryCopy 0 0
+                   , LocalGet destination, LocalGet bytes, I64Add, LocalSet destination
+                   ]
+    in
+    { locals = 6
+    , body =
+        walk count
+            ++ [ LocalGet length, int ((arenaPages * 65536 // 8) - 1), I64GtU, If Type.EmptyBlock [ Unreachable ] []
+               , LocalGet length, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, I32WrapI64, LocalGet length, storeTag
+               , LocalGet output, int 8, I64Add, LocalSet destination
+               ]
+            ++ walk copy
+            ++ [ LocalGet output ]
     }
 
 

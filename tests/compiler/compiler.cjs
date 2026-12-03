@@ -1022,6 +1022,74 @@ missing = List.length (String.indexes "abcd" "abc")
     assert.deepEqual([exports.matches(), exports.empty(), exports.missing()], [268, 0, 0]);
 });
 
+test('unchanged String.replace, split and join use literal UTF-16 semantics in Wasm', async () => {
+    const artifact = await compile(String.raw`module Demo exposing (matches, boundaries, units, literal, joins)
+
+matches =
+    if String.replace "aa" "X" "aaaaa" == "XXa"
+        && String.replace "🚀" "X" "🚀a🚀" == "XaX"
+    then 1 else 0
+
+boundaries =
+    if String.join "|" (String.split "," ",a,,") == "|a||"
+        && List.length (String.split "missing" "") == 1
+        && String.join "|" (String.split "missing" "text") == "text"
+    then 1 else 0
+
+units =
+    let
+        high = String.slice 0 1 "🚀"
+        low = String.slice 1 2 "🚀"
+    in
+    case String.split "" "🚀" of
+        first :: second :: [] ->
+            if first == high && second == low
+                && String.replace "" "-" "🚀" == (high ++ "-" ++ low)
+                && String.replace low "?" "🚀" == (high ++ "?")
+                && List.length (String.split "" "") == 0
+            then 1 else 0
+        _ -> 0
+
+literal =
+    if String.replace "." "$&" "a.b.." == "a$&b$&$&"
+        && ("a\\n" |> String.replace "\\n" "\n") == "a\n"
+    then 1 else 0
+
+joins =
+    if String.join "🚀" [] == ""
+        && String.join "🚀" ["one"] == "one"
+        && String.join "🚀" ["", "one", ""] == "🚀one🚀"
+        && String.join "" ["a", "", "b"] == "ab"
+    then 1 else 0
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance, module } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.deepEqual(artifact.exports.map(item => instance.exports[item.name]()), [1, 1, 1, 1, 1]);
+});
+
+test('String list-backed helpers load List only when needed and keep the kernels private', async () => {
+    const noList = preludeCore.replace('import List exposing', '-- import List exposing');
+    const unrelated = await compile('module Demo exposing (answer)\nanswer = String.length "text"', '', noList);
+    assert.equal(unrelated.error, null, JSON.stringify(unrelated.error));
+    const missing = await compile('module Demo exposing (answer)\nanswer = String.length (String.replace "a" "b" "aa")', listCore, noList);
+    assert.match(missing.error?.message, /require a List import in Prelude\.elm/);
+
+    for (const replace of ['replace', 'Text.replace']) {
+        const { exports } = await instantiate(`module Demo exposing (answer)
+import String as Text exposing (..)
+answer = if ${replace} "a" "b" "a" == "b" then 42 else 0
+`);
+        assert.equal(exports.answer(), 42);
+    }
+
+    for (const kernel of ['Elm.Kernel.String.split', 'Elm.Kernel.String.join', 'Elm.Kernel.List.fromArray', 'Elm.Kernel.List.toArray']) {
+        const { error } = await compile(`module String exposing (answer)\nanswer = String.length (String.replace "a" "b" "a") + ${kernel} 0`);
+        assert.equal(error?.stage, 'Compile');
+        assert.equal(error.message, `answer: Unknown or unexposed name: ${kernel}`);
+    }
+});
+
 test('unchanged upstream Array runs tree operations on the native kernel', async () => {
     const artifact = await compile(`module Demo exposing (answer, maximum)
 import Array
