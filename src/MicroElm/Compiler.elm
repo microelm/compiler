@@ -1112,6 +1112,9 @@ importedFunctions modules source =
                     else if item.name.text == "Basics" && Dict.member "Basics" modules && List.member name.text basicsFunctions then
                         Ok imported
 
+                    else if item.name.text == "List" && name.text == "::" && Dict.member "List" modules then
+                        Ok imported
+
                     else
                         Dict.get name.text public
                             |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose " ++ name.text))

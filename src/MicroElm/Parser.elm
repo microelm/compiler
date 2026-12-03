@@ -169,7 +169,7 @@ Header        <- 'module' Gap1 <ModuleName> {moduleName} Gap1 'exposing' Gap '('
 ModuleHeader  <- 'module' Gap1 ModuleName Gap1 'exposing' Gap
 ModuleName    <- Upper ('.' Upper)*
 Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ('..' {importAll} / ImportedItem (Gap ',' Gap ImportedItem)*) Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
-ImportedItem  <- <Name> {importValue} / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
+ImportedItem  <- <Name> {importValue} / '(' Gap <'::'> {importValue} Gap ')' / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export} / <Upper> {exportType} (AllConstructors {exportConstructors})?
 Declaration   <- &{topLevel} (TypeAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
@@ -238,11 +238,12 @@ NegativeLiteral <- <'-' IntegerDigits> {integer}
 IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
 Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (NegativeLiteral / Atom) {callArg})* {callEnd}
-NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)' / '(-)' / '(*)' / '(::)')>) {callStart}
+NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / OperatorRef)>) {callStart}
+OperatorRef   <- '(+)' / '(-)' / '(*)' / '(::)'
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*
 FieldSuffix   <- '.' <Name> {fieldAccess}
-Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+Primary       <- <OperatorRef> {reference} / Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 BooleanLiteral <- ('True' / 'False') !IdentTail
 TripleQuote   <- '\"\"\"'
 TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}

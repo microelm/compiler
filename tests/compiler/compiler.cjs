@@ -932,6 +932,17 @@ answer n =
     assert.match(error.message, /Expected Char, got Int/);
 });
 
+test('a selected cons import can pass the operator as an ungrouped argument', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+import List exposing ((::))
+answer = List.length (List.foldr (::) [] [1, 2, 3])
+`);
+    assert.equal(exports.answer(), 3);
+    const { error } = await compile('module Demo exposing (answer)\nimport Tuple exposing ((::))\nanswer = 0');
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Tuple does not expose ::/);
+});
+
 test('named functions can discard multiple arguments with wildcard parameters', async () => {
     const { metadata, exports } = await instantiate(`module Demo exposing (answer)
 answer _ value _ =
