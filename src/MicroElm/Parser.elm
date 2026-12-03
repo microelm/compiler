@@ -97,6 +97,7 @@ type Pattern
     | Alias Pattern Name
     | RecordPattern Span (List Name)
     | IntPattern Span Int
+    | CharPattern Span Char
     | BoolPattern Span Bool
     | Ignore Span
 
@@ -117,6 +118,9 @@ patternSpan pattern =
             span
 
         IntPattern span _ ->
+            span
+
+        CharPattern span _ ->
             span
 
         BoolPattern span _ ->
@@ -193,13 +197,13 @@ CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArm
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
 ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / CharacterToken {patternCharacter} / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
 RecordPattern <- <'{'> {recordPatternStart} Gap RecordPatField (',' Gap RecordPatField)* '}' {recordPatternEnd}
 RecordPatField <- <Name> {recordPatternField} Gap
-PatternHead   <- BooleanLiteral / ConstructorRef / Name / '_' / '(' / '[' / '{' / '-' / [0-9]
+PatternHead   <- BooleanLiteral / ConstructorRef / Name / '_' / '(' / '[' / '{' / "'" / '-' / [0-9]
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -242,7 +246,8 @@ Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral 
 BooleanLiteral <- ('True' / 'False') !IdentTail
 TripleQuote   <- '\"\"\"'
 TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}
-CharacterLiteral <- <"'" (Escape / !("'" / '\\\\' / Eol) .)* "'"> {character} / &"'" {invalidChar}
+CharacterLiteral <- CharacterToken {character} / &"'" {invalidChar}
+CharacterToken <- <"'" (Escape / !("'" / '\\\\' / Eol) .)* "'">
 Escape        <- '\\\\' !Eol .
 RecordExpr    <- <'{'> {recordStart} Gap ((<Name> {updateBase} Gap '|' Gap) RecordFields / RecordFields?) '}' {recordEnd}
 RecordFields  <- ExprField (',' Gap ExprField)*
@@ -1026,16 +1031,10 @@ action source lines event value offset state =
             decodeLiteral 3 value |> Result.andThen (\chars -> push token (StringLiteral (String.fromList chars)) state)
 
         "character" ->
-            decodeLiteral 1 value
-                |> Result.andThen
-                    (\chars ->
-                        case chars of
-                            [ char ] ->
-                                push token (CharLiteral char) state
+            parseCharacter value |> Result.andThen (\char -> push token (CharLiteral char) state)
 
-                            _ ->
-                                Err "A character literal must contain exactly one character"
-                    )
+        "patternCharacter" ->
+            parseCharacter value |> Result.map (\char -> { state | patterns = CharPattern token char :: state.patterns })
 
         "invalidString" ->
             Err "Unterminated string literal"
@@ -1721,6 +1720,20 @@ decodeUnicode =
                     invalid
     in
     consume 0 0
+
+
+parseCharacter : String -> Result String Char
+parseCharacter value =
+    decodeLiteral 1 value
+        |> Result.andThen
+            (\chars ->
+                case chars of
+                    [ char ] ->
+                        Ok char
+
+                    _ ->
+                        Err "A character literal must contain exactly one character"
+            )
 
 
 isScalar : Int -> Bool

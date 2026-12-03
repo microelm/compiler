@@ -3093,6 +3093,9 @@ resolvePattern dataContext kind pattern =
         Parser.IntPattern span number ->
             unifyKind span Integer kind |> Result.map (always (Number number))
 
+        Parser.CharPattern span char ->
+            unifyKind span Character kind |> Result.map (always (Number (Char.toCode char)))
+
         Parser.BoolPattern span value ->
             unifyKind span Boolean kind
                 |> Result.map

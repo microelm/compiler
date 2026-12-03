@@ -78,6 +78,9 @@ bindingNames binding =
                 IntPattern _ _ ->
                     []
 
+                CharPattern _ _ ->
+                    []
+
                 BoolPattern _ _ ->
                     []
 
@@ -197,6 +200,9 @@ bindPattern pattern bound =
             bindNames fields bound
 
         IntPattern _ _ ->
+            bound
+
+        CharPattern _ _ ->
             bound
 
         BoolPattern _ _ ->

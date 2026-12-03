@@ -918,6 +918,20 @@ lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
     assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
 });
 
+test('Char patterns match escaped and supplementary characters inside constructors', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    case Just (if n == 0 then '🚀' else if n == 1 then '\\n' else 'x') of
+        Just '🚀' -> 42
+        Just '\\n' -> 10
+        _ -> 0
+`);
+    assert.deepEqual([0, 1, 2].map(exports.answer), [42, 10, 0]);
+    const { error } = await compile("module Demo exposing (answer)\nanswer =\n    case 65 of\n        'A' -> 42\n        _ -> 0");
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Expected Char, got Int/);
+});
+
 test('named functions can discard multiple arguments with wildcard parameters', async () => {
     const { metadata, exports } = await instantiate(`module Demo exposing (answer)
 answer _ value _ =
