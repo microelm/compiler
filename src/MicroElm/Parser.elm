@@ -741,6 +741,7 @@ action source lines event value offset state =
             else
                 name
 
+        updateIf : (IfLayout -> IfLayout) -> Result String State
         updateIf update =
             case state.ifs of
                 layout :: rest ->
@@ -749,6 +750,7 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing if layout"
 
+        updateLet : (LetLayout -> LetLayout) -> Result String State
         updateLet update =
             case state.lets of
                 layout :: rest ->
@@ -757,6 +759,7 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing let layout"
 
+        updateCase : (CaseLayout -> CaseLayout) -> Result String State
         updateCase update =
             case state.cases of
                 layout :: rest ->
@@ -765,6 +768,7 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing case layout"
 
+        updateType : (TypeDecl -> Result String TypeDecl) -> Result String State
         updateType update =
             case state.typeDecl of
                 Just decl ->
@@ -773,6 +777,7 @@ action source lines event value offset state =
                 Nothing ->
                     Err "Missing type declaration"
 
+        popType : (TypeRef -> Result String State) -> Result String State
         popType consume =
             case state.types of
                 ref :: rest ->
@@ -784,6 +789,7 @@ action source lines event value offset state =
         recordFrame =
             { start = token.start, base = Nothing, fields = [] }
 
+        patterned : (Parameter -> State -> Result String State) -> Result String State
         patterned consume =
             case ( state.patterns, state.patternArguments ) of
                 ( pattern :: rest, start :: starts ) ->
@@ -797,6 +803,7 @@ action source lines event value offset state =
         named =
             { name = name, pattern = Nothing }
 
+        addLambdaParam : Parameter -> State -> Result String State
         addLambdaParam parameter current =
             case current.lambdas of
                 ( marker, params ) :: rest ->
@@ -805,6 +812,7 @@ action source lines event value offset state =
                 [] ->
                     Err "Missing lambda"
 
+        addLocalParam : Parameter -> State -> Result String State
         addLocalParam parameter current =
             case current.lets of
                 layout :: rest ->
