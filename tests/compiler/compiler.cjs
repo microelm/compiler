@@ -15,7 +15,7 @@ cons : a -> List a -> List a
 cons head tail = Cons head tail
 `;
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result', 'Tuple'].map(name => ({ name, source: readCore(`${name}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name}.elm`) }));
 
 function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
     return new Promise(resolve => {
@@ -451,6 +451,29 @@ codes = Char.toCode '🚀' + Char.toCode '\u{1F680}' + Char.toCode '\'' + Char.t
     assert.equal(instance.exports.codes(), 2 * 0x1F680 + 39 + 92 + 9);
 });
 
+test('the upstream String helpers preserve UTF-16 slicing and keep kernels private', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer =
+    let
+        full = "a🚀b"
+    in
+    if String.slice -3 -1 full == String.fromChar '🚀'
+        && String.slice -20 10 full == full
+        && String.isEmpty (String.slice 3 2 full)
+        && String.dropLeft 3 full == "b"
+        && String.startsWith "a🚀" full
+        && not (String.startsWith "a🚀c" full)
+    then
+        42
+    else
+        0
+`);
+    assert.equal(exports.answer(), 42);
+    const { error } = await compile('module Demo exposing (answer)\nanswer = String.length (Elm.Kernel.String.slice 0 1 "a")');
+    assert.equal(error?.stage, 'Compile');
+    assert.match(error.message, /Unknown or unexposed name: Elm.Kernel.String.slice/);
+});
+
 test('String.fromInt formats signed and unsigned magnitudes without overflowing', async () => {
     const { exports } = await instantiate(`module Demo exposing (width, unsigned, min64)
 import Bitwise
@@ -545,6 +568,39 @@ inspect rule =
     const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
     assert.deepEqual(Object.keys(instance.exports), ['score']);
     assert.deepEqual([0, 1, 0].map(instance.exports.score), [5, 65, 5]);
+});
+
+test('the unchanged PEG evaluator runs located callbacks and reports UTF-16 failures in Wasm', async () => {
+    const modules = [
+        ...['Peg.Parse', 'Peg.Rule'].map(name => ({ name, source: fs.readFileSync(path.join(__dirname, '../../deps/elm-peg/src', name.replace('.', '/') + '.elm'), 'utf8') })),
+        { name: 'Dict', source: readCore('Dict.elm') },
+    ];
+    const artifact = await compile(`module Demo exposing (run)
+import Peg.Parse as Peg
+import Peg.Rule exposing (Rule(..))
+
+save : String -> String -> Int -> Int -> Result String Int
+save label text offset state =
+    if label == "save" && text == "🚀" then Ok (state + offset) else Err "wrong capture"
+
+check : String -> String -> Int -> Int -> (Bool, Int)
+check label text offset state = (label == "check" && offset == 3 && text == "🚀", state)
+
+run mode =
+    let
+        input = if mode == 0 then "a🚀!" else "a🚀?"
+        rules =
+            [ ("start", Sequence [MatchLiteral "a", Collect (RuleRef "token"), ConditionalPredicate "check", Action "save", MatchLiteral "!"])
+            , ("token", Sequence [MatchAny, MatchNot 'x'])
+            ]
+    in
+    case Peg.parseLocated rules 39 save check input of
+        Ok value -> value
+        Err error -> 0 - (error.position + 1)
+`, listCore, preludeCore, coreData, modules);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual([0, 1, 0].map(instance.exports.run), [42, -4, 42]);
 });
 
 test('unchanged upstream Dict executes ordered lookups, removal, and merge in Wasm', async () => {

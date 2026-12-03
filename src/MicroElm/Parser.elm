@@ -421,11 +421,11 @@ parsePrelude source =
                     Ok ( value, imported )
 
                 "qualifiedImport" ->
-                    if current == "Tuple" then
+                    if current == "Tuple" || current == "String" then
                         addImport
 
                     else
-                        Err "Only Tuple can be qualified-only in the prelude"
+                        Err "Only Tuple and String can be qualified-only in the prelude"
 
                 "basicsImport" ->
                     if current == "Basics" then

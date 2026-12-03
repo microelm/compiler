@@ -69,6 +69,7 @@ type alias DataContext =
     , importedQualifiers : Set String
     , basics : Bool
     , basicsQualifier : Maybe String
+    , stringKernel : Bool
     , allocatorIndex : Int
     }
 
@@ -165,7 +166,17 @@ compileWithModules core applicationModules source =
                     dataModules =
                         imports
                             |> List.filter (\name -> name /= "List" && name /= "Basics")
-                            |> traverse (\name -> load (readPreludeData name) name)
+                            |> traverse
+                                (\name ->
+                                    load
+                                        (if name == "String" then
+                                            readString
+
+                                         else
+                                            readPreludeData name
+                                        )
+                                        name
+                                )
 
                     basics =
                         if List.member "Basics" imports then
@@ -203,51 +214,7 @@ readList source =
             Parser.parseCore >> Result.mapError (\error -> { message = error.message })
 
         header =
-            String.split "{-|" source
-                |> List.head
-                |> Maybe.withDefault ""
-                |> String.replace "," " "
-                |> String.words
-
-        indented line =
-            String.isEmpty line || String.startsWith " " line || String.startsWith "\t" line
-
-        takeBody lines =
-            case lines of
-                line :: rest ->
-                    if indented line then
-                        line :: takeBody rest
-
-                    else
-                        []
-
-                [] ->
-                    []
-
-        -- shortcut: the pinned List contains unsupported declarations; project only the required declarations.
-        declaration name =
-            let
-                prefix =
-                    name ++ " : "
-
-                missing =
-                    Err { message = "Expected the upstream List declaration for " ++ name }
-            in
-            case String.split ("\n" ++ prefix) source of
-                [ _, tail ] ->
-                    case String.lines tail of
-                        signature :: definition :: rest ->
-                            if String.startsWith (name ++ " ") definition then
-                                Ok (String.join "\n" ((prefix ++ signature) :: definition :: takeBody rest))
-
-                            else
-                                missing
-
-                        _ ->
-                            missing
-
-                _ ->
-                    missing
+            stockHeader source
     in
     if not (String.contains "\nimport Elm.Kernel.List\n" source) then
         -- Continue accepting an explicit trusted list implementation supplied by the caller.
@@ -260,7 +227,7 @@ readList source =
         Err { message = "Expected the upstream (::) fixity and kernel binding" }
 
     else
-        traverse declaration ("foldrHelper" :: listHelpers)
+        traverse (stockDeclaration "List" source) ("foldrHelper" :: listHelpers)
             |> Result.andThen
                 (\bodies ->
                     -- Wasm supplies the list constructors and the body of the native cons function.
@@ -273,6 +240,92 @@ readList source =
                                 :: bodies
                             )
                         )
+                )
+
+
+stockHeader : String -> List String
+stockHeader source =
+    String.split "{-|" source
+        |> List.head
+        |> Maybe.withDefault ""
+        |> String.replace "," " "
+        |> String.words
+
+
+{-| Extract complete one-line signatures and their unchanged Elm bodies.
+This is a projection of the pinned source until all its declarations can parse.
+-}
+stockDeclaration : String -> String -> String -> Result { message : String } String
+stockDeclaration moduleName source name =
+    let
+        prefix =
+            name ++ " : "
+
+        missing =
+            Err { message = "Expected the upstream " ++ moduleName ++ " declaration for " ++ name }
+
+        takeBody lines =
+            case lines of
+                line :: rest ->
+                    if String.isEmpty line || String.startsWith " " line || String.startsWith "\t" line then
+                        line :: takeBody rest
+
+                    else
+                        []
+
+                [] ->
+                    []
+    in
+    case String.split ("\n" ++ prefix) source of
+        [ _, tail ] ->
+            case String.lines tail of
+                signature :: definition :: rest ->
+                    if String.startsWith (name ++ " ") definition then
+                        Ok (String.join "\n" ((prefix ++ signature) :: definition :: takeBody rest))
+
+                    else
+                        missing
+
+                _ ->
+                    missing
+
+        _ ->
+            missing
+
+
+readString : String -> Result { message : String } PreludeData
+readString source =
+    let
+        header =
+            stockHeader source
+
+        pure =
+            [ "dropLeft", "fromChar", "isEmpty" ]
+
+        natives =
+            [ ( "slice", "Int -> Int -> String -> String", "start end text" )
+            , ( "startsWith", "String -> String -> Bool", "prefix text" )
+            , ( "cons", "Char -> String -> String", "char text" )
+            , ( "length", "String -> Int", "text" )
+            ]
+
+        native ( name, signature, args ) =
+            if usesKernel "String" name source && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n") source then
+                Ok (name ++ " : " ++ signature ++ "\n" ++ name ++ " " ++ args ++ " = Elm.Kernel.String." ++ name ++ " " ++ args)
+
+            else
+                Err { message = "Expected the upstream String kernel binding for " ++ name }
+    in
+    if List.take 3 header /= [ "module", "String", "exposing" ] || not (List.all (\name -> List.member name header) (pure ++ List.map (\( name, _, _ ) -> name) natives)) then
+        Err { message = "Expected the upstream String module and its exports" }
+
+    else
+        Result.map2 (++) (traverse (stockDeclaration "String" source) pure) (traverse native natives)
+            |> Result.andThen
+                (\bodies ->
+                    Parser.parse (String.join "\n\n" ("module String exposing (..)" :: bodies))
+                        |> Result.map (\parsed -> { types = [], implementation = Just parsed })
+                        |> Result.mapError (\error -> { message = error.message })
                 )
 
 
@@ -1274,7 +1327,8 @@ lowerPreludeFunctions base plans =
                     plan.source
 
                 context =
-                    restrictTypes (source.customTypes ++ List.map builtinTuple source.tuples) base
+                    restrictTypes (source.customTypes ++ List.map builtinTuple source.tuples)
+                        { base | stringKernel = source.name.text == "String" }
 
                 qualified name =
                     source.name.text ++ "." ++ name
@@ -1381,6 +1435,7 @@ baseDataContext allocatorIndex coreTypes tuples basics =
                     , importedQualifiers = Set.empty
                     , basics = basics
                     , basicsQualifier = Just "Basics"
+                    , stringKernel = False
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -3757,6 +3812,13 @@ builtinFunction context name =
             else
                 Nothing
 
+        stringKernel params kind invocation =
+            if context.stringKernel then
+                Just { params = params, kind = kind, environment = [], invocation = invocation }
+
+            else
+                Nothing
+
         localName =
             case context.basicsQualifier of
                 Just qualifier ->
@@ -3804,6 +3866,18 @@ builtinFunction context name =
 
             else
                 Nothing
+
+        "Elm.Kernel.String.slice" ->
+            stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.stringSlice context.allocatorIndex))
+
+        "Elm.Kernel.String.startsWith" ->
+            stringKernel [ Text, Text ] Boolean (DirectHelper (runtimeHelperKey context 9) CustomRuntime.stringStartsWith)
+
+        "Elm.Kernel.String.cons" ->
+            stringKernel [ Character, Text ] Text (DirectHelper (runtimeHelperKey context 10) (CustomRuntime.stringCons context.allocatorIndex))
+
+        "Elm.Kernel.String.length" ->
+            stringKernel [ Text ] Integer (Direct CustomRuntime.loadTag)
 
         "String.length" ->
             primitive "String" Text Integer (Direct CustomRuntime.loadTag)

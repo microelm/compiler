@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringLiteral, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, comparisonDescriptor, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -440,6 +440,123 @@ comparisonDescriptor allocatorIndex =
         , LocalGet 4, I32WrapI64, LocalGet 3, storeField 2
         , int -1, LocalGet 4, I64Sub
         ]
+    }
+
+
+{-| Slice UTF-16 code units with Elm's negative-index and clamping rules.
+-}
+stringSlice : Int -> { locals : Int, body : List Instruction }
+stringSlice allocatorIndex =
+    let
+        length =
+            3
+
+        width =
+            4
+
+        output =
+            5
+
+        normalize slot =
+            [ LocalGet slot, int 0, I64LtS
+            , If Type.EmptyBlock [ LocalGet slot, LocalGet length, I64Add, LocalSet slot ] []
+            , LocalGet slot, int 0, I64LtS
+            , If Type.EmptyBlock [ int 0, LocalSet slot ]
+                [ LocalGet slot, LocalGet length, I64GtS
+                , If Type.EmptyBlock [ LocalGet length, LocalSet slot ] []
+                ]
+            ]
+    in
+    { locals = 3
+    , body =
+        [ LocalGet 2 ]
+            ++ loadTag
+            ++ [ LocalSet length ]
+            ++ normalize 0
+            ++ normalize 1
+            ++ [ LocalGet 1, LocalGet 0, I64Sub, LocalTee width, int 0, I64LtS
+               , If Type.EmptyBlock [ int 0, LocalSet width ] []
+               , LocalGet width, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, I32WrapI64, LocalGet width, storeTag
+               , LocalGet output, int 8, I64Add, I32WrapI64
+               , LocalGet 2, LocalGet 0, int 1, I64Add, int 8, I64Mul, I64Add, I32WrapI64
+               , LocalGet width, int 8, I64Mul, I32WrapI64, MemoryCopy 0 0
+               , LocalGet output
+               ]
+    }
+
+
+stringStartsWith : { locals : Int, body : List Instruction }
+stringStartsWith =
+    let
+        width =
+            2
+
+        cursor =
+            3
+
+        unit slot =
+            [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadTag
+    in
+    { locals = 2
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee width, LocalGet 1 ]
+            ++ loadTag
+            ++ [ I64GtU, If Type.EmptyBlock [ int 0, Return ] []
+               , int 1, LocalSet cursor
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, LocalGet width, I64GtU, BrIf 1 ]
+                            ++ unit 0
+                            ++ unit 1
+                            ++ [ I64Ne, If Type.EmptyBlock [ int 0, Return ] []
+                               , LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0
+                               ]
+                        )
+                    ]
+               , int 1
+               ]
+    }
+
+
+stringCons : Int -> { locals : Int, body : List Instruction }
+stringCons allocatorIndex =
+    let
+        width =
+            2
+
+        tail =
+            3
+
+        output =
+            4
+
+        relative =
+            [ LocalGet 0, int 65536, I64Sub ]
+    in
+    { locals = 3
+    , body =
+        [ LocalGet 0, int 65536, I64LtU, If (Type.ResultBlock Type.I64) [ int 1 ] [ int 2 ], LocalSet width
+        , LocalGet 1
+        ]
+            ++ loadTag
+            ++ [ LocalTee tail, LocalGet width, I64Add, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, I32WrapI64, LocalGet width, LocalGet tail, I64Add, storeTag
+               , LocalGet width, int 1, I64Eq
+               , If Type.EmptyBlock [ LocalGet output, I32WrapI64, LocalGet 0, storeField 0 ]
+                    ([ LocalGet output, I32WrapI64 ]
+                        ++ relative
+                        ++ [ int 10, I64ShrU, int 55296, I64Add, storeField 0, LocalGet output, I32WrapI64 ]
+                        ++ relative
+                        ++ [ int 1023, I64And, int 56320, I64Add, storeField 1 ]
+                    )
+               , LocalGet output, LocalGet width, int 1, I64Add, int 8, I64Mul, I64Add, I32WrapI64
+               , LocalGet 1, int 8, I64Add, I32WrapI64
+               , LocalGet tail, int 8, I64Mul, I32WrapI64, MemoryCopy 0 0
+               , LocalGet output
+               ]
     }
 
 
