@@ -1,4 +1,4 @@
-module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport, compile, compileWithModules)
+module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport, compile, compileBootstrapWithModules, compileWithModules)
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
@@ -131,13 +131,35 @@ type Invocation
     | Indirect
 
 
+type ExportProfile
+    = IntegerProfile
+    | BootstrapProfile
+
+
+type ExportPlan
+    = IntegerExports (List ( Int, FunctionExport ))
+    | BootstrapExport CustomRuntime.BootstrapEntry
+
+
 compile : CoreSources -> String -> Result Error Artifact
 compile core =
     compileWithModules core []
 
 
 compileWithModules : CoreSources -> List { name : String, source : String } -> String -> Result Error Artifact
-compileWithModules core applicationModules source =
+compileWithModules =
+    compileFor IntegerProfile
+
+
+{-| Compile an exposed `run : String -> List Int` to the private bootstrap mailbox ABI.
+-}
+compileBootstrapWithModules : CoreSources -> List { name : String, source : String } -> String -> Result Error Artifact
+compileBootstrapWithModules =
+    compileFor BootstrapProfile
+
+
+compileFor : ExportProfile -> CoreSources -> List { name : String, source : String } -> String -> Result Error Artifact
+compileFor profile core applicationModules source =
     Parser.parsePrelude core.prelude
         |> Result.mapError (\error -> problem "Core" Nothing ("Prelude.elm: " ++ error.message))
         |> Result.andThen
@@ -210,7 +232,7 @@ compileWithModules core applicationModules source =
                         else
                             Ok []
                 in
-                Result.map4 (lower parsed libraries) listModule dataModules basics bitwise
+                Result.map4 (lower profile parsed libraries) listModule dataModules basics bitwise
                     |> Result.andThen identity
             )
         |> Result.andThen
@@ -843,8 +865,8 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : Source -> List Source -> Maybe ( Bool, Source ) -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
-lower source libraries listModule importedData basics bitwise =
+lower : ExportProfile -> Source -> List Source -> Maybe ( Bool, Source ) -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
+lower profile source libraries listModule importedData basics bitwise =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -952,7 +974,7 @@ lower source libraries listModule importedData basics bitwise =
                                                         prepareFunctions context 0 source
                                                             |> Result.andThen
                                                                 (\functions ->
-                                                                    Result.map2 (\exports _ -> exports) (selectExports functions source) (publicTypes context source)
+                                                                    Result.map2 (\exports _ -> exports) (planExports profile context functions source) (publicTypes context source)
                                                                         |> Result.andThen
                                                                             (\exports ->
                                                                                 lowerApplication True context operators public source entryLifts functions
@@ -1926,8 +1948,8 @@ resolveType context expanding isParameter ref =
                                         Err (at name.span ("Unknown type: " ++ other))
 
 
-assemble : Bool -> DataContext -> List (List IndexedFunction) -> List ( Int, FunctionExport ) -> ( Core.Module, List FunctionExport )
-assemble usesRecords dataContext groups exports =
+assemble : Bool -> DataContext -> List (List IndexedFunction) -> ExportPlan -> ( Core.Module, List FunctionExport )
+assemble usesRecords dataContext groups exportPlan =
     let
         mod =
             Core.empty
@@ -1945,19 +1967,27 @@ assemble usesRecords dataContext groups exports =
                 , functions = List.map .function functions
             }
 
-        entry ( index, info ) =
-            { name = info.name, function = index, arity = List.length info.parameters }
+        constructors =
+            Dict.values dataContext.catalog |> List.concat |> List.map Tuple.second |> List.sortBy .index |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields })
 
-        usesArena =
-            usesRecords || not (List.isEmpty generated) || not (Dict.isEmpty dataContext.catalog) || List.any (.body >> needsArena dataContext.allocatorIndex) compiled.functions
+        ( wrapped, exports ) =
+            case exportPlan of
+                IntegerExports entries ->
+                    let
+                        entry ( index, info ) =
+                            { name = info.name, function = index, arity = List.length info.parameters }
 
-        wrapped =
-            CustomRuntime.attach usesArena dataContext.allocatorIndex
-                (Dict.values dataContext.catalog |> List.concat |> List.map Tuple.second |> List.sortBy .index |> List.map (\constructor -> { tag = constructor.tag, arity = List.length constructor.fields }))
-                (List.map entry exports)
-                compiled
+                        usesArena =
+                            usesRecords || not (List.isEmpty generated) || not (Dict.isEmpty dataContext.catalog) || List.any (.body >> needsArena dataContext.allocatorIndex) compiled.functions
+                    in
+                    ( CustomRuntime.attach usesArena dataContext.allocatorIndex constructors (List.map entry entries) compiled
+                    , List.map Tuple.second entries
+                    )
+
+                BootstrapExport entry ->
+                    CustomRuntime.attachBootstrap dataContext.allocatorIndex constructors entry compiled
     in
-    ( linkFunctionTable (Dict.fromList generated) wrapped, List.map Tuple.second exports )
+    ( linkFunctionTable (Dict.fromList generated) wrapped, exports )
 
 
 needsArena : Int -> List Instruction -> Bool
@@ -2111,6 +2141,80 @@ exportNames source =
 
         Only declared ->
             declared
+
+
+planExports : ExportProfile -> DataContext -> Functions -> Source -> Result Error ExportPlan
+planExports profile context functions source =
+    case profile of
+        IntegerProfile ->
+            selectExports functions source |> Result.map IntegerExports
+
+        BootstrapProfile ->
+            selectBootstrapEntry context functions source |> Result.map BootstrapExport
+
+
+selectBootstrapEntry : DataContext -> Functions -> Source -> Result Error CustomRuntime.BootstrapEntry
+selectBootstrapEntry context functions source =
+    let
+        names =
+            exportNames source
+
+        check name =
+            if Dict.member name.text functions then
+                Ok ()
+
+            else
+                Err (at name.span ("Export is not defined: " ++ name.text))
+
+        missing =
+            at source.name.span "Bootstrap entry must expose run : String -> List Int"
+
+        select name =
+            let
+                wrongType =
+                    Err (at name.span "Bootstrap entry must have type run : String -> List Int")
+            in
+            case Dict.get "run" functions of
+                Just function ->
+                    if function.signature == { params = [ Text ], result = Custom "List" [ Integer ] } then
+                        bootstrapListEntry context function.index
+
+                    else
+                        wrongType
+
+                Nothing ->
+                    wrongType
+    in
+    unique "export" (List.map (\name -> ( name, name )) names)
+        |> Result.andThen (\exposed -> traverse check names |> Result.map (always exposed))
+        |> Result.andThen (Dict.get "run" >> Result.fromMaybe missing)
+        |> Result.andThen select
+
+
+bootstrapListEntry : DataContext -> Int -> Result Error CustomRuntime.BootstrapEntry
+bootstrapListEntry context function =
+    let
+        variants =
+            Dict.get "List" context.catalog |> Maybe.withDefault [] |> Dict.fromList
+
+        incompatible =
+            coreError "List" "Bootstrap requires Nil and Cons with the standard List layout"
+    in
+    case ( Dict.size variants, Dict.get "[]" variants, Dict.get "::" variants ) of
+        ( 2, Just nil, Just cons ) ->
+            case ( nil.fields, cons.params ) of
+                ( [], [ param ] ) ->
+                    if cons.fields == [ Parameter param, Custom "List" [ Parameter param ] ] then
+                        Ok { function = function, nilTag = nil.tag, consTag = cons.tag }
+
+                    else
+                        Err incompatible
+
+                _ ->
+                    Err incompatible
+
+        _ ->
+            Err incompatible
 
 
 selectExports : Functions -> Source -> Result Error (List ( Int, FunctionExport ))

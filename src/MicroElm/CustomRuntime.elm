@@ -1,10 +1,10 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
 Internal values use the same i64 lane, including i32 memory pointers and table indices.
-The arena is shared by internal calls but reset at every host entry point.
-No pointer crosses the exported Int-only ABI.
+The arena is shared by internal calls but reset for each host invocation of Elm.
+No pointer crosses either host ABI.
 -}
 
 import Bitwise
@@ -18,20 +18,31 @@ type alias Entry =
     { name : String, function : Int, arity : Int }
 
 
-attach : Bool -> Int -> List { tag : Int, arity : Int } -> List Entry -> Core.Module -> Core.Module
+type alias ConstructorLayout =
+    { tag : Int, arity : Int }
+
+
+attachArena : Int -> Int -> List ConstructorLayout -> Core.Module -> Core.Module
+attachArena minimumPages allocatorIndex constructors mod =
+    { mod
+        | types = mod.types ++ [ valueSignature 1 ] ++ List.map (.arity >> valueSignature) constructors
+        , functions = mod.functions ++ [ allocator allocatorIndex ] ++ List.indexedMap (\offset -> construct allocatorIndex (allocatorIndex + 1 + offset)) constructors
+        , memories = [ Type.Limits32 { minimum = minimumPages, maximum = Just arenaPages } ]
+        , globals = [ mutableWord 0 ]
+    }
+
+
+mutableWord : Int -> Core.Global
+mutableWord initial =
+    { globalType = { value = Type.I32, mutable = True }, initializer = [ I32Const initial ] }
+
+
+attach : Bool -> Int -> List ConstructorLayout -> List Entry -> Core.Module -> Core.Module
 attach usesArena allocatorIndex constructors entries mod =
     let
-        constructorFunctions =
-            List.indexedMap (\offset -> construct allocatorIndex (allocatorIndex + 1 + offset)) constructors
-
         runtime =
             if usesArena then
-                { mod
-                    | types = mod.types ++ [ valueSignature 1 ] ++ List.map (.arity >> valueSignature) constructors
-                    , functions = mod.functions ++ [ allocator allocatorIndex ] ++ constructorFunctions
-                    , memories = [ Type.Limits32 { minimum = 1, maximum = Just arenaPages } ]
-                    , globals = [ { globalType = { value = Type.I32, mutable = True }, initializer = [ I32Const 0 ] } ]
-                }
+                attachArena 1 allocatorIndex constructors mod
 
             else
                 mod
@@ -44,6 +55,200 @@ attach usesArena allocatorIndex constructors entries mod =
         , functions = runtime.functions ++ List.map Tuple.first wrappers
         , exports = List.map Tuple.second wrappers
     }
+
+
+type alias BootstrapEntry =
+    { function : Int, nilTag : Int, consTag : Int }
+
+
+attachBootstrap : Int -> List ConstructorLayout -> BootstrapEntry -> Core.Module -> ( Core.Module, List { name : String, parameters : List String } )
+attachBootstrap allocatorIndex constructors entry mod =
+    let
+        runtime =
+            attachArena mailboxPages allocatorIndex constructors mod
+
+        endpoints =
+            [ { name = "begin", parameters = [ "unitCount" ], locals = [], body = bootstrapBegin }
+            , { name = "pushUnit", parameters = [ "unit" ], locals = [], body = bootstrapPushUnit }
+            , { name = "run", parameters = [], locals = [ Type.I32, Type.I32, Type.I64, Type.I64 ], body = bootstrapRun allocatorIndex entry }
+            , { name = "resultLen", parameters = [], locals = [], body = [ GlobalGet resultLength ] }
+            , { name = "resultAt", parameters = [ "index" ], locals = [], body = bootstrapResultAt }
+            ]
+
+        first =
+            List.length runtime.functions
+
+        functions =
+            List.indexedMap (\offset endpoint -> { typeIndex = first + offset, locals = endpoint.locals, body = endpoint.body }) endpoints
+
+        exports =
+            List.indexedMap (\offset endpoint -> { name = endpoint.name, description = FunctionRef (first + offset) }) endpoints
+    in
+    ( { runtime
+        | types = runtime.types ++ List.map (.parameters >> List.length >> signature Type.I32) endpoints
+        , functions = runtime.functions ++ functions
+        , globals = runtime.globals ++ [ mutableWord unavailable, mutableWord 0, mutableWord unavailable ]
+        , exports = exports
+      }
+    , List.map (\endpoint -> { name = endpoint.name, parameters = endpoint.parameters }) endpoints
+    )
+
+
+-- The packed mailbox is preallocated; the rest of the regular arena is still grown on demand.
+inputUnitCapacity : Int
+inputUnitCapacity =
+    524288
+
+
+resultByteCapacity : Int
+resultByteCapacity =
+    524288
+
+
+resultBase : Int
+resultBase =
+    2 * inputUnitCapacity
+
+
+mailboxPages : Int
+mailboxPages =
+    (resultBase + resultByteCapacity + 65535) // 65536
+
+
+scratchBase : Int
+scratchBase =
+    mailboxPages * 65536
+
+
+packedInput : MemArg
+packedInput =
+    { memory = 0, alignment = 1, offset = { high = 0, low = 0 } }
+
+
+packedResult : MemArg
+packedResult =
+    { memory = 0, alignment = 0, offset = { high = 0, low = resultBase } }
+
+
+-- Global 0 is the allocator cursor; these words contain only counts, never scratch pointers.
+inputLength : Int
+inputLength =
+    1
+
+
+inputReceived : Int
+inputReceived =
+    2
+
+
+resultLength : Int
+resultLength =
+    3
+
+
+unavailable : Int
+unavailable =
+    -1
+
+
+invalidArgument : Int
+invalidArgument =
+    -2
+
+
+outputTooLarge : Int
+outputTooLarge =
+    -3
+
+
+nonByteResult : Int
+nonByteResult =
+    -4
+
+
+bootstrapBegin : List Instruction
+bootstrapBegin =
+    [ I32Const unavailable, GlobalSet resultLength
+    , I32Const unavailable, GlobalSet inputLength
+    , LocalGet 0, I32Const inputUnitCapacity, I32GtU, If Type.EmptyBlock [ I32Const invalidArgument, Return ] []
+    , LocalGet 0, GlobalSet inputLength
+    , I32Const 0, GlobalSet inputReceived
+    , I32Const 0
+    ]
+
+
+bootstrapPushUnit : List Instruction
+bootstrapPushUnit =
+    [ GlobalGet inputReceived, GlobalGet inputLength, I32GeS, If Type.EmptyBlock [ I32Const unavailable, Return ] []
+    , LocalGet 0, I32Const 65535, I32GtU, If Type.EmptyBlock [ I32Const invalidArgument, Return ] []
+    , GlobalGet inputReceived, I32Const 1, I32Shl, LocalGet 0, I32Store16 packedInput
+    , GlobalGet inputReceived, I32Const 1, I32Add, GlobalSet inputReceived
+    , I32Const 0
+    ]
+
+
+bootstrapRun : Int -> BootstrapEntry -> List Instruction
+bootstrapRun allocatorIndex entry =
+    let
+        width =
+            0
+
+        cursor =
+            1
+
+        value =
+            2
+
+        word =
+            3
+
+        advance =
+            [ LocalGet cursor, I32Const 1, I32Add, LocalSet cursor, Br 0 ]
+
+        unpack =
+            [ LocalGet cursor, LocalGet width, I32GeU, BrIf 1
+            , LocalGet value, I32WrapI64, LocalGet cursor, I32Const 3, I32Shl, I32Add
+            , LocalGet cursor, I32Const 1, I32Shl, I64Load16U packedInput, storeField 0
+            ]
+                ++ advance
+
+        pack =
+            [ LocalGet value ]
+                ++ loadTag
+                ++ [ LocalTee word, int entry.nilTag, I64Eq, BrIf 1
+                   , LocalGet word, int entry.consTag, I64Ne, If Type.EmptyBlock [ Unreachable ] []
+                   , LocalGet cursor, I32Const resultByteCapacity, I32GeU, If Type.EmptyBlock [ I32Const outputTooLarge, Return ] []
+                   , LocalGet value
+                   ]
+                ++ loadField 0
+                ++ [ LocalTee word, int 255, I64GtU, If Type.EmptyBlock [ I32Const nonByteResult, Return ] []
+                   , LocalGet cursor, LocalGet word, I64Store8 packedResult
+                   , LocalGet value
+                   ]
+                ++ loadField 1
+                ++ [ LocalSet value ]
+                ++ advance
+    in
+    [ GlobalGet inputLength, LocalTee width, GlobalGet inputReceived, I32Ne, If Type.EmptyBlock [ I32Const unavailable, Return ] []
+    , I32Const unavailable, GlobalSet inputLength
+    , I32Const scratchBase, GlobalSet 0
+    , LocalGet width, I64ExtendI32U, int 1, I64Add, int 3, I64Shl, Call allocatorIndex, LocalTee value, I32WrapI64
+    , LocalGet width, I64ExtendI32U, storeTag
+    , Block Type.EmptyBlock [ Loop Type.EmptyBlock unpack ]
+    , LocalGet value, Call entry.function, LocalSet value
+    , I32Const 0, LocalSet cursor
+    , Block Type.EmptyBlock [ Loop Type.EmptyBlock pack ]
+    , LocalGet cursor, GlobalSet resultLength
+    , I32Const 0
+    ]
+
+
+bootstrapResultAt : List Instruction
+bootstrapResultAt =
+    [ GlobalGet resultLength, I32Const unavailable, I32Eq, If Type.EmptyBlock [ I32Const unavailable, Return ] []
+    , LocalGet 0, GlobalGet resultLength, I32GeU, If Type.EmptyBlock [ I32Const invalidArgument, Return ] []
+    , LocalGet 0, I32Load8U packedResult
+    ]
 
 
 signature : Type.ValueType -> Int -> List Type.Subtype

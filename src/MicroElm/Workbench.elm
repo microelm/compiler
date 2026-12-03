@@ -6,7 +6,14 @@ import MicroElm.Compiler as Compiler
 port compileSource : (String -> msg) -> Sub msg
 
 
-port compileModules : ({ entry : String, modules : List { name : String, source : String } } -> msg) -> Sub msg
+type alias ModuleRequest =
+    { entry : String, modules : List { name : String, source : String } }
+
+
+port compileModules : (ModuleRequest -> msg) -> Sub msg
+
+
+port compileBootstrapModules : (ModuleRequest -> msg) -> Sub msg
 
 
 port compiled : { bytes : List Int, exports : List Compiler.FunctionExport, error : Maybe Compiler.Error } -> Cmd msg
@@ -14,14 +21,15 @@ port compiled : { bytes : List Int, exports : List Compiler.FunctionExport, erro
 
 type Msg
     = CompileSource String
-    | CompileModules { entry : String, modules : List { name : String, source : String } }
+    | CompileModules ModuleRequest
+    | CompileBootstrapModules ModuleRequest
 
 
 main : Program Compiler.CoreSources Compiler.CoreSources Msg
 main =
     Platform.worker
         { init = \core -> ( core, Cmd.none )
-        , subscriptions = \_ -> Sub.batch [ compileSource CompileSource, compileModules CompileModules ]
+        , subscriptions = \_ -> Sub.batch [ compileSource CompileSource, compileModules CompileModules, compileBootstrapModules CompileBootstrapModules ]
         , update = \msg core -> ( core, update core msg )
         }
 
@@ -36,6 +44,9 @@ update core msg =
 
                 CompileModules request ->
                     Compiler.compileWithModules core request.modules request.entry
+
+                CompileBootstrapModules request ->
+                    Compiler.compileBootstrapWithModules core request.modules request.entry
     in
     case result of
         Ok artifact ->

@@ -17,17 +17,36 @@ cons head tail = Cons head tail
 const preludeCore = readCore('Prelude.elm');
 const coreData = ['Basics', 'Bitwise', 'Elm.JsArray', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
 
-function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
+function requestCompilation(port, request, list, prelude, data) {
     return new Promise(resolve => {
         const modules = [{ name: 'List', source: list }, ...data];
         const worker = Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
         worker.ports.compiled.subscribe(resolve);
-        if (applicationModules) {
-            worker.ports.compileModules.send({ entry: source, modules: applicationModules });
-        } else {
-            worker.ports.compileSource.send(source);
-        }
+        worker.ports[port].send(request);
     });
+}
+
+function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
+    return applicationModules
+        ? requestCompilation('compileModules', { entry: source, modules: applicationModules }, list, prelude, data)
+        : requestCompilation('compileSource', source, list, prelude, data);
+}
+
+function compileBootstrap(entry, modules = [], list = listCore) {
+    return requestCompilation('compileBootstrapModules', { entry, modules }, list, preludeCore, coreData);
+}
+
+function writeBootstrapInput(wasm, source) {
+    assert.equal(wasm.begin(source.length), 0);
+    for (let i = 0; i < source.length; i++) {
+        assert.equal(wasm.pushUnit(source.charCodeAt(i)), 0);
+    }
+}
+
+function readBootstrapResult(wasm) {
+    const length = wasm.resultLen();
+    assert.ok(length >= 0);
+    return Array.from({ length }, (_, i) => wasm.resultAt(i));
 }
 
 async function instantiate(source, core) {
@@ -632,12 +651,12 @@ merged = Dict.merge left both right (Dict.fromList [("c", 3), ("a", 1)]) (Dict.f
     assert.equal(merged(), 124);
 });
 
-test('the unchanged Wasm.Core encoder emits a valid module from Wasm', async () => {
+test('the unchanged Wasm.Core encoder emits a valid module through the bootstrap mailbox', async () => {
     const modules = ['Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type'].map(name => ({
         name,
         source: fs.readFileSync(path.join(__dirname, '../../src', name.replaceAll('.', '/') + '.elm'), 'utf8'),
     }));
-    const artifact = await compile(`module Demo exposing (byteAt)
+    const artifact = await compileBootstrap(`module Demo exposing (run)
 import Wasm.Core as Core
 import Wasm.Core.Instruction exposing (Instruction(..))
 import Wasm.Core.Type exposing (Composite(..), ValueType(..))
@@ -653,34 +672,185 @@ program =
         , exports = [ { name = "answer", description = Core.FunctionRef 0 } ]
     }
 
-at : Int -> List Int -> Int
-at offset values =
-    case values of
-        [] -> -1
-        head :: tail -> if offset == 0 then head else at (offset - 1) tail
-
-byteAt mode offset =
-    case Core.encode (if mode == 0 then Core.empty else program) of
-        Ok bytes -> at offset bytes
-        Err _ -> -2
-`, listCore, preludeCore, coreData, modules);
+run : String -> List Int
+run input =
+    case Core.encode (if String.length input == 0 then Core.empty else program) of
+        Ok bytes -> bytes
+        Err _ -> [ -1 ]
+`, modules);
     assert.equal(artifact.error, null, JSON.stringify(artifact.error));
     const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
-    const emit = mode => {
-        const bytes = [];
-        for (let i = 0; i < 128; i++) {
-            const byte = instance.exports.byteAt(mode, i);
-            if (byte === -1) return bytes;
-            assert.ok(byte >= 0 && byte <= 255);
-            bytes.push(byte);
-        }
-        assert.fail('encoded module did not terminate');
+    const emit = input => {
+        writeBootstrapInput(instance.exports, input);
+        assert.equal(instance.exports.run(), 0);
+        return readBootstrapResult(instance.exports);
     };
-    assert.deepEqual(emit(0), [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
-    const bytes = emit(1);
+    assert.deepEqual(emit(''), [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    const bytes = emit('😀');
     assert.deepEqual(bytes.slice(-14), [0x0a, 12, 1, 10, 3, 2, 0x7f, 1, 0x7e, 1, 0x7f, 0x41, 0x56, 0x0b]);
     const encoded = await WebAssembly.instantiate(Uint8Array.from(bytes));
     assert.equal(encoded.instance.exports.answer(), -42);
+    assert.deepEqual(emit(''), [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+});
+
+test('compileBootstrapWithModules checks its typed entry without changing ordinary exports', async () => {
+    const entry = `module Demo exposing (run, normal)
+run : String -> List Int
+run input = [ String.length input ]
+normal value = value
+`;
+    const normal = await compile(entry);
+    assert.match(normal.error?.message, /Export run must take and return only Int/);
+    const { exports } = await instantiate(entry.replace('(run, normal)', '(normal)'));
+    assert.deepEqual(Object.keys(exports), ['normal']);
+    assert.equal(exports.normal(-2147483648), -2147483648);
+
+    for (const [source, message] of [
+        [entry.replace('(run, normal)', '(normal)'), /must expose run : String -> List Int/],
+        [entry.replace('run : String -> List Int\n', ''), /must have type run : String -> List Int/],
+        [entry.replace('String -> List Int', 'Int -> List Int'), /must have type run : String -> List Int/],
+        [entry.replace('String -> List Int', 'String -> List String'), /must have type run : String -> List Int/],
+    ]) {
+        const artifact = await compileBootstrap(source);
+        assert.equal(artifact.error?.stage, 'Compile');
+        assert.match(artifact.error.message, message);
+        assert.deepEqual(artifact.bytes, []);
+    }
+
+    const reversedList = customList.replace('Nil | Cons a (List a)', 'Cons a (List a) | Nil');
+    const artifact = await compileBootstrap(entry, [], reversedList);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const wasm = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(artifact.bytes))).exports;
+    writeBootstrapInput(wasm, 'AB');
+    assert.equal(wasm.run(), 0);
+    assert.deepEqual(readBootstrapResult(wasm), [2]);
+
+    const incompatibleList = customList.replace('Nil | Cons a (List a)', 'Nil | Cons a (List a) | Other');
+    const incompatible = await compileBootstrap(entry, [], incompatibleList);
+    assert.equal(incompatible.error?.stage, 'Core');
+    assert.match(incompatible.error.message, /standard List layout/);
+});
+
+test('bootstrap mailbox bounds UTF-16 input and packed output across requests and failures', async () => {
+    const inputCapacity = 524288;
+    const resultCapacity = 524288;
+    const artifact = await compileBootstrap(`module Demo exposing (run)
+
+repeat : Int -> List Int -> List Int
+repeat count tail =
+    if count == 0 then
+        tail
+    else if count == 1 then
+        255 :: tail
+    else
+        let
+            half = count // 2
+        in
+        repeat half (repeat (count - half) tail)
+
+run : String -> List Int
+run input =
+    let
+        width = String.length input
+    in
+    if width > 16 then
+        if String.startsWith "T" input then
+            [ String.length ((input ++ input) ++ (input ++ input)) ]
+        else
+            case String.toList (String.slice (width - 1) width input) of
+                [ last ] -> [ width // 65536, Char.toCode last ]
+                _ -> [ 0 ]
+    else
+        case String.toList input of
+            [ 'x' ] -> 0 :: repeat ${resultCapacity - 2} [ 128 ]
+            [ 'y' ] -> 7 :: repeat ${resultCapacity} []
+            [ 'z' ] -> [ 7, -1 ]
+            [ 'w' ] -> [ 7, 4294967296 ]
+            [ single ] -> [ width, Char.toCode single // 256, modBy 256 (Char.toCode single) ]
+            [ first, second, last ] ->
+                [ width, Char.toCode first, Char.toCode second // 65536
+                , modBy 256 (Char.toCode second // 256), modBy 256 (Char.toCode second), Char.toCode last
+                ]
+            _ -> []
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const module = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.deepEqual(artifact.exports, [
+        { name: 'begin', parameters: ['unitCount'] },
+        { name: 'pushUnit', parameters: ['unit'] },
+        { name: 'run', parameters: [] },
+        { name: 'resultLen', parameters: [] },
+        { name: 'resultAt', parameters: ['index'] },
+    ]);
+    assert.deepEqual(WebAssembly.Module.exports(module), artifact.exports.map(({ name }) => ({ name, kind: 'function' })));
+    const wasm = new WebAssembly.Instance(module).exports;
+    const noResult = () => {
+        assert.equal(wasm.resultLen(), -1);
+        assert.equal(wasm.resultAt(0), -1);
+    };
+    const request = (source, status = 0) => {
+        writeBootstrapInput(wasm, source);
+        noResult();
+        assert.equal(wasm.run(), status);
+    };
+
+    noResult();
+    assert.equal(wasm.pushUnit(0), -1);
+    assert.equal(wasm.run(), -1);
+    assert.equal(wasm.begin(4), 0);
+    assert.equal(wasm.pushUnit(65), 0);
+    assert.equal(wasm.run(), -1); // Incomplete requests can be finished.
+    for (const invalid of [-2147483648, -1, 65536, 2147483647]) {
+        assert.equal(wasm.pushUnit(invalid), -2);
+    }
+    for (const unit of [0xd83d, 0xde00, 66]) {
+        assert.equal(wasm.pushUnit(unit), 0);
+    }
+    assert.equal(wasm.pushUnit(0), -1);
+    assert.equal(wasm.run(), 0);
+    assert.deepEqual(readBootstrapResult(wasm), [4, 65, 1, 246, 0, 66]);
+    assert.equal(wasm.run(), -1); // A run consumes the request, without invalidating the result.
+    assert.equal(wasm.pushUnit(0), -1);
+    for (const index of [-2147483648, -1, 6, 2147483647]) {
+        assert.equal(wasm.resultAt(index), -2);
+    }
+    assert.deepEqual([5, 1, 5, 4, 0].map(wasm.resultAt), [66, 65, 66, 0, 4]);
+
+    for (const invalid of [-2147483648, -1, inputCapacity + 1, 2147483647]) {
+        assert.equal(wasm.begin(invalid), -2);
+        noResult();
+        assert.equal(wasm.run(), -1);
+    }
+    request('\ud800');
+    assert.deepEqual(readBootstrapResult(wasm), [1, 216, 0]);
+    request('\u0000');
+    assert.deepEqual(readBootstrapResult(wasm), [1, 0, 0]);
+    request('\uffff');
+    assert.deepEqual(readBootstrapResult(wasm), [1, 255, 255]);
+    request('a'.repeat(inputCapacity - 1) + 'Z');
+    assert.deepEqual(readBootstrapResult(wasm), [8, 90]);
+
+    for (let i = 0; i < 2; i++) {
+        request('x'); // Each request fills most of scratch; this needs a fresh arena.
+        assert.equal(wasm.resultLen(), resultCapacity);
+        assert.deepEqual([resultCapacity - 1, 65536, 0, 65535, resultCapacity - 1].map(wasm.resultAt), [128, 255, 0, 255, 128]);
+        assert.equal(wasm.resultAt(resultCapacity), -2);
+    }
+    for (const [input, status] of [['y', -3], ['z', -4], ['w', -4]]) {
+        request(input, status);
+        noResult(); // A partial copy is never published.
+        assert.equal(wasm.run(), -1);
+    }
+    writeBootstrapInput(wasm, 'T' + 'a'.repeat(inputCapacity - 1));
+    assert.throws(() => wasm.run(), WebAssembly.RuntimeError); // Scratch exhaustion is a trap.
+    noResult();
+    assert.equal(wasm.run(), -1);
+    request('');
+    assert.equal(wasm.resultLen(), 0);
+    assert.equal(wasm.resultAt(0), -2);
+    request('A😀B');
+    assert.deepEqual(readBootstrapResult(wasm), [4, 65, 1, 246, 0, 66]);
 });
 
 test('the unchanged Wasm.Core.Bytes encoder emits exact Wasm wire bytes', async () => {
