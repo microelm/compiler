@@ -1947,6 +1947,19 @@ wide =
     assert.equal(exports.wide(), 42);
 });
 
+test('Boolean patterns are exhaustive with exactly True and False', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    case (n > 0, Just n) of
+        (False, _) -> 0
+        (True, Just value) -> value + 1
+        (True, Nothing) -> -1
+`);
+    assert.deepEqual([-1, 0, 41].map(exports.answer), [0, 0, 42]);
+    const { error } = await compile('module Demo exposing (answer)\nanswer =\n    case True of\n        True -> 42');
+    assert.match(error?.message, /Missing case branches: False/);
+});
+
 test('integer coverage rejects duplicate literals and requires a fallback', async () => {
     for (const [arms, message] of [
         [['42 -> 1'], /add a fallback for other integers/],

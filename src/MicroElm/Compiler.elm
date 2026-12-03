@@ -2783,8 +2783,11 @@ lowerCase functions scope span subject arms =
                     Integer ->
                         lowerBranches value
 
+                    Boolean ->
+                        lowerBranches value
+
                     _ ->
-                        Err (at subject.span ("Case expects a custom type or Int, got " ++ Kind.text value.kind))
+                        Err (at subject.span ("Case expects a custom type, Int, or Bool, got " ++ Kind.text value.kind))
             )
 
 
@@ -2815,6 +2818,9 @@ resolveArms dataContext kind span arms =
                                     Match tag _ ->
                                         Just tag
 
+                                    Flag flag ->
+                                        Just flag
+
                                     _ ->
                                         Nothing
                             )
@@ -2836,6 +2842,13 @@ resolveArms dataContext kind span arms =
                     (at span
                         (if kind == Integer then
                             "Missing case branches: add a fallback for other integers"
+
+                         else if kind == Boolean then
+                            "Missing case branches: "
+                                ++ (List.filter (\( tag, _ ) -> not (List.member tag seen)) [ ( 0, "False" ), ( 1, "True" ) ]
+                                        |> List.map Tuple.second
+                                        |> String.join ", "
+                                   )
 
                          else if List.isEmpty missing then
                             "Missing case branches: nested patterns do not cover every value"
@@ -2872,6 +2885,9 @@ constructorsFor dataContext kind =
             namedConstructors dataContext kind
                 |> List.map (\( _, constructor ) -> { tag = constructor.tag, fields = patternFields constructor args })
 
+        Boolean ->
+            [ { tag = 0, fields = [] }, { tag = 1, fields = [] } ]
+
         _ ->
             []
 
@@ -2900,6 +2916,20 @@ resolvePattern dataContext kind pattern =
 
         Parser.IntPattern span number ->
             unifyKind span Integer kind |> Result.map (always (Number number))
+
+        Parser.BoolPattern span value ->
+            unifyKind span Boolean kind
+                |> Result.map
+                    (always
+                        (Flag
+                            (if value then
+                                1
+
+                             else
+                                0
+                            )
+                        )
+                    )
 
         Parser.RecordPattern span names ->
             recordFields span kind
@@ -2973,6 +3003,9 @@ planPattern access pattern plan =
 
         Number number ->
             { plan | checks = (access ++ [ CustomRuntime.int number, Wasm.I64Eq ]) :: plan.checks }
+
+        Flag flag ->
+            planPattern access (Number flag) plan
 
         Fields fields ->
             List.foldr

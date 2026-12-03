@@ -97,6 +97,7 @@ type Pattern
     | Alias Pattern Name
     | RecordPattern Span (List Name)
     | IntPattern Span Int
+    | BoolPattern Span Bool
     | Ignore Span
 
 
@@ -116,6 +117,9 @@ patternSpan pattern =
             span
 
         IntPattern span _ ->
+            span
+
+        BoolPattern span _ ->
             span
 
         Ignore span ->
@@ -189,13 +193,13 @@ CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArm
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
 ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / <'-'? IntegerDigits> {patternInteger} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
 RecordPattern <- <'{'> {recordPatternStart} Gap RecordPatField (',' Gap RecordPatField)* '}' {recordPatternEnd}
 RecordPatField <- <Name> {recordPatternField} Gap
-PatternHead   <- ConstructorRef / Name / '_' / '(' / '[' / '{' / '-' / [0-9]
+PatternHead   <- BooleanLiteral / ConstructorRef / Name / '_' / '(' / '[' / '{' / '-' / [0-9]
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -234,7 +238,8 @@ NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / '(+)
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*
 FieldSuffix   <- '.' <Name> {fieldAccess}
-Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <('True' / 'False')> !IdentTail {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+Primary       <- Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+BooleanLiteral <- ('True' / 'False') !IdentTail
 TripleQuote   <- '\"\"\"'
 TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}
 CharacterLiteral <- <"'" (Escape / !("'" / '\\\\' / Eol) .)* "'"> {character} / &"'" {invalidChar}
@@ -997,6 +1002,9 @@ action source lines event value offset state =
 
         "patternInteger" ->
             parseInteger value |> Result.map (\number -> { state | patterns = IntPattern token number :: state.patterns })
+
+        "patternBoolean" ->
+            Ok { state | patterns = BoolPattern token (value == "True") :: state.patterns }
 
         "boolean" ->
             push token (BoolLiteral (value == "True")) state

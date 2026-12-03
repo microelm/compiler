@@ -11,6 +11,7 @@ type Pattern
     | Alias Pattern Name Kind
     | Fields (List ( Int, Name, Kind ))
     | Number Int
+    | Flag Int
     | Match Int (List Pattern)
 
 
@@ -36,6 +37,9 @@ coveragePattern pattern =
 
         Fields _ ->
             Ignore
+
+        Flag value ->
+            Match value []
 
         Match tag fields ->
             Match tag (List.map coveragePattern fields)
