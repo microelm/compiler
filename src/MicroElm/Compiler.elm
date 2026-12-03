@@ -73,6 +73,7 @@ type alias DataContext =
     , basicsKernel : Bool
     , listKernel : Bool
     , stringKernel : Bool
+    , fuseStringSuffix : Bool
     , charKernel : Bool
     , jsArrayKernel : Bool
     , allocatorIndex : Int
@@ -177,6 +178,11 @@ compileFor profile core applicationModules source =
                     modules =
                         List.map (\item -> ( item.name, item.source )) core.modules |> Dict.fromList
 
+                    fuseStringSuffix =
+                        Dict.get "String" modules
+                            |> Maybe.map (String.contains "\ndropLeft n string =\n  if n < 1 then\n    string\n  else\n    slice n (length string) string\n\n")
+                            |> Maybe.withDefault False
+
                     stringNeeds : List String -> Bool
                     stringNeeds names =
                         List.member "String" imports && List.any (referencesCoreValues "String" names) (parsed :: libraries)
@@ -251,7 +257,7 @@ compileFor profile core applicationModules source =
                     Err (problem "Compile" Nothing "String.uncons requires a Maybe import in Prelude.elm")
 
                 else
-                    Result.map4 (lower profile parsed libraries) listModule dataModules basics bitwise
+                    Result.map4 (lower profile fuseStringSuffix parsed libraries) listModule dataModules basics bitwise
                         |> Result.andThen identity
             )
         |> Result.andThen
@@ -1047,8 +1053,8 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : ExportProfile -> Source -> List Source -> Maybe ListModule -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
-lower profile source libraries listModule importedData basics bitwise =
+lower : ExportProfile -> Bool -> Source -> List Source -> Maybe ListModule -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
+lower profile fuseStringSuffix source libraries listModule importedData basics bitwise =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -1137,6 +1143,7 @@ lower profile source libraries listModule importedData basics bitwise =
         in
         checkPipes basics source libraries
             |> Result.andThen (\_ -> baseDataContext allocatorIndex coreTypes tuples basics recordKeys)
+            |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix })
             |> Result.andThen
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
@@ -1879,7 +1886,7 @@ lowerPreludeFunctions base nativeModules plans =
                 |> Result.mapError (.message >> coreError source.name.text)
     in
     traverse lowerModule plans
-        |> Result.map (\modules -> ( List.foldl (Tuple.first >> Dict.union) Dict.empty modules, List.concatMap Tuple.second modules ))
+        |> Result.map (\modules -> ( List.foldl (\( names, _ ) collected -> Dict.union names collected) Dict.empty modules, List.concatMap Tuple.second modules ))
 
 
 builtinOrder : CustomType
@@ -1931,7 +1938,7 @@ registerConstructors declarations context =
 
         catalog =
             List.foldr
-                (\( name, constructor ) -> Dict.update constructor.owner (Maybe.withDefault [] >> (::) ( name, constructor ) >> Just))
+                (\( name, constructor ) -> Dict.update constructor.owner (\old -> Just (( name, constructor ) :: Maybe.withDefault [] old)))
                 context.catalog
                 (List.sortBy (Tuple.second >> .tag) indexed)
     in
@@ -1976,6 +1983,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
                     , basicsKernel = False
                     , listKernel = False
                     , stringKernel = False
+                    , fuseStringSuffix = False
                     , charKernel = False
                     , jsArrayKernel = False
                     , allocatorIndex = allocatorIndex
@@ -1995,6 +2003,7 @@ declareTypes prefix source outer =
         names =
             List.map .name declarations ++ List.map .name aliases
 
+        checkType : Name -> Result Error ()
         checkType name =
             if List.member name.text [ "Int", "Bool", "List", "String", "Char" ] then
                 Err (at name.span ("Cannot redefine built-in type: " ++ name.text))
@@ -2011,6 +2020,7 @@ declareTypes prefix source outer =
             , pendingAliases = Dict.fromList (List.map (\alias_ -> ( alias_.name.text, alias_ )) aliases)
             }
 
+        checkConstructor : Name -> Dict String Constructor -> Result Error ()
         checkConstructor name constructors =
             if Dict.member name.text constructors then
                 Err (at name.span ("Duplicate constructor: " ++ name.text))
@@ -2018,6 +2028,7 @@ declareTypes prefix source outer =
             else
                 Ok ()
 
+        validateAlias : Dict String Constructor -> Int -> TypeAlias -> Result Error ( String, AliasInfo )
         validateAlias constructors index alias_ =
             let
                 params =
@@ -2029,6 +2040,7 @@ declareTypes prefix source outer =
                 resolveRef =
                     resolveType context expanding (\param -> List.member param params)
 
+                result : Result Error AliasInfo
                 result =
                     case alias_.body of
                         RecordType _ Nothing fields ->
@@ -2543,9 +2555,51 @@ indexedFunction : Int -> Int -> Typed -> IndexedFunction
 indexedFunction index paramCount body =
     ( index
     , { arity = paramCount
-      , function = { typeIndex = index, locals = List.repeat (body.localLimit - paramCount) Type.I64, body = body.code }
+      , function =
+            { typeIndex = index
+            , locals = List.repeat (body.localLimit - paramCount) Type.I64
+            , body =
+                case tailSelfCalls index paramCount 0 body.code of
+                    Just loop ->
+                        [ Wasm.Loop (Type.ResultBlock Type.I64) loop ]
+
+                    Nothing ->
+                        body.code
+            }
       }
     )
+
+
+{-| Replace a direct self call in a tail position with a loop backedge. All
+arguments are already evaluated on the stack before any parameter is overwritten.
+-}
+tailSelfCalls : Int -> Int -> Int -> List Instruction -> Maybe (List Instruction)
+tailSelfCalls index arity depth code =
+    case List.reverse code of
+        Wasm.Call target :: rest ->
+            if target == index then
+                Just (List.reverse rest ++ List.map Wasm.LocalSet (List.reverse (List.range 0 (arity - 1))) ++ [ Wasm.Br depth ])
+
+            else
+                Nothing
+
+        Wasm.If block yes no :: rest ->
+            let
+                nextYes =
+                    tailSelfCalls index arity (depth + 1) yes
+
+                nextNo =
+                    tailSelfCalls index arity (depth + 1) no
+            in
+            case ( nextYes, nextNo ) of
+                ( Nothing, Nothing ) ->
+                    Nothing
+
+                _ ->
+                    Just (List.reverse rest ++ [ Wasm.If block (Maybe.withDefault yes nextYes) (Maybe.withDefault no nextNo) ])
+
+        _ ->
+            Nothing
 
 
 lowerAs : Kind -> Functions -> Scope -> Expr -> Result Error Typed
@@ -2578,6 +2632,7 @@ lowerExpr =
 lowerWithExpected : Kind -> Functions -> Scope -> Expr -> Result Error Typed
 lowerWithExpected expected functions scope expr =
     let
+        emit : Kind -> List Instruction -> Typed
         emit kind code =
             { kind = kind, code = code, localLimit = scope.nextSlot, lifted = [] }
     in
@@ -2705,7 +2760,7 @@ lowerWithExpected expected functions scope expr =
             lowerLet expected functions scope signatures bindings body
 
         Case subject arms ->
-            lowerCase functions scope expr.span subject arms
+            lowerCase expected functions scope expr.span subject arms
 
 
 lowerImmediateLambda : Kind -> Functions -> Scope -> List Name -> Expr -> List Expr -> Result Error Typed
@@ -2714,6 +2769,7 @@ lowerImmediateLambda expected functions outer params body args =
         bodyStart =
             outer.nextSlot + List.length params
 
+        bind : ( Name, Typed ) -> ( Scope, List (List Instruction) ) -> Result Error ( Scope, List (List Instruction) )
         bind ( param, value ) ( scope, stores ) =
             let
                 slot =
@@ -2852,6 +2908,7 @@ lowerComposition expected functions scope forward left right =
         key =
             runtimeHelperKey scope.dataContext firstField
 
+        finish : Kind -> Typed -> Typed -> Result Error Typed
         finish param a b =
             case b.kind of
                 Function [ _ ] result ->
@@ -2889,6 +2946,7 @@ lowerComposition expected functions scope forward left right =
                                 Err (at first.span "Expected a unary function for composition")
                     )
 
+        fromOutput : () -> Result Error Typed
         fromOutput () =
             lowerAs (Function [ Unresolved ] output) functions operands second
                 |> Result.andThen
@@ -2945,6 +3003,45 @@ emitCall nextSlot kind prefix suffix arguments =
 
 lowerCall : Kind -> Functions -> Scope -> Name -> List Expr -> CallTarget -> Result Error Typed
 lowerCall expected functions scope name args target =
+    case fuseSuffix scope name args of
+        Just fused ->
+            lowerCall expected functions scope { name | text = "$startsWithSuffix" } fused
+                { params = [ Text, Integer, Text ], kind = Boolean, environment = []
+                , invocation = DirectHelper (runtimeHelperKey scope.dataContext 53) CustomRuntime.stringStartsWithAt
+                }
+
+        Nothing ->
+            lowerUnfusedCall expected functions scope name args target
+
+
+{-| PEG checks one literal at each input offset. Avoid copying the remaining
+input for a prefix test, but only for the verified default core implementation.
+-}
+fuseSuffix : Scope -> Name -> List Expr -> Maybe (List Expr)
+fuseSuffix scope name args =
+    if scope.dataContext.fuseStringSuffix && name.text == "String.startsWith" && not (Set.member "String" scope.dataContext.importedQualifiers) then
+        case args of
+            [ prefix, { node } ] ->
+                case node of
+                    Apply drop [ offset, text ] ->
+                        if drop.text == "String.dropLeft" then
+                            Just [ prefix, offset, text ]
+
+                        else
+                            Nothing
+
+                    _ ->
+                        Nothing
+
+            _ ->
+                Nothing
+
+    else
+        Nothing
+
+
+lowerUnfusedCall : Kind -> Functions -> Scope -> Name -> List Expr -> CallTarget -> Result Error Typed
+lowerUnfusedCall expected functions scope name args target =
     let
         count =
             List.length args
@@ -2960,14 +3057,18 @@ lowerCall expected functions scope name args target =
             arity =
                 List.length target.params
 
+            invoke : Bool -> Kind -> List Expr -> Result Error Typed
             invoke applyingResult resultContext applied =
                 let
+                    specialize : Dict String Kind -> Dict String Kind
                     specialize solutions =
                         Kind.constrain target.kind resultContext solutions |> Maybe.withDefault solutions
 
+                    check : Dict String Kind -> Result Error ( Dict String Kind, List Typed )
                     check initial =
                         checkArgumentsWith initial specialize functions scope name target.params applied
 
+                    contextualize : Error -> Result Error ( Dict String Kind, List Typed )
                     contextualize original =
                         let
                             initial =
@@ -3025,6 +3126,7 @@ lowerCall expected functions scope name args target =
 linkDirectHelper : DataContext -> CallTarget -> Typed -> Typed
 linkDirectHelper context target value =
     let
+        link : Int -> Int -> { locals : Int, body : List Instruction } -> Typed
         link key arity helper =
             { value
                 | lifted =
@@ -3091,12 +3193,14 @@ comparisonFunction context =
 comparisonWitness : Scope -> Span -> Kind -> Result Error Witness
 comparisonWitness scope span kind =
     let
+        single : Instruction -> Witness
         single code =
             { code = [ code ], lifted = [], localLimit = 0 }
 
         unsupported =
             Err (at span ("Expected comparable Int, String, Char, list, or tuple, got " ++ Kind.text kind))
 
+        descriptor : Int -> List Instruction -> List Kind -> Result Error Witness
         descriptor count fixed children =
             let
                 key =
@@ -3105,6 +3209,7 @@ comparisonWitness scope span kind =
                 helper =
                     CustomRuntime.comparisonDescriptor scope.dataContext.allocatorIndex
 
+                pack : List Witness -> Witness
                 pack parts =
                     { code = [ CustomRuntime.int count ] ++ List.concatMap .code parts ++ fixed ++ [ Wasm.Call key ]
                     , lifted = indexedFunction key 4 { kind = Integer, code = helper.body, localLimit = 4 + helper.locals, lifted = [] } :: List.concatMap .lifted parts
@@ -3238,6 +3343,7 @@ lowerPartial expected functions scope name args target remaining =
         signature =
             Function remaining target.kind
 
+        finish : Dict String Kind -> List Typed -> Witness -> Result Error Typed
         finish substitutions values witness =
             let
                 kind =
@@ -3305,6 +3411,7 @@ checkArgumentsFrom initial =
 checkArgumentsWith : Dict String Kind -> (Dict String Kind -> Dict String Kind) -> Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
 checkArgumentsWith initial specialize functions scope name params args =
     let
+        check : ( Int, ( Kind, Expr ) ) -> ( Dict String Kind, List ( Int, Typed ) ) -> Result Error ( Dict String Kind, List ( Int, Typed ) )
         check ( index, ( template, arg ) ) ( substitutions, checked ) =
             lowerWithExpected (Kind.instantiate substitutions template) functions scope arg
                 |> Result.andThen
@@ -3325,6 +3432,7 @@ checkArgumentsWith initial specialize functions scope name params args =
                             |> Result.map (\updated -> ( updated, ( index, value ) :: checked ))
                     )
 
+        needsContext : ( Int, ( Kind, Expr ) ) -> Bool
         needsContext ( _, ( _, arg ) ) =
             case arg.node of
                 Lambda _ _ _ ->
@@ -3431,6 +3539,7 @@ aliasHelperBody scope fields =
         arity =
             1 + List.length fields
 
+        load : Int -> ( String, Kind ) -> ( String, Typed )
         load index ( field, kind ) =
             ( field, { kind = kind, code = [ Wasm.LocalGet (index + 1) ], localLimit = arity, lifted = [] } )
     in
@@ -3447,6 +3556,7 @@ generatedCallback scope key kind arity captures body =
         slot =
             scope.nextSlot
 
+        store : Int -> List Instruction -> List Instruction
         store index code =
             [ Wasm.LocalGet slot, Wasm.I32WrapI64 ] ++ code ++ [ CustomRuntime.storeField index ]
     in
@@ -3522,6 +3632,7 @@ lowerRecord expected functions scope base fields =
         slot =
             scope.nextSlot
 
+        fieldKind : String -> Kind
         fieldKind name =
             case expected of
                 Record kinds ->
@@ -3530,6 +3641,7 @@ lowerRecord expected functions scope base fields =
                 _ ->
                     Unresolved
 
+        lowerItem : Scope -> ( Name, Expr ) -> Result Error ( String, Typed )
         lowerItem fieldScope ( name, expr ) =
             lowerWithExpected (fieldKind name.text) functions fieldScope expr |> Result.map (Tuple.pair name.text)
 
@@ -3537,6 +3649,7 @@ lowerRecord expected functions scope base fields =
             traverse (lowerItem { scope | nextSlot = slot + 1 }) fields
                 |> Result.map (emitRecord scope)
 
+        update : Name -> Dict String Expr -> Result Error Typed
         update name replacements =
             lowerExpr functions scope { span = name.span, node = Apply name [] }
                 |> Result.andThen
@@ -3545,11 +3658,13 @@ lowerRecord expected functions scope base fields =
                             |> Result.andThen
                                 (\kinds ->
                                     let
+                                        replace : ( Name, Expr ) -> Result Error ( String, Typed )
                                         replace ( field, expr ) =
                                             lookupField field kinds
                                                 |> Result.andThen (\kind -> lowerAs kind functions { scope | nextSlot = slot + 2 } expr)
                                                 |> Result.map (Tuple.pair field.text)
 
+                                        keep : Int -> ( String, Kind ) -> Maybe ( String, Typed )
                                         keep index ( field, kind ) =
                                             if Dict.member field replacements then
                                                 Nothing
@@ -3557,6 +3672,7 @@ lowerRecord expected functions scope base fields =
                                             else
                                                 Just ( field, { kind = kind, code = Wasm.LocalGet slot :: CustomRuntime.loadField index, localLimit = slot + 2, lifted = [] } )
 
+                                        finish : List ( String, Typed ) -> Typed
                                         finish changed =
                                             let
                                                 unchanged =
@@ -3632,6 +3748,7 @@ emitRecord scope items =
         slot =
             scope.nextSlot
 
+        store : ( Int, Typed ) -> List Instruction
         store ( index, value ) =
             [ Wasm.LocalGet slot, Wasm.I32WrapI64 ] ++ value.code ++ [ CustomRuntime.storeField index ]
 
@@ -3685,8 +3802,8 @@ type alias LoweredArm =
     { checks : List (List Instruction), span : Span, result : Typed }
 
 
-lowerCase : Functions -> Scope -> Span -> Expr -> List CaseArm -> Result Error Typed
-lowerCase functions scope span subject arms =
+lowerCase : Kind -> Functions -> Scope -> Span -> Expr -> List CaseArm -> Result Error Typed
+lowerCase expected functions scope span subject arms =
     let
         slot =
             scope.nextSlot
@@ -3694,6 +3811,7 @@ lowerCase functions scope span subject arms =
         armScope =
             { scope | nextSlot = slot + 1 }
 
+        finish : Typed -> List LoweredArm -> Result Error Typed
         finish value branches =
             case branches of
                 [] ->
@@ -3713,9 +3831,10 @@ lowerCase functions scope span subject arms =
                                 }
                             )
 
+        lowerBranches : Typed -> Result Error Typed
         lowerBranches value =
             resolveArms scope.dataContext value.kind subject.span arms
-                |> Result.andThen (traverse (lowerArm functions armScope slot))
+                |> Result.andThen (traverse (lowerArm expected functions armScope slot))
                 |> Result.andThen (finish value)
     in
     lowerExpr functions scope subject
@@ -3756,6 +3875,7 @@ resolveArms dataContext kind span arms =
         constructors =
             constructorsFor dataContext
 
+        add : CaseArm -> List ( Pattern, Expr ) -> Result Error (List ( Pattern, Expr ))
         add arm previous =
             resolvePattern dataContext kind arm.pattern
                 |> Result.andThen
@@ -3767,6 +3887,7 @@ resolveArms dataContext kind span arms =
                             Err (at (Parser.patternSpan arm.pattern) "Duplicate case branch or unreachable pattern")
                     )
 
+        finish : List ( Pattern, Expr ) -> Result Error (List ( Pattern, Expr ))
         finish branches =
             if Patterns.useful constructors kind (List.map Tuple.first branches) Ignore then
                 let
@@ -4009,8 +4130,8 @@ planPattern access pattern plan =
             { children | checks = (access ++ CustomRuntime.loadTag ++ [ CustomRuntime.int tag, Wasm.I64Eq ]) :: children.checks }
 
 
-lowerArm : Functions -> Scope -> Int -> ( Pattern, Expr ) -> Result Error LoweredArm
-lowerArm functions scope slot ( pattern, expr ) =
+lowerArm : Kind -> Functions -> Scope -> Int -> ( Pattern, Expr ) -> Result Error LoweredArm
+lowerArm expected functions scope slot ( pattern, expr ) =
     let
         plan =
             planPattern [ Wasm.LocalGet slot ] pattern { checks = [], bindings = [] }
@@ -4018,7 +4139,7 @@ lowerArm functions scope slot ( pattern, expr ) =
     installPatternBindings (checkUnshadowed "Pattern name" functions) scope plan.bindings
         |> Result.andThen
             (\( bodyScope, stores ) ->
-                lowerExpr functions bodyScope expr
+                lowerWithExpected expected functions bodyScope expr
                     |> Result.map (\body -> { checks = plan.checks, span = expr.span, result = { body | code = stores ++ body.code } })
             )
 
@@ -4026,6 +4147,7 @@ lowerArm functions scope slot ( pattern, expr ) =
 installPatternBindings : (Scope -> Name -> Result Error ()) -> Scope -> List PatternBinding -> Result Error ( Scope, List Instruction )
 installPatternBindings check scope bindings =
     let
+        bind : PatternBinding -> ( Scope, List (List Instruction) ) -> Result Error ( Scope, List (List Instruction) )
         bind binding ( current, stores ) =
             let
                 index =
@@ -4119,6 +4241,7 @@ lowerLet expected functions outer signatures bindings body =
 lowerLetBody : Kind -> Functions -> Scope -> List String -> Dict String Signature -> Expr -> List Binding -> Result Error Typed
 lowerLetBody expected functions outer names annotated body ordered =
     let
+        attempt : Dict String Signature -> Result Error Typed
         attempt signatures =
             initializeBindings functions outer names signatures ordered
                 |> Result.andThen
@@ -4134,6 +4257,7 @@ lowerLetBody expected functions outer names annotated body ordered =
                                 )
                     )
 
+        canRetry : Binding -> Bool
         canRetry binding =
             not (List.isEmpty binding.params) && not (Dict.member binding.name.text annotated)
     in
@@ -4429,9 +4553,11 @@ lowerLocalFunction functions annotated binding references setup =
                             |> Result.map (always params)
                     )
 
+        withFunction : Int -> List Kind -> Kind -> Scope -> Scope
         withFunction index params kind scope =
             { scope | localFunctions = Dict.insert binding.name.text { index = index, params = params, kind = kind, captures = captures } scope.localFunctions }
 
+        publicSignature : Typed -> Signature
         publicSignature body =
             case annotated of
                 Just signature ->
@@ -4447,6 +4573,7 @@ lowerLocalFunction functions annotated binding references setup =
                 Nothing ->
                     { params = parameterKinds, result = body.kind }
 
+        lowerBody : Int -> Dict String Local -> Result Error Typed
         lowerBody index locals =
             let
                 scope =
@@ -4630,6 +4757,7 @@ functionValue expected scope name index params result captures =
         arity =
             1 + List.length params
 
+        generate : Witness -> Typed
         generate extra =
             let
                 capturedWitness =
@@ -4729,6 +4857,7 @@ resolveGlobal functions dataContext name =
 builtinFunction : DataContext -> String -> Maybe CallTarget
 builtinFunction context name =
     let
+        primitive : String -> Kind -> Kind -> Invocation -> Maybe CallTarget
         primitive qualifier argument kind invocation =
             if not (Set.member qualifier context.importedQualifiers) then
                 Just { params = [ argument ], kind = kind, environment = [], invocation = invocation }
@@ -4736,6 +4865,7 @@ builtinFunction context name =
             else
                 Nothing
 
+        basicsUnary : Kind -> Kind -> List Instruction -> Maybe CallTarget
         basicsUnary param kind instructions =
             if context.basics then
                 Just { params = [ param ], kind = kind, environment = [], invocation = Direct instructions }
@@ -4743,6 +4873,7 @@ builtinFunction context name =
             else
                 Nothing
 
+        stringKernel : List Kind -> Kind -> Invocation -> Maybe CallTarget
         stringKernel params kind invocation =
             if context.stringKernel then
                 Just { params = params, kind = kind, environment = [], invocation = invocation }
@@ -4750,6 +4881,7 @@ builtinFunction context name =
             else
                 Nothing
 
+        charKernel : Int -> Kind -> Kind -> { locals : Int, body : List Instruction } -> Maybe CallTarget
         charKernel key param kind helper =
             if context.charKernel then
                 Just { params = [ param ], kind = kind, environment = [], invocation = DirectHelper (runtimeHelperKey context key) helper }
@@ -4757,6 +4889,7 @@ builtinFunction context name =
             else
                 Nothing
 
+        jsArray : List Kind -> Kind -> Invocation -> Maybe CallTarget
         jsArray params kind invocation =
             if context.jsArrayKernel then
                 Just { params = params, kind = kind, environment = [], invocation = invocation }
@@ -4773,10 +4906,12 @@ builtinFunction context name =
         whitespace =
             runtimeHelperKey context 35
 
+        stringSliceHelper : Int -> { locals : Int, body : List Instruction } -> List IndexedFunction -> Invocation
         stringSliceHelper key helper dependencies =
             LinkedHelper (runtimeHelperKey context key) helper
                 (runtimeFunction slice 3 Text (CustomRuntime.vectorSlice context.allocatorIndex) :: dependencies)
 
+        stringWhitespaceHelper : Int -> { locals : Int, body : List Instruction } -> Invocation
         stringWhitespaceHelper key helper =
             stringSliceHelper key helper [ runtimeFunction whitespace 1 Boolean CustomRuntime.stringWhitespace ]
 
@@ -4786,6 +4921,7 @@ builtinFunction context name =
         charReader =
             runtimeFunction readCharAt 3 Character CustomRuntime.utf16CharAt
 
+        stringChunks : (Int -> Int -> Invocation) -> Maybe CallTarget
         stringChunks helper =
             Maybe.map2 (\nil cons -> helper nil.index cons.index) (Dict.get "[]" context.constructors) (Dict.get "::" context.constructors)
                 |> Maybe.andThen (stringKernel [ Text ] stringList)
@@ -4796,6 +4932,7 @@ builtinFunction context name =
         array =
             Custom "Elm.JsArray.JsArray" [ element ]
 
+        foldArray : Int -> Bool -> Maybe CallTarget
         foldArray key reverse =
             let
                 accumulator =
@@ -4804,6 +4941,7 @@ builtinFunction context name =
             jsArray [ Function [ element, accumulator ] accumulator, accumulator, array ] accumulator
                 (DirectHelper (runtimeHelperKey context key) (CustomRuntime.arrayFold reverse))
 
+        mapArray : Int -> Bool -> Maybe CallTarget
         mapArray key indexed =
             let
                 output =
@@ -4819,6 +4957,7 @@ builtinFunction context name =
             jsArray (Function (offset ++ [ element ]) output :: offset ++ [ array ]) (Custom "Elm.JsArray.JsArray" [ output ])
                 (DirectHelper (runtimeHelperKey context key) (CustomRuntime.arrayMap context.allocatorIndex indexed))
 
+        createArray : Int -> Invocation
         createArray length =
             let
                 store =
@@ -5256,6 +5395,7 @@ equalityWitness scope span kind =
                     Nothing ->
                         ( Dict.empty, [], [] )
 
+            finish : ( List Instruction, EqualityGraph ) -> Witness
             finish ( body, graph ) =
                 let
                     closure =
@@ -5281,6 +5421,7 @@ lowerStructuralEquality scope span instruction left right =
         site =
             span.start * scope.dataContext.allocatorIndex + scope.functionIndex
 
+        finish : ( List Instruction, EqualityGraph ) -> Typed
         finish ( code, graph ) =
             { kind = Boolean
             , code =
@@ -5311,6 +5452,7 @@ equalityPlan scope span site depth left right kind graph =
         unsupported =
             Err (at span ("Unsupported equality for " ++ Kind.text kind))
 
+        call : Int -> List Instruction
         call key =
             let
                 witness =
@@ -5320,6 +5462,7 @@ equalityPlan scope span site depth left right kind graph =
             in
             left ++ right ++ [ witness, Wasm.Call key, Wasm.I32WrapI64 ]
 
+        compound : (Scope -> EqualityGraph -> Result Error ( List Instruction, EqualityGraph )) -> Result Error ( List Instruction, EqualityGraph )
         compound build =
             case List.filter (\( previous, _ ) -> previous == kind) graph.entries |> List.head of
                 Just ( _, key ) ->
@@ -5356,8 +5499,10 @@ equalityPlan scope span site depth left right kind graph =
                                     )
                                 )
 
+        checks : Scope -> List Kind -> EqualityGraph -> Result Error ( List Instruction, EqualityGraph )
         checks inner fields start =
             let
+                next : ( Int, Kind ) -> ( List (List Instruction), EqualityGraph ) -> Result Error ( List (List Instruction), EqualityGraph )
                 next ( index, field ) ( reversed, current ) =
                     equalityPlan inner span site (depth + 1)
                         (Wasm.LocalGet 0 :: CustomRuntime.loadField index)
@@ -5370,8 +5515,10 @@ equalityPlan scope span site depth left right kind graph =
                 |> List.foldl (\field -> Result.andThen (next field)) (Ok ( [], start ))
                 |> Result.map (Tuple.mapFirst (List.reverse >> testPattern))
 
+        custom : Scope -> List Kind -> EqualityGraph -> Result Error ( List Instruction, EqualityGraph )
         custom inner args start =
             let
+                branch : ( String, Constructor ) -> ( List ( Int, List Instruction ), EqualityGraph ) -> Result Error ( List ( Int, List Instruction ), EqualityGraph )
                 branch ( _, constructor ) ( reversed, current ) =
                     checks inner (patternFields constructor args) current
                         |> Result.map (\( test, updated ) -> ( ( constructor.tag, test ) :: reversed, updated ))
@@ -5379,6 +5526,7 @@ equalityPlan scope span site depth left right kind graph =
                 tag slot =
                     Wasm.LocalGet slot :: CustomRuntime.loadTag
 
+                dispatch : ( Int, List Instruction ) -> List Instruction -> List Instruction
                 dispatch ( label, test ) rest =
                     tag 0 ++ [ CustomRuntime.int label, Wasm.I64Eq, Wasm.If (Type.ResultBlock Type.I32) test rest ]
             in
@@ -5424,6 +5572,7 @@ equalityPlan scope span site depth left right kind graph =
 lowerBinary : Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed
 lowerBinary functions scope span operator left right =
     let
+        combine : Kind -> (List Instruction -> List Instruction -> List Instruction) -> Typed -> Typed -> Typed
         combine kind code a b =
             { kind = kind
             , code = code a.code b.code
@@ -5431,11 +5580,13 @@ lowerBinary functions scope span operator left right =
             , lifted = a.lifted ++ b.lifted
             }
 
+        integer : Kind -> List Instruction -> Result Error Typed
         integer kind instructions =
             Result.map2 (combine kind (\a b -> a ++ b ++ instructions))
                 (lowerAs Integer functions scope left)
                 (lowerAs Integer functions scope right)
 
+        compareBy : Bool -> Instruction -> Result Error Typed
         compareBy equality instruction =
             lowerExpr functions scope left
                 |> Result.andThen
@@ -5494,6 +5645,7 @@ lowerBinary functions scope span operator left right =
                                 )
                     )
 
+        fromBasics : String -> (() -> Result Error Typed) -> Result Error Typed
         fromBasics symbol lowerOperation =
             if scope.dataContext.basics then
                 lowerOperation ()
@@ -5501,6 +5653,7 @@ lowerBinary functions scope span operator left right =
             else
                 Err (at span (symbol ++ " requires a Basics import in Prelude.elm"))
 
+        append : () -> Result Error Typed
         append () =
             lowerExpr functions scope left
                 |> Result.andThen
@@ -5533,6 +5686,7 @@ lowerBinary functions scope span operator left right =
                                 Err (at left.span ("Expected String or List, got " ++ Kind.text a.kind))
                     )
 
+        logical : Bool -> () -> Result Error Typed
         logical shortValue () =
             let
                 code a b =
@@ -5549,6 +5703,7 @@ lowerBinary functions scope span operator left right =
                 (lowerAs Boolean functions scope left)
                 (lowerAs Boolean functions scope right)
 
+        divide : () -> Result Error Typed
         divide () =
             let
                 numerator =

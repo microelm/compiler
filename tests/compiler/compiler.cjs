@@ -601,6 +601,39 @@ test('Char requires the upstream source and keeps kernel operations private', as
     assert.match(privateKernel.error?.message, /Unknown or unexposed name: Elm.Kernel.Char.toLower/);
 });
 
+test('direct self tail calls use constant stack space and preserve simultaneous arguments', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+walk : Int -> Int -> Int -> Int
+walk steps first second =
+    if steps <= 0 then first
+    else
+        case (steps, first) of
+            (1, _) -> walk 0 second first
+            _ -> walk (steps - 1) second first
+
+answer steps = walk steps 41 42
+`);
+    assert.deepEqual([0, 1, 150000, 150001].map(exports.answer), [41, 42, 41, 42]);
+});
+
+test('a prefix check over a core suffix matches clipping without replacing custom bodies', async () => {
+    const source = `module Demo exposing (match, empty)
+match offset = if String.startsWith "🚀" (String.dropLeft offset "a🚀b") then 42 else 0
+empty offset = if String.startsWith "" (String.dropLeft offset "a🚀b") then 42 else 0
+`;
+    const { exports } = await instantiate(source);
+    assert.deepEqual([-1, 0, 1, 2, 4, 99].map(exports.match), [0, 0, 42, 0, 0, 0]);
+    assert.deepEqual([-1, 4, 99].map(exports.empty), [42, 42, 42]);
+    const modified = coreData.map(item => item.name === 'String'
+        ? { ...item, source: item.source.replace('slice n (length string) string', '""') }
+        : item);
+    const artifact = await compile(source, listCore, preludeCore, modified);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.match(1), 0);
+});
+
 test('the upstream String helpers preserve UTF-16 slicing and keep kernels private', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 answer =
@@ -864,7 +897,7 @@ normal value = value
 
 test('bootstrap mailbox bounds UTF-16 input and packed output across requests and failures', async () => {
     const inputCapacity = 1048576;
-    const resultCapacity = 524288;
+    const resultCapacity = 1048576;
     const artifact = await compileBootstrap(`module Demo exposing (run)
 
 repeat : Int -> List Int -> List Int
@@ -886,7 +919,7 @@ run input =
     in
     if width > 16 then
         if String.startsWith "T" input then
-            [ String.length ((input ++ input) ++ (input ++ input)) ]
+            [ modBy 0 width ]
         else
             case String.toList (String.slice (width - 1) width input) of
                 [ last ] -> [ width // 65536, Char.toCode last ]
@@ -963,7 +996,7 @@ run input =
     assert.deepEqual(readBootstrapResult(wasm), [16, 90]);
 
     for (let i = 0; i < 2; i++) {
-        request('x'); // Each request fills most of scratch; this needs a fresh arena.
+        request('x'); // Repeated requests replace the scratch result.
         assert.equal(wasm.resultLen(), resultCapacity);
         assert.deepEqual([resultCapacity - 1, 65536, 0, 65535, resultCapacity - 1].map(wasm.resultAt), [128, 255, 0, 255, 128]);
         assert.equal(wasm.resultAt(resultCapacity), -2);
@@ -974,7 +1007,7 @@ run input =
         assert.equal(wasm.run(), -1);
     }
     writeBootstrapInput(wasm, 'T' + 'a'.repeat(inputCapacity - 1));
-    assert.throws(() => wasm.run(), WebAssembly.RuntimeError); // Scratch exhaustion is a trap.
+    assert.throws(() => wasm.run(), WebAssembly.RuntimeError); // Wasm execution traps are not mailbox statuses.
     noResult();
     assert.equal(wasm.run(), -1);
     request('');
@@ -1114,11 +1147,11 @@ arithmetic = 6 + 4 * 8 // 3 // 2
 nested n = (let x = n + 1 in x) // (n // 2)
 logic n = if n == 0 || n > 0 && n < 10 then 1 else 0
 
-loop : Int -> Bool
-loop n = loop n
+trap : Int -> Bool
+trap n = modBy 0 n == 0
 
-andSkip n = if n < 0 && loop n then 1 else 0
-orSkip n = if n >= 0 || loop n then 1 else 0
+andSkip n = if n < 0 && trap n then 1 else 0
+orSkip n = if n >= 0 || trap n then 1 else 0
 `);
     for (const [a, b] of [[7, 3], [-7, 3], [7, -3], [-7, -3], [11, 0], [0, 0], [-2147483648, -1]]) {
         assert.equal(exports.divide(a, b), (a / b) | 0);
@@ -1128,8 +1161,8 @@ orSkip n = if n >= 0 || loop n then 1 else 0
     assert.deepEqual([-1, 0, 5, 10].map(exports.logic), [0, 1, 1, 0]);
     assert.equal(exports.andSkip(0), 0);
     assert.equal(exports.orSkip(0), 1);
-    assert.throws(() => exports.andSkip(-1), /call stack/i);
-    assert.throws(() => exports.orSkip(-1), /call stack/i);
+    assert.throws(() => exports.andSkip(-1), WebAssembly.RuntimeError);
+    assert.throws(() => exports.orSkip(-1), WebAssembly.RuntimeError);
 });
 
 test('core comparable forwards ordering witnesses through calls and callbacks', async () => {

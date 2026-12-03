@@ -60,11 +60,15 @@ const fixtures = [
 async function main() {
     if (!process.argv[2]) throw new Error('Usage: node tools/self-host.cjs <optimized Workbench.js>');
     const { Elm } = require(path.resolve(process.argv[2]));
-    const first = machine(await stock(Elm, entry, closure, true), 'stock compiler building generation 1');
+    const firstArtifact = await stock(Elm, entry, closure, true);
+    const first = machine(firstArtifact, 'stock compiler building generation 1');
+    if (process.env.MICROELM_DUMP_G1) fs.writeFileSync(process.env.MICROELM_DUMP_G1, Uint8Array.from(firstArtifact.bytes));
+    console.log(`Stock compiler emitted generation 1 (${firstArtifact.bytes.length} bytes).`);
     const oracle = await Promise.all(fixtures.map(fixture => stock(Elm, fixture.entry, fixture.libs, false)));
     const verify = (wasm, label) => {
         fixtures.forEach((fixture, index) => {
             const reference = oracle[index];
+            console.log(`${label}: ${fixture.name}`);
             const result = compileInWasm(wasm, fixture.entry, fixture.libs, false);
             assert.deepEqual(result.error, reference.error, `${label}: ${fixture.name}`);
             if (fixture.expected === null) {
@@ -84,6 +88,6 @@ async function main() {
 }
 
 main().catch(problem => {
-    console.error(problem.message);
+    console.error(problem instanceof WebAssembly.RuntimeError || problem instanceof RangeError ? problem.stack : problem.message);
     process.exitCode = 1;
 });
