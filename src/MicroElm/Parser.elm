@@ -188,7 +188,7 @@ Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {sign
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 Parameter)* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
 Parameter     <- <Name> {param} / <'_'> !IdentTail {ignoredParam} / Destructured {patternParam}
-Destructured  <- {patternArgumentStart} ('(' Gap Pattern Gap PatternTuple? ')' / RecordPattern)
+Destructured  <- {patternArgumentStart} (UnitToken {unitPattern} / '(' Gap Pattern Gap PatternTuple? ')' / RecordPattern)
 Expr          <- Case / If / Let / Lambda / Pipe
 Pipe          <- {pipeStart} LogicalOr (RightPipe / LeftPipes)? {pipeEnd}
 LeftPipes     <- LeftStep+ (&RightPipeOp {mixedPipes})?
@@ -204,7 +204,7 @@ CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArm
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
 ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / TextToken {patternText} / CharacterToken {patternCharacter} / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- UnitToken {unitPattern} / '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / TextToken {patternText} / CharacterToken {patternCharacter} / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
@@ -220,7 +220,7 @@ LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
 TypeExpr      <- TypeAtom {typeRefStart} (H1 TypeAtom {typeArg})* {typeRefEnd}
 ArrowType     <- TypeExpr (Gap '->' {typeRefStart} Gap ArrowPart (Gap '->' Gap ArrowPart)* {arrowEnd})?
 ArrowPart     <- (TypeExpr / {expectedSignatureType}) {typeArg}
-TypeAtom      <- '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(ModuleName / Name)> {simpleType}
+TypeAtom      <- UnitToken {unitType} / '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(ModuleName / Name)> {simpleType}
 RecordType    <- <'{'> {recordTypeStart} Gap (<Name> Gap '|' {rowBase} Gap)? (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
 TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
@@ -242,7 +242,7 @@ Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOp
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
 ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
-Value         <- Application / NegativeLiteral / Atom
+Value         <- Application / NegativeLiteral / '-' Group {negate} / Atom
 NegativeLiteral <- <'-' IntegerDigits> {integer}
 IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
@@ -252,7 +252,8 @@ OperatorRef   <- '(+)' / '(-)' / '(*)' / '(::)'
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*
 FieldSuffix   <- '.' <Name> {fieldAccess}
-Primary       <- <OperatorRef> {reference} / Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+Primary       <- UnitToken {unitReference} / <OperatorRef> {reference} / Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+UnitToken     <- <'(' Gap ')'>
 BooleanLiteral <- ('True' / 'False') !IdentTail
 TripleQuote   <- '\"\"\"'
 TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / TextToken {string} / &'"' {invalidString}
@@ -716,6 +717,9 @@ action source lines event value offset state =
             (String.startsWith "List." value && usesImplicit "List")
                 || (List.member value [ "String.toList", "String.indexes" ] && usesImplicit "String")
 
+        unitName =
+            { name | text = "()" }
+
         constructorName =
             if state.trusted && value == "Nil" then
                 { name | text = "[]" }
@@ -895,6 +899,9 @@ action source lines event value offset state =
         "patternParam" ->
             patterned (\parameter current -> Ok { current | params = parameter :: current.params })
 
+        "unitType" ->
+            Ok { state | types = TypeRef unitName [] :: state.types }
+
         "simpleType" ->
             Ok { state | types = TypeRef name [] :: state.types, usesLists = state.usesLists || value == "List" }
 
@@ -1069,6 +1076,9 @@ action source lines event value offset state =
 
         "invalidChar" ->
             Err "Unterminated character literal"
+
+        "unitReference" ->
+            push token (Apply unitName []) state
 
         "reference" ->
             push token (Apply constructorName []) { state | usesLists = state.usesLists || requiresList }
@@ -1439,6 +1449,9 @@ action source lines event value offset state =
         "patternTriple" ->
             finishPatternTuple 3 offset state
 
+        "unitPattern" ->
+            Ok { state | patterns = Match unitName [] :: state.patterns }
+
         "patternLeaf" ->
             Ok { state | patterns = Match constructorName [] :: state.patterns }
 
@@ -1483,6 +1496,21 @@ action source lines event value offset state =
 
         "subtract" ->
             binary Subtract state
+
+        "negate" ->
+            case state.expressions of
+                valueExpr :: rest ->
+                    let
+                        start =
+                            valueExpr.span.start - 1
+
+                        zero =
+                            { span = { start = start, end = start + 1 }, node = IntLiteral 0 }
+                    in
+                    push { start = start, end = offset } (Binary Subtract zero valueExpr) { state | expressions = rest }
+
+                [] ->
+                    Err "Missing negated expression"
 
         "multiply" ->
             binary Multiply state

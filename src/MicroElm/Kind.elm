@@ -8,6 +8,7 @@ type Kind
     = Integer
     | Floating
     | Boolean
+    | Unit
     | Text
     | Character
     | Custom String (List Kind)
@@ -257,6 +258,9 @@ text kind =
 
         Boolean ->
             "Bool"
+
+        Unit ->
+            "()"
 
         Text ->
             "String"

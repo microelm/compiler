@@ -1869,6 +1869,9 @@ resolveType context expanding isParameter ref =
                             )
             in
             case name.text of
+                "()" ->
+                    atom Unit
+
                 "Int" ->
                     atom Integer
 
@@ -3341,8 +3344,11 @@ lowerCase functions scope span subject arms =
                     Text ->
                         lowerBranches value
 
+                    Unit ->
+                        lowerBranches value
+
                     _ ->
-                        Err (at subject.span ("Case expects a custom type, Int, Bool, Char, or String, got " ++ Kind.text value.kind))
+                        Err (at subject.span ("Case expects a custom type, Int, Bool, Char, String, or (), got " ++ Kind.text value.kind))
             )
 
 
@@ -3520,7 +3526,11 @@ resolvePattern dataContext kind pattern =
         Parser.Match name fields ->
             case ( kind, Dict.get name.text dataContext.constructors ) of
                 ( _, Nothing ) ->
-                    Err (at name.span ("Unknown constructor: " ++ name.text))
+                    if name.text == "()" && List.isEmpty fields then
+                        unifyKind name.span Unit kind |> Result.map (always Ignore)
+
+                    else
+                        Err (at name.span ("Unknown constructor: " ++ name.text))
 
                 ( Custom owner args, Just constructor ) ->
                     if constructor.owner /= owner then
@@ -3596,7 +3606,7 @@ planPattern access pattern plan =
             let
                 children =
                     List.indexedMap (\index field -> planPattern (access ++ CustomRuntime.loadField index) field) fields
-                        |> List.foldr (<|) plan
+                        |> List.foldr (\step acc -> step acc) plan
             in
             { children | checks = (access ++ CustomRuntime.loadTag ++ [ CustomRuntime.int tag, Wasm.I64Eq ]) :: children.checks }
 
@@ -3957,13 +3967,17 @@ localInference functions scope =
 
 inferenceConstructor : DataContext -> Name -> Maybe Signature
 inferenceConstructor context name =
-    Dict.get name.text context.constructors
-        |> Maybe.map
-            (\constructor ->
-                { params = constructor.fields
-                , result = Custom constructor.owner (List.map Parameter constructor.params)
-                }
-            )
+    if name.text == "()" then
+        Just { params = [], result = Unit }
+
+    else
+        Dict.get name.text context.constructors
+            |> Maybe.map
+                (\constructor ->
+                    { params = constructor.fields
+                    , result = Custom constructor.owner (List.map Parameter constructor.params)
+                    }
+                )
 
 
 lowerLocalFunction : Functions -> Maybe Signature -> Binding -> List Name -> LetSetup -> Result Error LetSetup
@@ -4395,6 +4409,9 @@ builtinFunction context name =
                     name
     in
     case localName of
+        "()" ->
+            Just { params = [], kind = Unit, invocation = Direct [ CustomRuntime.int 0 ], environment = [] }
+
         "compare" ->
             coreCompare context
 
@@ -4739,7 +4756,7 @@ equalityPlan scope span visiting left right kind =
                             }
                         )
     in
-    if kind == Integer || kind == Boolean || kind == Character then
+    if kind == Integer || kind == Boolean || kind == Character || kind == Unit then
         Ok { code = left ++ right ++ [ Wasm.I64Eq ], lifted = [] }
 
     else if isEnum scope.dataContext kind then
@@ -4796,7 +4813,7 @@ lowerBinary functions scope span operator left right =
                                         flag =
                                             [ instruction, Wasm.I64ExtendI32U ]
                                     in
-                                    if b.kind == Integer || (equality && b.kind == Boolean) then
+                                    if b.kind == Integer || (equality && (b.kind == Boolean || b.kind == Unit)) then
                                         Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
 
                                     else if equality && not (Kind.comparable b.kind) then

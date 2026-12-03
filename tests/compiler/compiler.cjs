@@ -918,6 +918,25 @@ lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
     assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
 });
 
+test('unit values pass through Results and destructure without crossing the host ABI', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+check : () -> Result String ()
+check ( ) = Ok ()
+
+answer n =
+    let
+        () = ( )
+    in
+    case check () of
+        Ok () -> -(0 - n)
+        Err _ -> 0
+`);
+    assert.equal(exports.answer(42), 42);
+    const { error } = await compile('module Demo exposing (answer)\nanswer : ()\nanswer = ()');
+    assert.match(error?.message, /only Int/);
+});
+
 test('string patterns compare UTF-16 content with a fallback and nested coverage', async () => {
     const { exports } = await instantiate(String.raw`module Demo exposing (answer)
 answer n =

@@ -598,6 +598,9 @@ solveComparisons state =
                 Boolean ->
                     True
 
+                Unit ->
+                    True
+
                 Custom _ _ ->
                     True
 
