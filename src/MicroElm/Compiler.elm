@@ -2800,7 +2800,12 @@ lowerComposition expected functions scope forward left right =
 -}
 runtimeHelperKey : DataContext -> Int -> Int
 runtimeHelperKey context helper =
-    -(4 * (context.allocatorIndex + helper) + 3)
+    generatedKey (context.allocatorIndex + helper) 3
+
+
+generatedKey : Int -> Int -> Int
+generatedKey slot family =
+    -(5 * slot + family)
 
 
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
@@ -3106,7 +3111,7 @@ lowerPartial expected functions scope name args target remaining =
 
                 -- Pair the source offset with a unique function index, including across modules.
                 key =
-                    -(4 * (name.span.start * scope.dataContext.allocatorIndex + scope.functionIndex + 1))
+                    generatedKey (name.span.start * scope.dataContext.allocatorIndex + scope.functionIndex + 1) 0
 
                 closure =
                     generatedCallback scope key kind arity (target.environment ++ List.map .code values ++ (if List.isEmpty witness.code then [] else [ witness.code ]))
@@ -3231,7 +3236,7 @@ lowerAccessorCallback scope expected field =
 
                             -- Accessor code depends only on the canonical field offset.
                             key =
-                                -(4 * index + 1)
+                                generatedKey index 1
                         in
                         generatedCallback scope key (Function [ Record fields ] kind) 2 []
                             { kind = kind, code = Wasm.LocalGet 1 :: CustomRuntime.loadField index, localLimit = 2, lifted = [] }
@@ -3269,7 +3274,7 @@ lowerAliasCallback scope expected name alias_ =
 
 aliasHelperKey : RecordInfo -> Int
 aliasHelperKey alias_ =
-    -(4 * alias_.index + 2)
+    generatedKey alias_.index 2
 
 
 aliasHelperBody : Scope -> List ( String, Kind ) -> Typed
@@ -4483,7 +4488,7 @@ functionValue expected scope name index params result captures =
                         ++ [ Wasm.Call index ]
 
                 closure =
-                    generatedCallback scope (-(4 * index + 3)) kind arity (captureCodes ++ capturedWitness) { kind = result, code = code, localLimit = arity, lifted = [] }
+                    generatedCallback scope (generatedKey index 3) kind arity (captureCodes ++ capturedWitness) { kind = result, code = code, localLimit = arity, lifted = [] }
             in
             { closure | lifted = closure.lifted ++ extra.lifted }
     in
@@ -5043,86 +5048,147 @@ lowerStructuralEquality scope span instruction left right =
         slot =
             max scope.nextSlot (max left.localLimit right.localLimit)
 
-        finish plan =
-            { kind = Boolean
-            , code = left.code ++ [ Wasm.LocalSet slot ] ++ right.code ++ [ Wasm.LocalSet (slot + 1) ]
-                ++ plan.code ++ (if instruction == Wasm.I64Ne then
-                                    [ Wasm.I32Eqz ]
+        site =
+            span.start * scope.dataContext.allocatorIndex + scope.functionIndex
 
-                                 else
-                                    []
-                                )
-                ++ [ Wasm.I64ExtendI32U ]
+        finish ( code, graph ) =
+            { kind = Boolean
+            , code =
+                left.code ++ [ Wasm.LocalSet slot ] ++ right.code ++ [ Wasm.LocalSet (slot + 1) ]
+                    ++ code
+                    ++ (if instruction == Wasm.I64Ne then
+                            [ Wasm.I32Eqz ]
+
+                        else
+                            []
+                       )
+                    ++ [ Wasm.I64ExtendI32U ]
             , localLimit = slot + 2
-            , lifted = left.lifted ++ right.lifted ++ plan.lifted
+            , lifted = left.lifted ++ right.lifted ++ graph.lifted
             }
     in
-    equalityPlan scope span [] [ Wasm.LocalGet slot ] [ Wasm.LocalGet (slot + 1) ] left.kind
+    equalityPlan scope span site 0 [ Wasm.LocalGet slot ] [ Wasm.LocalGet (slot + 1) ] left.kind { entries = [], lifted = [] }
         |> Result.map finish
 
 
-equalityPlan : Scope -> Span -> List String -> List Instruction -> List Instruction -> Kind -> Result Error Witness
-equalityPlan scope span visiting left right kind =
+type alias EqualityGraph =
+    { entries : List ( Kind, Int ), lifted : List IndexedFunction }
+
+
+equalityPlan : Scope -> Span -> Int -> Int -> List Instruction -> List Instruction -> Kind -> EqualityGraph -> Result Error ( List Instruction, EqualityGraph )
+equalityPlan scope span site depth left right kind graph =
     let
-        tests active fields =
-            fields
-                |> List.indexedMap (\index field -> equalityPlan scope span active (left ++ CustomRuntime.loadField index) (right ++ CustomRuntime.loadField index) field)
-                |> List.foldr (Result.map2 (::)) (Ok [])
-                |> Result.map (\parts -> { code = testPattern (List.map .code parts), lifted = List.concatMap .lifted parts })
+        unsupported =
+            Err (at span ("Unsupported equality for " ++ Kind.text kind))
 
-        custom owner args =
-            if List.member owner visiting then
-                -- shortcut: emit finite layout checks until recursive equality has a runtime descriptor.
-                Err (at span ("Equality for nested or recursive instances is not supported: " ++ owner))
+        call key =
+            let
+                witness =
+                    Dict.get comparisonSlot scope.locals
+                        |> Maybe.map (.index >> Wasm.LocalGet)
+                        |> Maybe.withDefault (CustomRuntime.int 0)
+            in
+            left ++ right ++ [ witness, Wasm.Call key, Wasm.I32WrapI64 ]
 
-            else
-                let
-                    branch ( _, constructor ) =
-                        tests (owner :: visiting) (patternFields constructor args)
-                            |> Result.map (Tuple.pair constructor.tag)
+        compound build =
+            case List.filter (\( previous, _ ) -> previous == kind) graph.entries |> List.head of
+                Just ( _, key ) ->
+                    Ok ( call key, graph )
 
-                    dispatch ( tag, test ) rest =
-                        left ++ CustomRuntime.loadTag ++ [ CustomRuntime.int tag, Wasm.I64Eq ]
-                            ++ [ Wasm.If (Type.ResultBlock Type.I32) test.code rest ]
-                in
-                traverse branch (namedConstructors scope.dataContext kind)
-                    |> Result.map
+                Nothing ->
+                    let
+                        index =
+                            List.length graph.entries
+
+                        key =
+                            generatedKey (site * 4096 + index) 4
+
+                        inner =
+                            { scope | locals = Dict.singleton comparisonSlot { kind = Integer, index = 2 } }
+
+                        registered =
+                            { graph | entries = ( kind, key ) :: graph.entries }
+                    in
+                    if index >= 4096 || depth >= 128 then
+                        Err (at span "Equality needs a finite type layout")
+
+                    else
+                        build inner registered
+                            |> Result.map
+                                (\( body, next ) ->
+                                    ( call key
+                                    , { next
+                                        | lifted =
+                                            indexedFunction key 3
+                                                { kind = Boolean, code = body ++ [ Wasm.I64ExtendI32U ], localLimit = 3, lifted = [] }
+                                                :: next.lifted
+                                      }
+                                    )
+                                )
+
+        checks inner fields start =
+            let
+                next ( index, field ) ( reversed, current ) =
+                    equalityPlan inner span site (depth + 1)
+                        (Wasm.LocalGet 0 :: CustomRuntime.loadField index)
+                        (Wasm.LocalGet 1 :: CustomRuntime.loadField index)
+                        field
+                        current
+                        |> Result.map (\( code, updated ) -> ( code :: reversed, updated ))
+            in
+            List.indexedMap Tuple.pair fields
+                |> List.foldl (\field -> Result.andThen (next field)) (Ok ( [], start ))
+                |> Result.map (Tuple.mapFirst (List.reverse >> testPattern))
+
+        custom inner args start =
+            let
+                branch ( _, constructor ) ( reversed, current ) =
+                    checks inner (patternFields constructor args) current
+                        |> Result.map (\( test, updated ) -> ( ( constructor.tag, test ) :: reversed, updated ))
+
+                tag slot =
+                    Wasm.LocalGet slot :: CustomRuntime.loadTag
+
+                dispatch ( label, test ) rest =
+                    tag 0 ++ [ CustomRuntime.int label, Wasm.I64Eq, Wasm.If (Type.ResultBlock Type.I32) test rest ]
+            in
+            List.foldl (\constructor -> Result.andThen (branch constructor)) (Ok ( [], start )) (namedConstructors scope.dataContext kind)
+                |> Result.map
+                    (Tuple.mapFirst
                         (\branches ->
-                            { code = left ++ CustomRuntime.loadTag ++ right ++ CustomRuntime.loadTag ++ [ Wasm.I64Eq ]
-                                ++ [ Wasm.If (Type.ResultBlock Type.I32) (List.foldr dispatch [ Wasm.Unreachable ] branches) [ Wasm.I32Const 0 ] ]
-                            , lifted = List.concatMap (Tuple.second >> .lifted) branches
-                            }
+                            tag 0 ++ tag 1 ++ [ Wasm.I64Eq, Wasm.If (Type.ResultBlock Type.I32) (List.foldl dispatch [ Wasm.Unreachable ] branches) [ Wasm.I32Const 0 ] ]
                         )
+                    )
     in
     if kind == Integer || kind == Boolean || kind == Character || kind == Unit then
-        Ok { code = left ++ right ++ [ Wasm.I64Eq ], lifted = [] }
+        Ok ( left ++ right ++ [ Wasm.I64Eq ], graph )
 
     else if isEnum scope.dataContext kind then
-        Ok { code = left ++ CustomRuntime.loadTag ++ right ++ CustomRuntime.loadTag ++ [ Wasm.I64Eq ], lifted = [] }
+        Ok ( left ++ CustomRuntime.loadTag ++ right ++ CustomRuntime.loadTag ++ [ Wasm.I64Eq ], graph )
 
     else if Kind.comparable kind then
         comparisonWitness scope span kind
             |> Result.map
                 (\witness ->
-                    { code = left ++ right ++ witness.code ++ [ Wasm.Call (runtimeHelperKey scope.dataContext 5), Wasm.I64Eqz ]
-                    , lifted = comparisonFunction scope.dataContext :: witness.lifted
-                    }
+                    ( left ++ right ++ witness.code ++ [ Wasm.Call (runtimeHelperKey scope.dataContext 5), Wasm.I64Eqz ]
+                    , { graph | lifted = comparisonFunction scope.dataContext :: (witness.lifted ++ graph.lifted) }
+                    )
                 )
 
     else
         case kind of
             Record fields ->
-                tests visiting (Dict.values fields)
+                compound (\inner -> checks inner (Dict.values fields))
 
             Custom owner args ->
                 if owner == "Elm.JsArray.JsArray" then
-                    Err (at span "Equality is not available for Elm.JsArray")
+                    unsupported
 
                 else
-                    custom owner args
+                    compound (\inner -> custom inner args)
 
             _ ->
-                Err (at span ("Unsupported equality for " ++ Kind.text kind))
+                unsupported
 
 
 lowerBinary : Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed

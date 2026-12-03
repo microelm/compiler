@@ -1978,6 +1978,26 @@ answer _ value _ =
     assert.equal(exports.answer(1, 42, 2), 42);
 });
 
+test('structural equality follows recursive layouts without comparing pointers', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+type Tree = Leaf String | Branch { left : Tree, right : List Tree }
+
+build : Int -> String -> Tree
+build depth word =
+    if depth <= 0 then Leaf word else Branch { left = Leaf "same", right = [build (depth - 1) word] }
+
+answer n =
+    let
+        left = build 20 "🚀"
+        right = build 20 (if n < 0 then "🚀" else "🛰")
+        nested = Just (Just left) == Just (Just right)
+    in
+    if nested then 42 else if left /= right then 7 else 0
+`);
+    assert.deepEqual([-1, 0].map(exports.answer), [42, 7]);
+});
+
 test('structural equality checks constructor tags and nested record payloads', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 
