@@ -2660,6 +2660,36 @@ test('rejects arity errors, underconstrained recursion, and out-of-scope local c
 
 });
 
+test('local annotations share rigid type variables from their enclosing function', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+wrap : a -> a
+wrap original =
+    let
+        state : { value : a }
+        state = { value = original }
+
+        unwrap : { value : a } -> a
+        unwrap item = item.value
+    in
+    unwrap state
+
+answer n = if wrap True then wrap n + 2 else 0
+`);
+    assert.equal(exports.answer(40), 42);
+    const { error } = await compile(`module Demo exposing (answer)
+bad : a -> a
+bad input =
+    let
+        value : a
+        value = 42
+    in
+    value
+answer = 0
+`);
+    assert.match(error?.message, /Expected a, got Int/);
+});
+
 test('validates local signatures and rejects mutual recursion', async () => {
     const header = 'module Demo exposing (..)\n';
     const declaration = lines => header + 'answer =\n    let\n        ' + lines.join('\n        ') + '\n    in\n    0';

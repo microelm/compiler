@@ -96,6 +96,7 @@ type alias Scope =
     , liftIndices : Dict Int Int
     , dataContext : DataContext
     , names : Set String
+    , enclosingTypes : Set String
     , nextSlot : Int
     , functionIndex : Int
     }
@@ -1805,6 +1806,7 @@ lowerFunction functions liftIndices dataContext { index, definition, signature }
                     , liftIndices = liftIndices
                     , dataContext = dataContext
                     , names = Set.fromList (Dict.keys locals)
+                    , enclosingTypes = List.foldl (Kind.parameters >> Set.union) Set.empty (signature.result :: signature.params)
                     , nextSlot = paramCount
                     , functionIndex = index
                     }
@@ -3054,7 +3056,7 @@ lowerLet expected functions outer signatures bindings body =
                     |> Result.andThen
                         (\_ ->
                             validateSignatures "local annotation"
-                                (always False)
+                                (\name -> Set.member name outer.enclosingTypes)
                                 outer.dataContext.types
                                 (\name ->
                                     Dict.get name byName
@@ -3068,6 +3070,7 @@ lowerLet expected functions outer signatures bindings body =
                                             )
                                 )
                                 signatures
+                                |> Result.map (Dict.map (\_ -> rigidSignature))
                         )
                     |> Result.andThen
                         (\annotated ->
@@ -3114,6 +3117,11 @@ validateSignatures label isParameter variants arityOf signatures =
     unique label signatures
         |> Result.andThen (\_ -> traverse check signatures)
         |> Result.map Dict.fromList
+
+
+rigidSignature : Signature -> Signature
+rigidSignature signature =
+    { params = List.map Kind.rigidify signature.params, result = Kind.rigidify signature.result }
 
 
 {-| Arrows not consumed by declared parameters describe a returned function.
@@ -3319,7 +3327,7 @@ lowerLocalFunction functions annotated binding references setup =
             List.length captures
 
         checked =
-            Maybe.map (\signature -> { params = List.map Kind.rigidify signature.params, result = Kind.rigidify signature.result }) annotated
+            Maybe.map rigidSignature annotated
 
         parameterKinds =
             Maybe.map .params checked |> Maybe.withDefault (List.repeat (List.length binding.params) Integer)
