@@ -2000,8 +2000,17 @@ lowerWithExpected expected functions scope expr =
                             direct ()
 
         Invoke callee args ->
-            lowerExpr functions scope callee
-                |> Result.andThen (applyReturned expected functions scope { text = "function expression", span = callee.span } args)
+            case callee.node of
+                Lambda _ params body ->
+                    if List.length params == List.length args then
+                        lowerImmediateLambda expected functions scope params body args
+
+                    else
+                        Err (at callee.span "An immediately applied lambda needs all its arguments")
+
+                _ ->
+                    lowerExpr functions scope callee
+                        |> Result.andThen (applyReturned expected functions scope { text = "function expression", span = callee.span } args)
 
         Lambda marker params body ->
             lowerLambda expected functions scope marker params body
@@ -2046,6 +2055,48 @@ lowerWithExpected expected functions scope expr =
 
         Case subject arms ->
             lowerCase functions scope expr.span subject arms
+
+
+lowerImmediateLambda : Kind -> Functions -> Scope -> List Name -> Expr -> List Expr -> Result Error Typed
+lowerImmediateLambda expected functions outer params body args =
+    let
+        bodyStart =
+            outer.nextSlot + List.length params
+
+        bind ( param, value ) ( scope, stores ) =
+            let
+                slot =
+                    scope.nextSlot
+            in
+            checkUnshadowed "Lambda parameter" functions scope param
+                |> Result.map
+                    (\_ ->
+                        ( { scope
+                            | locals = Dict.insert param.text { index = slot, kind = value.kind } scope.locals
+                            , names = Set.insert param.text scope.names
+                            , nextSlot = slot + 1
+                          }
+                        , (value.code ++ [ Wasm.LocalSet slot ]) :: stores
+                        )
+                    )
+    in
+    traverse (lowerExpr functions { outer | nextSlot = bodyStart }) args
+        |> Result.andThen
+            (\values ->
+                List.foldl (\entry -> Result.andThen (bind entry)) (Ok ( outer, [] )) (List.map2 Tuple.pair params values)
+                    |> Result.andThen
+                        (\( scope, stores ) ->
+                            lowerWithExpected expected functions scope body
+                                |> Result.map
+                                    (\result ->
+                                        { result
+                                            | code = List.concat (List.reverse stores) ++ result.code
+                                            , localLimit = List.foldl (.localLimit >> max) result.localLimit values
+                                            , lifted = List.concatMap .lifted values ++ result.lifted
+                                        }
+                                    )
+                        )
+            )
 
 
 lowerLambda : Kind -> Functions -> Scope -> Name -> List Name -> Expr -> Result Error Typed

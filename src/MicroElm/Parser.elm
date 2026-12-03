@@ -1743,14 +1743,15 @@ finishPipe forward state =
                 span =
                     { start = left.span.start, end = right.span.end }
             in
-            case target.node of
-                Apply callee args ->
-                    push span (Apply callee (args ++ [ argument ]))
-                        { state | expressions = rest, firstPipe = Just (Maybe.withDefault span state.firstPipe) }
+            push span
+                (case target.node of
+                    Apply callee args ->
+                        Apply callee (args ++ [ argument ])
 
-                _ ->
-                    -- shortcut: pipes target named calls until arbitrary expression application is supported.
-                    Err "A pipe target must be a named function or call"
+                    _ ->
+                        Invoke target [ argument ]
+                )
+                { state | expressions = rest, firstPipe = Just (Maybe.withDefault span state.firstPipe) }
 
         _ ->
             Err "Missing pipe operands"

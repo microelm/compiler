@@ -227,7 +227,16 @@ localFunctionOffsets expr found =
             List.foldl localFunctionOffsets found args
 
         Invoke callee args ->
-            List.foldl localFunctionOffsets (localFunctionOffsets callee found) args
+            let
+                nested =
+                    case callee.node of
+                        Lambda _ _ body ->
+                            body
+
+                        _ ->
+                            callee
+            in
+            List.foldl localFunctionOffsets (localFunctionOffsets nested found) args
 
         Lambda marker _ body ->
             localFunctionOffsets body (marker.span.start :: found)

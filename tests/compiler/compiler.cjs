@@ -1187,13 +1187,26 @@ layout n =
     assert.equal(exports.layout(20), -38);
 });
 
-test('pipes reject mixed grouping, missing operands, and invalid targets', async () => {
+test('pipes apply a grouped lambda or a function-valued expression', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    let
+        twice x = x * 2
+        addOne x = x + 1
+    in
+    n |> (\\value -> value + 1) |> (if n < 30 then twice else addOne)
+`);
+    assert.deepEqual([20, 40].map(exports.answer), [42, 42]);
+    const { error } = await compile('module Demo exposing (answer)\nanswer = 42 |> 1');
+    assert.equal(error?.stage, 'Compile');
+});
+
+test('pipes reject mixed grouping and missing operands', async () => {
     const header = 'module Demo exposing (answer)\nidentity x = x\n';
     for (const [body, message] of [
         ['answer = identity <| 42 |> identity', 'Use parentheses to mix'],
         ['answer = 42 |> identity <| 0', 'Use parentheses to mix'],
         ['answer = 42 |>', 'Expected an expression after the pipe operator'],
-        ['answer = 42 |> 1', 'A pipe target must be a named function or call'],
     ]) {
         const { error, bytes } = await compile(header + body);
         assert.equal(error?.stage, 'Parse', JSON.stringify({ body, error }));

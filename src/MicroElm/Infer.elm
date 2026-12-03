@@ -219,7 +219,17 @@ infer env expr =
                                     fail
 
         Invoke callee args ->
-            infer env callee |> andThen (\kind -> inferApplied env kind args)
+            case callee.node of
+                Lambda _ params body ->
+                    if List.length params == List.length args then
+                        collect (infer env) args
+                            |> andThen (\kinds -> infer { env | locals = Dict.union (parameterBindings params kinds) env.locals } body)
+
+                    else
+                        fail
+
+                _ ->
+                    infer env callee |> andThen (\kind -> inferApplied env kind args)
 
         Binary operator left right ->
             let
