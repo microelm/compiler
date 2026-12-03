@@ -36,15 +36,14 @@ type alias Environment =
     { locals : Dict String Kind
     , global : Name -> Maybe Signature
     , constructor : Name -> Maybe Signature
-    , isEnum : Kind -> Bool
     }
 
 
 {-| Infer a signature in a fresh context. Unsolved variables become the parameters
 of the signature, which the caller instantiates independently at every call.
 -}
-signature : (Kind -> Bool) -> (Name -> Maybe Signature) -> Definition -> Maybe Signature
-signature isEnum global definition =
+signature : (Name -> Maybe Signature) -> Definition -> Maybe Signature
+signature global definition =
     collect (always fresh) definition.params initial
         |> Maybe.andThen
             (\( params, state ) ->
@@ -53,10 +52,9 @@ signature isEnum global definition =
                         { locals = parameterBindings definition.params params
                         , global = global
                         , constructor = always Nothing
-                        , isEnum = isEnum
                         }
                 in
-                (infer environment definition.body |> andThen (\body -> solveDeferred environment |> andThen (\_ -> succeed body))) state
+                (infer environment definition.body |> andThen (\body -> solveDeferred |> andThen (\_ -> succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -80,7 +78,7 @@ localSignature outer binding =
                         in
                         infer env binding.value
                             |> andThen (unify result)
-                            |> andThen (\_ -> solveDeferred outer)
+                            |> andThen (\_ -> solveDeferred)
                             |> andThen
                                 (\_ state ->
                                     let
@@ -175,7 +173,7 @@ letSignatures outer expected annotated bindings body =
                         else
                             succeed ()
                     )
-                |> andThen (\_ -> solveDeferred outer)
+                |> andThen (\_ -> solveDeferred)
                 |> andThen (\_ -> collectSolved)
     in
     (collect declare (List.filter (.params >> List.isEmpty >> not) bindings) |> andThen solve) initial
@@ -325,9 +323,9 @@ requireComparison allowBool kind state =
     Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
 
 
-solveDeferred : Environment -> Infer ()
-solveDeferred env =
-    solveProjections |> andThen (\_ -> solveComparisons env.isEnum)
+solveDeferred : Infer ()
+solveDeferred =
+    solveProjections |> andThen (\_ -> solveComparisons)
 
 
 solveProjections : Infer ()
@@ -361,17 +359,31 @@ solveProjections state =
     pass (List.reverse state.projections) [] False state
 
 
-solveComparisons : (Kind -> Bool) -> Infer ()
-solveComparisons isEnum state =
+solveComparisons : Infer ()
+solveComparisons state =
     let
-        check ( allowBool, kind ) current =
+        structural kind =
+            case kind of
+                Boolean ->
+                    True
+
+                Custom _ _ ->
+                    True
+
+                Record _ ->
+                    True
+
+                _ ->
+                    False
+
+        check ( equality, kind ) current =
             case normalize current kind of
                 Parameter _ ->
                     -- shortcut: unconstrained operands still default to Int instead of inferring a new constraint.
                     unify Integer kind current
 
                 resolved ->
-                    if Kind.comparable resolved || (allowBool && (resolved == Boolean || isEnum resolved)) then
+                    if Kind.comparable resolved || (equality && structural resolved) then
                         succeed () current
 
                     else

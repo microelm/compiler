@@ -632,6 +632,57 @@ merged = Dict.merge left both right (Dict.fromList [("c", 3), ("a", 1)]) (Dict.f
     assert.equal(merged(), 124);
 });
 
+test('the unchanged Wasm.Core encoder emits a valid module from Wasm', async () => {
+    const modules = ['Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type'].map(name => ({
+        name,
+        source: fs.readFileSync(path.join(__dirname, '../../src', name.replaceAll('.', '/') + '.elm'), 'utf8'),
+    }));
+    const artifact = await compile(`module Demo exposing (byteAt)
+import Wasm.Core as Core
+import Wasm.Core.Instruction exposing (Instruction(..))
+import Wasm.Core.Type exposing (Composite(..), ValueType(..))
+
+program : Core.Module
+program =
+    let
+        empty = Core.empty
+    in
+    { empty
+        | types = [ [ { final = True, supertype = Nothing, composite = FunctionType [] [ I32 ] } ] ]
+        , functions = [ { typeIndex = 0, locals = [ I32, I32, I64, I32 ], body = [ I32Const -42 ] } ]
+        , exports = [ { name = "answer", description = Core.FunctionRef 0 } ]
+    }
+
+at : Int -> List Int -> Int
+at offset values =
+    case values of
+        [] -> -1
+        head :: tail -> if offset == 0 then head else at (offset - 1) tail
+
+byteAt mode offset =
+    case Core.encode (if mode == 0 then Core.empty else program) of
+        Ok bytes -> at offset bytes
+        Err _ -> -2
+`, listCore, preludeCore, coreData, modules);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    const emit = mode => {
+        const bytes = [];
+        for (let i = 0; i < 128; i++) {
+            const byte = instance.exports.byteAt(mode, i);
+            if (byte === -1) return bytes;
+            assert.ok(byte >= 0 && byte <= 255);
+            bytes.push(byte);
+        }
+        assert.fail('encoded module did not terminate');
+    };
+    assert.deepEqual(emit(0), [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    const bytes = emit(1);
+    assert.deepEqual(bytes.slice(-14), [0x0a, 12, 1, 10, 3, 2, 0x7f, 1, 0x7e, 1, 0x7f, 0x41, 0x56, 0x0b]);
+    const encoded = await WebAssembly.instantiate(Uint8Array.from(bytes));
+    assert.equal(encoded.instance.exports.answer(), -42);
+});
+
 test('the unchanged Wasm.Core.Bytes encoder emits exact Wasm wire bytes', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../src/Wasm/Core/Bytes.elm'), 'utf8');
     const name = 'a'.repeat(128) + 'é😀';
@@ -865,6 +916,25 @@ lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
     assert.equal(exports.prefix(42), -1);
     assert.deepEqual([4, 5, 6].map(exports.partial), [1, 0, -1]);
     assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
+});
+
+test('structural equality checks constructor tags and nested record payloads', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+type Shape = Empty | Ref { nullable : Bool, name : String } | Other { nullable : Bool, name : String }
+
+answer mode =
+    let
+        value = Ref { name = "ref", nullable = True }
+        other =
+            if mode == 0 then Ref { nullable = True, name = "ref" }
+            else if mode == 1 then Ref { nullable = False, name = "ref" }
+            else if mode == 2 then Other { nullable = True, name = "ref" }
+            else Empty
+    in
+    if value == other then 42 else if value /= other then 7 else 0
+`);
+    assert.deepEqual([0, 1, 2, 3].map(exports.answer), [42, 7, 7, 7]);
 });
 
 test('equality on payload-free custom types compares constructor tags, not pointers', async () => {

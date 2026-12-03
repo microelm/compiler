@@ -1256,7 +1256,7 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
                             inferred =
                                 if acyclic then
                                     -- Lowering still checks every body and reports source diagnostics.
-                                    Infer.signature (isEnum dataContext) (lookup ready) function.definition
+                                    Infer.signature (lookup ready) function.definition
                                         |> Maybe.map (\signature -> Dict.insert name { function | signature = signature } ready)
                                         |> Maybe.withDefault ready
 
@@ -3492,7 +3492,6 @@ localInference functions scope =
                     resolveGlobal functions scope.dataContext name
                         |> Result.toMaybe
                         |> Maybe.map (\target -> { params = target.params, result = target.kind })
-    , isEnum = isEnum scope.dataContext
     , constructor =
         \name ->
             Dict.get name.text scope.dataContext.constructors
@@ -3945,6 +3944,90 @@ prefixOperator name =
             Nothing
 
 
+lowerStructuralEquality : Scope -> Span -> Instruction -> Typed -> Typed -> Result Error Typed
+lowerStructuralEquality scope span instruction left right =
+    let
+        slot =
+            max scope.nextSlot (max left.localLimit right.localLimit)
+
+        finish plan =
+            { kind = Boolean
+            , code = left.code ++ [ Wasm.LocalSet slot ] ++ right.code ++ [ Wasm.LocalSet (slot + 1) ]
+                ++ plan.code ++ (if instruction == Wasm.I64Ne then
+                                    [ Wasm.I32Eqz ]
+
+                                 else
+                                    []
+                                )
+                ++ [ Wasm.I64ExtendI32U ]
+            , localLimit = slot + 2
+            , lifted = left.lifted ++ right.lifted ++ plan.lifted
+            }
+    in
+    equalityPlan scope span [] [ Wasm.LocalGet slot ] [ Wasm.LocalGet (slot + 1) ] left.kind
+        |> Result.map finish
+
+
+equalityPlan : Scope -> Span -> List String -> List Instruction -> List Instruction -> Kind -> Result Error Witness
+equalityPlan scope span visiting left right kind =
+    let
+        tests active fields =
+            fields
+                |> List.indexedMap (\index field -> equalityPlan scope span active (left ++ CustomRuntime.loadField index) (right ++ CustomRuntime.loadField index) field)
+                |> List.foldr (Result.map2 (::)) (Ok [])
+                |> Result.map (\parts -> { code = testPattern (List.map .code parts), lifted = List.concatMap .lifted parts })
+
+        custom owner args =
+            if List.member owner visiting then
+                -- shortcut: emit finite layout checks until recursive equality has a runtime descriptor.
+                Err (at span ("Equality for nested or recursive instances is not supported: " ++ owner))
+
+            else
+                let
+                    branch ( _, constructor ) =
+                        tests (owner :: visiting) (patternFields constructor args)
+                            |> Result.map (Tuple.pair constructor.tag)
+
+                    dispatch ( tag, test ) rest =
+                        left ++ CustomRuntime.loadTag ++ [ CustomRuntime.int tag, Wasm.I64Eq ]
+                            ++ [ Wasm.If (Type.ResultBlock Type.I32) test.code rest ]
+                in
+                traverse branch (namedConstructors scope.dataContext kind)
+                    |> Result.map
+                        (\branches ->
+                            { code = left ++ CustomRuntime.loadTag ++ right ++ CustomRuntime.loadTag ++ [ Wasm.I64Eq ]
+                                ++ [ Wasm.If (Type.ResultBlock Type.I32) (List.foldr dispatch [ Wasm.Unreachable ] branches) [ Wasm.I32Const 0 ] ]
+                            , lifted = List.concatMap (Tuple.second >> .lifted) branches
+                            }
+                        )
+    in
+    if kind == Integer || kind == Boolean || kind == Character then
+        Ok { code = left ++ right ++ [ Wasm.I64Eq ], lifted = [] }
+
+    else if isEnum scope.dataContext kind then
+        Ok { code = left ++ CustomRuntime.loadTag ++ right ++ CustomRuntime.loadTag ++ [ Wasm.I64Eq ], lifted = [] }
+
+    else if Kind.comparable kind then
+        comparisonWitness scope span kind
+            |> Result.map
+                (\witness ->
+                    { code = left ++ right ++ witness.code ++ [ Wasm.Call (runtimeHelperKey scope.dataContext 5), Wasm.I64Eqz ]
+                    , lifted = comparisonFunction scope.dataContext :: witness.lifted
+                    }
+                )
+
+    else
+        case kind of
+            Record fields ->
+                tests visiting (Dict.values fields)
+
+            Custom owner args ->
+                custom owner args
+
+            _ ->
+                Err (at span ("Unsupported equality for " ++ Kind.text kind))
+
+
 lowerBinary : Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed
 lowerBinary functions scope span operator left right =
     let
@@ -3974,8 +4057,8 @@ lowerBinary functions scope span operator left right =
                                     if b.kind == Integer || (equality && b.kind == Boolean) then
                                         Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
 
-                                    else if equality && isEnum scope.dataContext b.kind then
-                                        Ok (combine Boolean (\first second -> first ++ CustomRuntime.loadTag ++ second ++ CustomRuntime.loadTag ++ flag) a b)
+                                    else if equality && not (Kind.comparable b.kind) then
+                                        lowerStructuralEquality scope left.span instruction a b
 
                                     else
                                         comparisonWitness scope left.span b.kind
