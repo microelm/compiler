@@ -1696,6 +1696,18 @@ answer input =
     assert.deepEqual([3, 0, 4].map(exports.answer), [43, 0, 54]);
 });
 
+test('a lambda can return the remaining function for a callback', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+apply : (Int -> Bool -> Int -> Int) -> Int -> Int
+apply callback n = callback n True 2
+
+add a b = a + b
+answer n = apply (\\a _ -> add a) n
+`);
+    assert.equal(exports.answer(40), 42);
+});
+
 test('lambda diagnostics point to bad parameters and bodies', async () => {
     const header = 'module Demo exposing (answer)\napply : (Int -> Int) -> Int\napply callback = callback 1\n';
     for (const [body, stage, message, token] of [

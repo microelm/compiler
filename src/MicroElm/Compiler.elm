@@ -1974,13 +1974,25 @@ lowerLambda : Kind -> Functions -> Scope -> Name -> List Name -> Expr -> Result 
 lowerLambda expected functions scope marker params body =
     case expected of
         Function parameterKinds result ->
-            if List.length params /= List.length parameterKinds then
+            if List.length params > List.length parameterKinds then
                 Err (at marker.span ("Lambda expects " ++ String.fromInt (List.length parameterKinds) ++ " parameter(s), got " ++ String.fromInt (List.length params)))
 
             else if List.all Kind.isResolved parameterKinds then
+                let
+                    forwarded =
+                        List.range (List.length params) (List.length parameterKinds - 1)
+                            |> List.map (\index -> { text = "$lambdaArg" ++ String.fromInt marker.span.start ++ ":" ++ String.fromInt index, span = marker.span })
+
+                    expanded =
+                        if List.isEmpty forwarded then
+                            body
+
+                        else
+                            { body | node = Invoke body (List.map (\name -> { span = name.span, node = Apply name [] }) forwarded) }
+                in
                 initializeFunction functions
                     (Just { params = parameterKinds, result = result })
-                    { name = marker, params = params, pattern = Nothing, value = body }
+                    { name = marker, params = params ++ forwarded, pattern = Nothing, value = expanded }
                     { scope = scope, reversed = [], localLimit = scope.nextSlot, lifted = [] }
                     |> Result.andThen
                         (\setup ->
