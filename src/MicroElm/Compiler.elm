@@ -551,7 +551,7 @@ readBasics source =
                             else
                                 Err { message = "Expected the upstream " ++ name ++ " export and kernel binding" }
                     in
-                    traverse verify [ ( "toFloat", "Int -> Float" ), ( "floor", "Float -> Int" ), ( "ceiling", "Float -> Int" ) ]
+                    traverse verify [ ( "toFloat", "Int -> Float" ), ( "floor", "Float -> Int" ), ( "ceiling", "Float -> Int" ), ( "remainderBy", "Int -> Int -> Int" ) ]
                 )
             |> Result.andThen (\_ -> check ( "++", [ "right", "5" ], "append" ))
             |> Result.andThen
@@ -967,7 +967,7 @@ preludeExports basics types sources context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "ceiling", "compare", "floor", "logBase", "modBy", "not", "toFloat" ]
+    [ "ceiling", "compare", "floor", "logBase", "modBy", "not", "remainderBy", "toFloat" ]
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -4066,6 +4066,18 @@ builtinFunction context name =
 
         "ceiling" ->
             basicsUnary Floating Integer [ Wasm.F64ReinterpretI64, Wasm.F64Ceil, Wasm.I64TruncF64S ]
+
+        "remainderBy" ->
+            if context.basics then
+                Just
+                    { params = [ Integer, Integer ]
+                    , kind = Integer
+                    , environment = []
+                    , invocation = DirectHelper (runtimeHelperKey context 16) { locals = 0, body = [ Wasm.LocalGet 1, Wasm.LocalGet 0, Wasm.I64RemS ] }
+                    }
+
+            else
+                Nothing
 
         "modBy" ->
             if context.basics then

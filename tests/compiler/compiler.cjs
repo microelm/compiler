@@ -955,6 +955,15 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('remainderBy uses the dividend sign and rejects division by zero', async () => {
+    const { exports } = await instantiate(`module Demo exposing (remainder)
+import Basics as B exposing (remainderBy)
+remainder divisor dividend = B.remainderBy divisor dividend
+`);
+    assert.deepEqual([[3, 5], [-3, 5], [3, -5], [-3, -5], [-1, -2147483648]].map(args => exports.remainder(...args)), [2, 2, -2, -2, 0]);
+    assert.throws(() => exports.remainder(0, 5), WebAssembly.RuntimeError);
+});
+
 test('Basics.logBase links portable Wasm only when the application references it', async () => {
     const source = `module Demo exposing (scaled, tiny, special, depth)
 import Basics as B exposing (logBase)
