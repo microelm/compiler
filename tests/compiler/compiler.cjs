@@ -955,6 +955,26 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('private inference sees record updates, projections, and callback expressions', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+update input =
+    let
+        state = { count = input + 1, keep = "initial" }
+    in
+    List.map (\\n -> { state | count = n + state.count }) [2]
+        |> List.head
+
+readCount value =
+    case update value of
+        Just state -> state.count
+        Nothing -> 0
+
+answer n = readCount n
+`);
+    assert.equal(exports.answer(39), 42);
+});
+
 test('constructors and native functions can be passed as callbacks', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

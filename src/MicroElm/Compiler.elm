@@ -1409,7 +1409,7 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
                             inferred =
                                 if acyclic then
                                     -- Lowering still checks every body and reports source diagnostics.
-                                    Infer.signature (lookup ready) function.definition
+                                    Infer.signature { locals = Dict.empty, global = lookup ready, constructor = inferenceConstructor dataContext } function.definition
                                         |> Maybe.map (\signature -> Dict.insert name { function | signature = signature } ready)
                                         |> Maybe.withDefault ready
 
@@ -3746,16 +3746,19 @@ localInference functions scope =
                     resolveGlobal functions scope.dataContext name
                         |> Result.toMaybe
                         |> Maybe.map (\target -> { params = target.params, result = target.kind })
-    , constructor =
-        \name ->
-            Dict.get name.text scope.dataContext.constructors
-                |> Maybe.map
-                    (\constructor ->
-                        { params = constructor.fields
-                        , result = Custom constructor.owner (List.map Parameter constructor.params)
-                        }
-                    )
+    , constructor = inferenceConstructor scope.dataContext
     }
+
+
+inferenceConstructor : DataContext -> Name -> Maybe Signature
+inferenceConstructor context name =
+    Dict.get name.text context.constructors
+        |> Maybe.map
+            (\constructor ->
+                { params = constructor.fields
+                , result = Custom constructor.owner (List.map Parameter constructor.params)
+                }
+            )
 
 
 lowerLocalFunction : Functions -> Maybe Signature -> Binding -> List Name -> LetSetup -> Result Error LetSetup

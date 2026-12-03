@@ -43,17 +43,14 @@ type alias Environment =
 {-| Infer a signature in a fresh context. Unsolved variables become the parameters
 of the signature, which the caller instantiates independently at every call.
 -}
-signature : (Name -> Maybe Signature) -> Definition -> Maybe Signature
-signature global definition =
+signature : Environment -> Definition -> Maybe Signature
+signature outer definition =
     collect (always fresh) definition.params initial
         |> Maybe.andThen
             (\( params, state ) ->
                 let
                     environment =
-                        { locals = parameterBindings definition.params params
-                        , global = global
-                        , constructor = always Nothing
-                        }
+                        { outer | locals = parameterBindings definition.params params }
                 in
                 (infer environment definition.body |> andThen (\body -> solveDeferred |> andThen (\_ -> succeed body))) state
                     |> Maybe.map
@@ -211,6 +208,10 @@ infer env expr =
                         ( True, [ base ] ) ->
                             inferField env base (String.dropLeft 1 name.text)
 
+                        ( True, [] ) ->
+                            fresh
+                                |> andThen (\record -> projectField (String.dropLeft 1 name.text) record |> andThen (Function [ record ] >> succeed))
+
                         _ ->
                             case env.global name of
                                 Just target ->
@@ -231,6 +232,39 @@ infer env expr =
 
                 _ ->
                     infer env callee |> andThen (\kind -> inferApplied env kind args)
+
+        Lambda _ params body ->
+            collect (always fresh) params
+                |> andThen
+                    (\kinds ->
+                        infer { env | locals = Dict.union (parameterBindings params kinds) env.locals } body
+                            |> andThen (Function kinds >> succeed)
+                    )
+
+        Compose forward left right ->
+            let
+                ( first, second ) =
+                    if forward then
+                        ( left, right )
+
+                    else
+                        ( right, left )
+            in
+            fresh
+                |> andThen
+                    (\input ->
+                        fresh
+                            |> andThen
+                                (\middle ->
+                                    fresh
+                                        |> andThen
+                                            (\output ->
+                                                inferAs env (Function [ input ] middle) first
+                                                    |> andThen (\_ -> inferAs env (Function [ middle ] output) second)
+                                                    |> andThen (\_ -> succeed (Function [ input ] output))
+                                            )
+                                )
+                    )
 
         Binary operator left right ->
             let
@@ -299,6 +333,18 @@ infer env expr =
                 fields
                 |> andThen (Dict.fromList >> Record >> succeed)
 
+        RecordExpr (Just name) fields ->
+            infer env { node = Apply name [], span = name.span }
+                |> andThen
+                    (\base ->
+                        collect
+                            (\( field, value ) ->
+                                projectField field.text base |> andThen (\kind -> inferAs env kind value)
+                            )
+                            fields
+                            |> andThen (\_ -> succeed base)
+                    )
+
         FieldAccess base field ->
             inferField env base field.text
 
@@ -323,7 +369,7 @@ infer env expr =
         Let [] bindings body ->
             inferLet env bindings body
 
-        -- shortcut: annotated lets, record updates, and standalone lambdas still require checking context.
+        -- shortcut: local functions inside this expression still need contextual checking during lowering.
         _ ->
             fail
 
@@ -520,34 +566,31 @@ inferPattern env kind pattern =
 
 inferField : Environment -> Expr -> String -> Infer Kind
 inferField env base field =
-    infer env base
-        |> andThen
-            (\kind state ->
-                case normalize state kind of
-                    Record fields ->
-                        Dict.get field fields |> Maybe.map (\found -> ( found, state ))
+    infer env base |> andThen (projectField field)
 
-                    Parameter _ ->
-                        (fresh
-                            |> andThen
-                                (\result current ->
-                                    Just ( result, { current | projections = { base = kind, field = field, result = result } :: current.projections } )
-                                )
-                        ) state
 
-                    _ ->
-                        Nothing
-            )
+projectField : String -> Kind -> Infer Kind
+projectField field kind state =
+    case normalize state kind of
+        Record fields ->
+            Dict.get field fields |> Maybe.map (\found -> ( found, state ))
+
+        Parameter _ ->
+            (fresh
+                |> andThen
+                    (\result current ->
+                        Just ( result, { current | projections = { base = kind, field = field, result = result } :: current.projections } )
+                    )
+            ) state
+
+        _ ->
+            Nothing
 
 
 inferCall : Environment -> Signature -> List Expr -> Infer Kind
 inferCall env target args =
-    if List.isEmpty args && not (List.isEmpty target.params) then
-        fail
-
-    else
-        instantiateSignature target
-            |> andThen (\instance -> applySignature env instance args)
+    instantiateSignature target
+        |> andThen (\instance -> applySignature env instance args)
 
 
 instantiateSignature : Signature -> Infer Signature
@@ -587,6 +630,11 @@ inferApplied env kind args state =
         case normalize state kind of
             Function params result ->
                 applySignature env { params = params, result = result } args state
+
+            Parameter _ ->
+                (collect (infer env) args
+                    |> andThen (\params -> fresh |> andThen (\result -> unify kind (Function params result) |> andThen (\_ -> succeed result)))
+                ) state
 
             _ ->
                 Nothing
