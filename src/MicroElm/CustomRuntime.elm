@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -292,6 +292,90 @@ construct allocatorIndex index { tag, arity } =
             ++ List.concatMap store (List.range 0 (arity - 1))
             ++ [ LocalGet arity ]
     }
+
+
+{-| Unicode lowercase expands U+0130 to `i` followed by U+0307. Reserve a
+private Char value outside the range that `fromCode` accepts.
+-}
+expandedDottedI : Int
+expandedDottedI =
+    0x00110000
+
+
+charFromCode : { locals : Int, body : List Instruction }
+charFromCode =
+    { locals = 0
+    , body =
+        -- The unsigned test also rejects negative inputs.
+        [ LocalGet 0, int 0x0010FFFF, I64GtU
+        , If (Type.ResultBlock Type.I64) [ int 0xFFFD ] [ LocalGet 0 ]
+        ]
+    }
+
+
+charToCode : { locals : Int, body : List Instruction }
+charToCode =
+    { locals = 0
+    , body =
+        -- Keep a lone high surrogate's code unit: the i64 Int lane has no JS NaN.
+        [ LocalGet 0, int expandedDottedI, I64Eq
+        , If (Type.ResultBlock Type.I64) [ int 0x69 ] [ LocalGet 0 ]
+        ]
+    }
+
+
+charToLower : { locals : Int, body : List Instruction }
+charToLower =
+    let
+        lowerRange : LowercaseRange -> List Instruction
+        lowerRange range =
+            let
+                matches =
+                    [ LocalGet 0, int range.first, I64GeU ]
+                        ++ (if range.stride == 2 then
+                                [ LocalGet 0, int 1, I64And, int (modBy 2 range.first), I64Eq, I32And ]
+
+                            else
+                                []
+                           )
+            in
+            [ LocalGet 0, int range.last, I64LeU
+            , If Type.EmptyBlock
+                (matches
+                    ++ [ If (Type.ResultBlock Type.I64) [ LocalGet 0, int range.delta, I64Add ] [ LocalGet 0 ], Return ]
+                )
+                []
+            ]
+    in
+    { locals = 0
+    , body =
+        [ LocalGet 0, int 0x0130, I64Eq, If Type.EmptyBlock [ int expandedDottedI, Return ] [] ]
+            ++ List.concatMap lowerRange lowercaseRanges
+            ++ [ LocalGet 0 ]
+    }
+
+
+{-| Pack the Char's UTF-16 units from high to low for lexicographic comparison.
+-}
+charSortKey : Int -> List Instruction
+charSortKey slot =
+    let
+        relative =
+            [ LocalGet slot, int 0x00010000, I64Sub ]
+    in
+    [ LocalGet slot, int 0x00010000, I64LtU
+    , If (Type.ResultBlock Type.I64)
+        [ LocalGet slot, int 16, I64Shl ]
+        [ LocalGet slot, int expandedDottedI, I64Eq
+        , If (Type.ResultBlock Type.I64)
+            [ int 0x00690307 ]
+            (relative
+                ++ [ int 10, I64ShrU, int 0xD800, I64Add, int 16, I64Shl ]
+                ++ relative
+                ++ [ int 1023, I64And, int 0xDC00, I64Add, I64Or ]
+            )
+        ]
+    ]
 
 
 utf16Units : String -> List Int
@@ -600,20 +684,6 @@ compareValues index =
                 ++ loadTag
                 ++ [ LocalTee left, int 1, I64Eq, If Type.EmptyBlock lists tuples ]
 
-        charKey slot =
-            let
-                relative =
-                    [ LocalGet slot, int 65536, I64Sub ]
-            in
-            [ LocalGet slot, int 65536, I64LtU
-            , If (Type.ResultBlock Type.I64)
-                [ LocalGet slot, int 16, I64Shl ]
-                (relative
-                    ++ [ int 10, I64ShrU, int 55296, I64Add, int 16, I64Shl ]
-                    ++ relative
-                    ++ [ int 1023, I64And, int 56320, I64Add, I64Or ]
-                )
-            ]
     in
     { locals = 5
     , body =
@@ -621,7 +691,7 @@ compareValues index =
         , Block (Type.ResultBlock Type.I64)
             ([ LocalGet 2, I64Eqz, If Type.EmptyBlock (order 0 1 ++ [ Br 1 ]) []
              , LocalGet 2, int 2, I64Eq
-             , If Type.EmptyBlock (charKey 0 ++ [ LocalSet a ] ++ charKey 1 ++ [ LocalSet b ] ++ order a b ++ [ Br 1 ]) []
+             , If Type.EmptyBlock (charSortKey 0 ++ [ LocalSet a ] ++ charSortKey 1 ++ [ LocalSet b ] ++ order a b ++ [ Br 1 ]) []
              , LocalGet 0
              ]
                 ++ loadTag
@@ -973,13 +1043,10 @@ stringCons allocatorIndex =
 
         output =
             4
-
-        relative =
-            [ LocalGet 0, int 65536, I64Sub ]
     in
     { locals = 3
     , body =
-        [ LocalGet 0, int 65536, I64LtU, If (Type.ResultBlock Type.I64) [ int 1 ] [ int 2 ], LocalSet width
+        [ LocalGet 0, int 0x00010000, I64LtU, If (Type.ResultBlock Type.I64) [ int 1 ] [ int 2 ], LocalSet width
         , LocalGet 1
         ]
             ++ loadTag
@@ -987,11 +1054,11 @@ stringCons allocatorIndex =
                , LocalTee output, I32WrapI64, LocalGet width, LocalGet tail, I64Add, storeTag
                , LocalGet width, int 1, I64Eq
                , If Type.EmptyBlock [ LocalGet output, I32WrapI64, LocalGet 0, storeField 0 ]
-                    ([ LocalGet output, I32WrapI64 ]
-                        ++ relative
-                        ++ [ int 10, I64ShrU, int 55296, I64Add, storeField 0, LocalGet output, I32WrapI64 ]
-                        ++ relative
-                        ++ [ int 1023, I64And, int 56320, I64Add, storeField 1 ]
+                    (charSortKey 0
+                        ++ [ LocalSet 0
+                           , LocalGet output, I32WrapI64, LocalGet 0, int 16, I64ShrU, storeField 0
+                           , LocalGet output, I32WrapI64, LocalGet 0, int 0xFFFF, I64And, storeField 1
+                           ]
                     )
                , LocalGet output, LocalGet width, int 1, I64Add, int 8, I64Mul, I64Add, I32WrapI64
                , LocalGet 1, int 8, I64Add, I32WrapI64
@@ -1502,3 +1569,206 @@ storeField index =
 loadField : Int -> List Instruction
 loadField index =
     [ I32WrapI64, I64Load (field (8 * (index + 1))) ]
+
+
+type alias LowercaseRange =
+    { first : Int, last : Int, stride : Int, delta : Int }
+
+
+{-| Single-code-point lowercase mappings from Unicode 16.0. Regenerate this
+table with `node tools/generate-char-lowercase.mjs`.
+-}
+lowercaseRanges : List LowercaseRange
+lowercaseRanges =
+    let
+        range : Int -> Int -> Int -> Int -> LowercaseRange
+        range first last stride delta =
+            { first = first, last = last, stride = stride, delta = delta }
+    in
+    [ range 0x0041 0x005A 1 32
+    , range 0x00C0 0x00D6 1 32
+    , range 0x00D8 0x00DE 1 32
+    , range 0x0100 0x012E 2 1
+    , range 0x0132 0x0136 2 1
+    , range 0x0139 0x0147 2 1
+    , range 0x014A 0x0176 2 1
+    , range 0x0178 0x0178 1 (-121)
+    , range 0x0179 0x017D 2 1
+    , range 0x0181 0x0181 1 210
+    , range 0x0182 0x0184 2 1
+    , range 0x0186 0x0186 1 206
+    , range 0x0187 0x0187 1 1
+    , range 0x0189 0x018A 1 205
+    , range 0x018B 0x018B 1 1
+    , range 0x018E 0x018E 1 79
+    , range 0x018F 0x018F 1 202
+    , range 0x0190 0x0190 1 203
+    , range 0x0191 0x0191 1 1
+    , range 0x0193 0x0193 1 205
+    , range 0x0194 0x0194 1 207
+    , range 0x0196 0x0196 1 211
+    , range 0x0197 0x0197 1 209
+    , range 0x0198 0x0198 1 1
+    , range 0x019C 0x019C 1 211
+    , range 0x019D 0x019D 1 213
+    , range 0x019F 0x019F 1 214
+    , range 0x01A0 0x01A4 2 1
+    , range 0x01A6 0x01A6 1 218
+    , range 0x01A7 0x01A7 1 1
+    , range 0x01A9 0x01A9 1 218
+    , range 0x01AC 0x01AC 1 1
+    , range 0x01AE 0x01AE 1 218
+    , range 0x01AF 0x01AF 1 1
+    , range 0x01B1 0x01B2 1 217
+    , range 0x01B3 0x01B5 2 1
+    , range 0x01B7 0x01B7 1 219
+    , range 0x01B8 0x01B8 1 1
+    , range 0x01BC 0x01BC 1 1
+    , range 0x01C4 0x01C4 1 2
+    , range 0x01C5 0x01C5 1 1
+    , range 0x01C7 0x01C7 1 2
+    , range 0x01C8 0x01C8 1 1
+    , range 0x01CA 0x01CA 1 2
+    , range 0x01CB 0x01DB 2 1
+    , range 0x01DE 0x01EE 2 1
+    , range 0x01F1 0x01F1 1 2
+    , range 0x01F2 0x01F4 2 1
+    , range 0x01F6 0x01F6 1 (-97)
+    , range 0x01F7 0x01F7 1 (-56)
+    , range 0x01F8 0x021E 2 1
+    , range 0x0220 0x0220 1 (-130)
+    , range 0x0222 0x0232 2 1
+    , range 0x023A 0x023A 1 10795
+    , range 0x023B 0x023B 1 1
+    , range 0x023D 0x023D 1 (-163)
+    , range 0x023E 0x023E 1 10792
+    , range 0x0241 0x0241 1 1
+    , range 0x0243 0x0243 1 (-195)
+    , range 0x0244 0x0244 1 69
+    , range 0x0245 0x0245 1 71
+    , range 0x0246 0x024E 2 1
+    , range 0x0370 0x0372 2 1
+    , range 0x0376 0x0376 1 1
+    , range 0x037F 0x037F 1 116
+    , range 0x0386 0x0386 1 38
+    , range 0x0388 0x038A 1 37
+    , range 0x038C 0x038C 1 64
+    , range 0x038E 0x038F 1 63
+    , range 0x0391 0x03A1 1 32
+    , range 0x03A3 0x03AB 1 32
+    , range 0x03CF 0x03CF 1 8
+    , range 0x03D8 0x03EE 2 1
+    , range 0x03F4 0x03F4 1 (-60)
+    , range 0x03F7 0x03F7 1 1
+    , range 0x03F9 0x03F9 1 (-7)
+    , range 0x03FA 0x03FA 1 1
+    , range 0x03FD 0x03FF 1 (-130)
+    , range 0x0400 0x040F 1 80
+    , range 0x0410 0x042F 1 32
+    , range 0x0460 0x0480 2 1
+    , range 0x048A 0x04BE 2 1
+    , range 0x04C0 0x04C0 1 15
+    , range 0x04C1 0x04CD 2 1
+    , range 0x04D0 0x052E 2 1
+    , range 0x0531 0x0556 1 48
+    , range 0x10A0 0x10C5 1 7264
+    , range 0x10C7 0x10C7 1 7264
+    , range 0x10CD 0x10CD 1 7264
+    , range 0x13A0 0x13EF 1 38864
+    , range 0x13F0 0x13F5 1 8
+    , range 0x1C89 0x1C89 1 1
+    , range 0x1C90 0x1CBA 1 (-3008)
+    , range 0x1CBD 0x1CBF 1 (-3008)
+    , range 0x1E00 0x1E94 2 1
+    , range 0x1E9E 0x1E9E 1 (-7615)
+    , range 0x1EA0 0x1EFE 2 1
+    , range 0x1F08 0x1F0F 1 (-8)
+    , range 0x1F18 0x1F1D 1 (-8)
+    , range 0x1F28 0x1F2F 1 (-8)
+    , range 0x1F38 0x1F3F 1 (-8)
+    , range 0x1F48 0x1F4D 1 (-8)
+    , range 0x1F59 0x1F5F 2 (-8)
+    , range 0x1F68 0x1F6F 1 (-8)
+    , range 0x1F88 0x1F8F 1 (-8)
+    , range 0x1F98 0x1F9F 1 (-8)
+    , range 0x1FA8 0x1FAF 1 (-8)
+    , range 0x1FB8 0x1FB9 1 (-8)
+    , range 0x1FBA 0x1FBB 1 (-74)
+    , range 0x1FBC 0x1FBC 1 (-9)
+    , range 0x1FC8 0x1FCB 1 (-86)
+    , range 0x1FCC 0x1FCC 1 (-9)
+    , range 0x1FD8 0x1FD9 1 (-8)
+    , range 0x1FDA 0x1FDB 1 (-100)
+    , range 0x1FE8 0x1FE9 1 (-8)
+    , range 0x1FEA 0x1FEB 1 (-112)
+    , range 0x1FEC 0x1FEC 1 (-7)
+    , range 0x1FF8 0x1FF9 1 (-128)
+    , range 0x1FFA 0x1FFB 1 (-126)
+    , range 0x1FFC 0x1FFC 1 (-9)
+    , range 0x2126 0x2126 1 (-7517)
+    , range 0x212A 0x212A 1 (-8383)
+    , range 0x212B 0x212B 1 (-8262)
+    , range 0x2132 0x2132 1 28
+    , range 0x2160 0x216F 1 16
+    , range 0x2183 0x2183 1 1
+    , range 0x24B6 0x24CF 1 26
+    , range 0x2C00 0x2C2F 1 48
+    , range 0x2C60 0x2C60 1 1
+    , range 0x2C62 0x2C62 1 (-10743)
+    , range 0x2C63 0x2C63 1 (-3814)
+    , range 0x2C64 0x2C64 1 (-10727)
+    , range 0x2C67 0x2C6B 2 1
+    , range 0x2C6D 0x2C6D 1 (-10780)
+    , range 0x2C6E 0x2C6E 1 (-10749)
+    , range 0x2C6F 0x2C6F 1 (-10783)
+    , range 0x2C70 0x2C70 1 (-10782)
+    , range 0x2C72 0x2C72 1 1
+    , range 0x2C75 0x2C75 1 1
+    , range 0x2C7E 0x2C7F 1 (-10815)
+    , range 0x2C80 0x2CE2 2 1
+    , range 0x2CEB 0x2CED 2 1
+    , range 0x2CF2 0x2CF2 1 1
+    , range 0xA640 0xA66C 2 1
+    , range 0xA680 0xA69A 2 1
+    , range 0xA722 0xA72E 2 1
+    , range 0xA732 0xA76E 2 1
+    , range 0xA779 0xA77B 2 1
+    , range 0xA77D 0xA77D 1 (-35332)
+    , range 0xA77E 0xA786 2 1
+    , range 0xA78B 0xA78B 1 1
+    , range 0xA78D 0xA78D 1 (-42280)
+    , range 0xA790 0xA792 2 1
+    , range 0xA796 0xA7A8 2 1
+    , range 0xA7AA 0xA7AA 1 (-42308)
+    , range 0xA7AB 0xA7AB 1 (-42319)
+    , range 0xA7AC 0xA7AC 1 (-42315)
+    , range 0xA7AD 0xA7AD 1 (-42305)
+    , range 0xA7AE 0xA7AE 1 (-42308)
+    , range 0xA7B0 0xA7B0 1 (-42258)
+    , range 0xA7B1 0xA7B1 1 (-42282)
+    , range 0xA7B2 0xA7B2 1 (-42261)
+    , range 0xA7B3 0xA7B3 1 928
+    , range 0xA7B4 0xA7C2 2 1
+    , range 0xA7C4 0xA7C4 1 (-48)
+    , range 0xA7C5 0xA7C5 1 (-42307)
+    , range 0xA7C6 0xA7C6 1 (-35384)
+    , range 0xA7C7 0xA7C9 2 1
+    , range 0xA7CB 0xA7CB 1 (-42343)
+    , range 0xA7CC 0xA7CC 1 1
+    , range 0xA7D0 0xA7D0 1 1
+    , range 0xA7D6 0xA7DA 2 1
+    , range 0xA7DC 0xA7DC 1 (-42561)
+    , range 0xA7F5 0xA7F5 1 1
+    , range 0xFF21 0xFF3A 1 32
+    , range 0x00010400 0x00010427 1 40
+    , range 0x000104B0 0x000104D3 1 40
+    , range 0x00010570 0x0001057A 1 39
+    , range 0x0001057C 0x0001058A 1 39
+    , range 0x0001058C 0x00010592 1 39
+    , range 0x00010594 0x00010595 1 39
+    , range 0x00010C80 0x00010CB2 1 64
+    , range 0x00010D50 0x00010D65 1 32
+    , range 0x000118A0 0x000118BF 1 32
+    , range 0x00016E40 0x00016E5F 1 32
+    , range 0x0001E900 0x0001E921 1 34
+    ]

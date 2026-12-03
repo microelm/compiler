@@ -166,9 +166,10 @@ grammar =
     """
 File          <- Gap Header Gap Import* Declaration* (!. / {expectedDeclaration})
 Prelude       <- Gap ModuleHeader '(' Gap '..' Gap ')' Gap (PreludeImport Gap)* (!. / {unsupportedPreludeImport})
-PreludeImport <- 'import' Gap1 <Upper> {importModule} (Gap1 'exposing' Gap '(' Gap (BasicsExposure / ListExposure / OpenType) Gap ')' / {qualifiedImport}) H LineComment? (Eol / !.)
+PreludeImport <- 'import' Gap1 <Upper> {importModule} (Gap1 'exposing' Gap '(' Gap (BasicsExposure / ListExposure / CharExposure / OpenType) Gap ')' / {qualifiedImport}) H LineComment? (Eol / !.)
 BasicsExposure <- '..' {basicsImport}
 ListExposure  <- 'List' Gap ',' Gap '(' Gap '::' Gap ')' {listImport}
+CharExposure  <- 'Char' !IdentTail {charImport}
 OpenType      <- <Upper> {openType} AllConstructors
 AllConstructors <- Gap '(' Gap '..' Gap ')'
 CoreData      <- Gap 'module' Gap1 <Upper> {coreName} Gap1 'exposing' Gap '(' Gap <Upper> {coreName} AllConstructors Gap ')' Gap CustomType Gap !.
@@ -229,8 +230,8 @@ LocalParam    <- <Name> {localParam} / <'_'> !IdentTail {ignoredLocalParam} / De
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (OrOp H (LogicalOr / {expectedOperand}) {logicalOr})?
 LogicalAnd    <- Comparison (AndOp H (LogicalAnd / {expectedOperand}) {logicalAnd})?
-OrOp          <- H '||' / Gap &{pipeIndent} '||'
-AndOp         <- H '&&' / Gap &{pipeIndent} '&&'
+OrOp          <- H '||' / Gap &{logicalIndent} '||'
+AndOp         <- H '&&' / Gap &{logicalIndent} '&&'
 Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !('|' / '<') H Compared {less} / '>' !'>' H Compared {greater} ))?
 Compared      <- AppendOrCons / {expectedOperand}
 AppendOrCons  <- Sum (ConsOp Gap (AppendOrCons / {expectedListExpr}) {exprCons} / AppendOp Gap (AppendOrCons / {expectedOperand}) {append})?
@@ -462,6 +463,13 @@ parsePrelude source =
                     else
                         Err "Only List exposes List and (::)"
 
+                "charImport" ->
+                    if current == "Char" then
+                        addImport
+
+                    else
+                        Err "Only Char exposes Char by default"
+
                 "openType" ->
                     if current == value && current /= "List" && current /= "Basics" then
                         addImport
@@ -638,6 +646,9 @@ predicate lines event _ offset state =
 
         "pipeIndent" ->
             within state.pipeColumns (\base -> column > base)
+
+        "logicalIndent" ->
+            column > 0 && within state.pipeColumns (\base -> column >= base)
 
         "callArgIndent" ->
             within state.calls

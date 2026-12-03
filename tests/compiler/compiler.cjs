@@ -16,7 +16,7 @@ cons : a -> List a -> List a
 cons head tail = Cons head tail
 `;
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Bitwise', 'Elm.JsArray', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
 
 function requestCompilation(port, request, list, prelude, data) {
     return new Promise(resolve => {
@@ -497,6 +497,100 @@ codes = Char.toCode '🚀' + Char.toCode '\u{1F680}' + Char.toCode '\'' + Char.t
     assert.equal(instance.exports.escaped(), 11);
     assert.equal(instance.exports.multiline(), 10);
     assert.equal(instance.exports.codes(), 2 * 0x1F680 + 39 + 92 + 9);
+});
+
+test('the upstream Char projection preserves code units and ASCII classifications', async () => {
+    const artifact = await compile(String.raw`module Demo exposing (code, classify, surrogate, surrogatePair, wide)
+import Char as C exposing (Char, isDigit)
+
+flags : C.Char -> Int
+flags character =
+    let
+        digit = if isDigit character then 1 else 0
+        hexDigit = if C.isHexDigit character then 2 else 0
+        lower = if C.isLower character then 4 else 0
+    in
+    digit + hexDigit + lower
+
+code value = C.toCode (C.fromCode value)
+classify value = flags (C.fromCode value)
+surrogate value =
+    if String.length (String.fromChar (C.fromCode value)) == 1 then 1 else 0
+surrogatePair =
+    if String.fromChar (C.fromCode 0xD800) ++ String.fromChar (C.fromCode 0xDC00) == "\u{10000}" then 42 else 0
+wide = C.toCode (C.fromCode (4294967296 + 65))
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const wasm = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(wasm), []);
+    const { exports } = new WebAssembly.Instance(wasm);
+    assert.deepEqual(Object.keys(exports), ['code', 'classify', 'surrogate', 'surrogatePair', 'wide']);
+    for (const point of [-2147483648, -1, 0, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000, 0xffff, 0x10000, 0x1f680, 0x10ffff, 0x110000, 2147483647]) {
+        const char = point < 0 || point > 0x10ffff ? '\uFFFD' : String.fromCodePoint(point);
+        // Stock Char.toCode reads a missing low surrogate and returns NaN in JS.
+        const stockCode = point >= 0xd800 && point <= 0xdbff ? char.charCodeAt(1) : char.codePointAt(0);
+        assert.equal(exports.code(point), Number.isNaN(stockCode) ? point : stockCode, `fromCode ${point}`);
+        assert.equal(exports.surrogate(point), Number(char.length === 1), `UTF-16 width ${point}`);
+    }
+    assert.equal(exports.surrogatePair(), 42);
+    assert.equal(exports.wide(), 0xfffd);
+    for (const point of [...Array(128).keys(), 0x03c0, 0x0660, 0xff10, 0x10428]) {
+        const char = String.fromCodePoint(point);
+        const flags = Number(/[0-9]/.test(char)) + 2 * Number(/[0-9A-Fa-f]/.test(char)) + 4 * Number(/[a-z]/.test(char));
+        assert.equal(exports.classify(point), flags, `classify ${char}`);
+    }
+});
+
+test('Char.toLower matches JS Unicode casing, including expanded UTF-16 text', async () => {
+    const { exports } = await instantiate(String.raw`module Demo exposing (lowerCode, dottedI)
+import Char as C exposing (toLower)
+
+lowerCode value = C.toCode (toLower (C.fromCode value))
+dottedI =
+    let
+        lowered = C.toLower '\u{0130}'
+    in
+    if String.fromChar lowered == "i\u{0307}"
+        && String.cons lowered "!" == "i\u{0307}!"
+        && C.toLower lowered == lowered
+        && 'i' < lowered && lowered < 'j'
+        && C.fromCode 0x110000 /= lowered
+    then
+        42
+    else
+        0
+`);
+    assert.equal(exports.dottedI(), 42);
+    for (const point of [0, 0x41, 0x5a, 0x7a, 0xc9, 0x0130, 0x0178, 0x01c5, 0x03a3, 0x0416, 0x1e9e, 0x212a, 0xab70, 0x10400, 0x1e900, 0x1f680, 0x10ffff]) {
+        assert.equal(exports.lowerCode(point), String.fromCodePoint(point).toLowerCase().codePointAt(0), `lowercase U+${point.toString(16)}`);
+    }
+    if (process.versions.unicode === '16.0') {
+        for (let point = 0; point <= 0x10ffff; point++) {
+            const expected = String.fromCodePoint(point).toLowerCase().codePointAt(0);
+            const actual = exports.lowerCode(point);
+            if (actual !== expected) assert.equal(actual, expected, `lowercase U+${point.toString(16)}`);
+        }
+    }
+});
+
+test('Char requires the upstream source and keeps kernel operations private', async () => {
+    const demo = body => `module Demo exposing (answer)\nanswer = ${body}`;
+    const source = demo("Char.toCode (Char.toLower 'A')");
+    const absent = await compile(source, listCore, preludeCore, coreData.filter(module => module.name !== 'Char'));
+    assert.equal(absent.error?.stage, 'Core');
+    assert.match(absent.error.message, /Char.elm: Module source was not provided/);
+    const changed = (before, after) => coreData.map(module => module.name === 'Char'
+        ? { ...module, source: module.source.replace(before, after) }
+        : module);
+    const invalid = await compile(source, listCore, preludeCore, changed('Elm.Kernel.Char.toLower', 'Elm.Kernel.Char.toUpper'));
+    assert.equal(invalid.error?.stage, 'Core');
+    assert.match(invalid.error.message, /Char.elm: Expected the upstream Char signature and kernel binding for toLower/);
+    const pure = await compile(demo("if Char.isLower 'a' then 1 else 0"), listCore, preludeCore, changed('0x61 <= code && code <= 0x7A', '0x62 <= code && code <= 0x7A'));
+    assert.equal(pure.error, null, JSON.stringify(pure.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(pure.bytes));
+    assert.equal(instance.exports.answer(), 0);
+    const privateKernel = await compile(demo("Char.toCode (Elm.Kernel.Char.toLower 'A')"));
+    assert.match(privateKernel.error?.message, /Unknown or unexposed name: Elm.Kernel.Char.toLower/);
 });
 
 test('the upstream String helpers preserve UTF-16 slicing and keep kernels private', async () => {

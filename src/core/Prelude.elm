@@ -6,7 +6,7 @@ import List exposing (List, (::))
 import Maybe exposing (Maybe(..))
 import Result exposing (Result(..))
 import String
--- import Char exposing (Char)
+import Char exposing (Char)
 import Tuple
 -- import Debug
 -- import Platform exposing (Program)

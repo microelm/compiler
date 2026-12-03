@@ -72,6 +72,7 @@ type alias DataContext =
     , basicsQualifier : Maybe String
     , basicsKernel : Bool
     , stringKernel : Bool
+    , charKernel : Bool
     , jsArrayKernel : Bool
     , allocatorIndex : Int
     }
@@ -180,7 +181,7 @@ compileFor profile core applicationModules source =
                             |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
                     stringPartsNeeded =
-                        List.member "String" imports && List.any referencesStringParts (parsed :: libraries)
+                        List.member "String" imports && List.any (referencesCoreValues "String" stringParts) (parsed :: libraries)
 
                     listModule =
                         if not (stringPartsNeeded || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
@@ -198,11 +199,15 @@ compileFor profile core applicationModules source =
                             |> traverse
                                 (\name ->
                                     load
-                                        (if name == "String" then
-                                            readString stringPartsNeeded
+                                        (case name of
+                                            "String" ->
+                                                readString stringPartsNeeded
 
-                                         else
-                                            readPreludeData name
+                                            "Char" ->
+                                                readChar (List.any (referencesCoreValues "Char" [ "toLower" ]) (parsed :: libraries))
+
+                                            _ ->
+                                                readPreludeData name
                                         )
                                         name
                                 )
@@ -446,19 +451,19 @@ stringParts =
     [ "replace", "split", "join" ]
 
 
-referencesStringParts : Source -> Bool
-referencesStringParts source =
+referencesCoreValues : String -> List String -> Source -> Bool
+referencesCoreValues moduleName names source =
     let
         imports =
-            List.filter (\dependency -> dependency.name.text == "String") source.imports
+            List.filter (\dependency -> dependency.name.text == moduleName) source.imports
 
         qualifiers =
             List.map (.qualifier >> .text) imports
-                ++ (if List.any (\dependency -> dependency.qualifier.text == "String") source.imports then
+                ++ (if List.any (\dependency -> dependency.qualifier.text == moduleName) source.imports then
                         []
 
                     else
-                        [ "String" ]
+                        [ moduleName ]
                    )
 
         referenced =
@@ -471,7 +476,7 @@ referencesStringParts source =
                 || List.any (\item -> List.any (\selected -> selected.text == name) item.exposed) imports
                 || (List.any .all imports && Set.member name referenced && not (List.any (\definition -> definition.name.text == name) source.definitions))
     in
-    List.any needs stringParts
+    List.any needs names
 
 
 readString : Bool -> String -> Result { message : String } PreludeData
@@ -514,6 +519,49 @@ readString withListParts source =
             |> Result.andThen
                 (\bodies ->
                     Parser.parse (String.join "\n\n" ("module String exposing (..)" :: bodies))
+                        |> Result.map (\parsed -> { types = [], implementation = Just parsed })
+                        |> Result.mapError (\error -> { message = error.message })
+                )
+
+
+readChar : Bool -> String -> Result { message : String } PreludeData
+readChar withToLower source =
+    let
+        header =
+            stockHeader source
+
+        pure =
+            [ "isDigit", "isHexDigit", "isLower" ]
+
+        natives =
+            [ ( "toCode", "Char -> Int" )
+            , ( "fromCode", "Int -> Char" )
+            , ( "toLower", "Char -> Char" )
+            ]
+
+        native ( name, signature ) =
+            if not (usesKernel "Char" name source && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n") source) then
+                Err { message = "Expected the upstream Char signature and kernel binding for " ++ name }
+
+            else if name == "toLower" && not withToLower then
+                Ok Nothing
+
+            else
+                Ok (Just (name ++ " : " ++ signature ++ "\n" ++ name ++ " value = Elm.Kernel.Char." ++ name ++ " value"))
+    in
+    if List.take 3 header /= [ "module", "Char", "exposing" ] || not (List.all (\name -> List.member name header) ("Char" :: pure ++ List.map Tuple.first natives)) then
+        Err { message = "Expected the upstream Char module and its exports" }
+
+    else if not (String.contains "\ntype Char = Char -- NOTE: The compiler provides the real implementation.\n" source && String.contains "\nimport Basics exposing (Bool, Int, (&&), (||), (>=), (<=))\nimport Elm.Kernel.Char\n" source) then
+        Err { message = "Expected the upstream Char type and imports" }
+
+    else
+        Result.map2 (\bodies wrappers -> bodies ++ List.filterMap identity wrappers)
+            (traverse (stockDeclaration "Char" source) pure)
+            (traverse native natives)
+            |> Result.andThen
+                (\bodies ->
+                    Parser.parse (String.join "\n\n" ("module Char exposing (..)" :: bodies))
                         |> Result.map (\parsed -> { types = [], implementation = Just parsed })
                         |> Result.mapError (\error -> { message = error.message })
                 )
@@ -1091,10 +1139,24 @@ preludeExports basics types sources context functions =
             in
             Dict.get name context.types.variants
                 |> Maybe.map (\info -> ( owner, { functions = exportsOf owner, types = Dict.singleton name (PublicCustom info constructors) } ))
+
+        exposeSource source =
+            let
+                name =
+                    source.name.text
+
+                typeExports =
+                    if name == "Char" then
+                        Dict.singleton "Char" (PublicAlias { params = [], kind = Character, constructor = Nothing })
+
+                    else
+                        Dict.empty
+            in
+            ( name, { functions = exportsOf name, types = typeExports } )
     in
     Dict.union
         (List.filterMap expose types |> Dict.fromList)
-        (List.map (\source -> ( source.name.text, { functions = exportsOf source.name.text, types = Dict.empty } )) sources |> Dict.fromList)
+        (List.map exposeSource sources |> Dict.fromList)
 
 
 basicsFunctions : List String
@@ -1604,9 +1666,12 @@ lowerPreludeFunctions base plans =
                 allowed =
                     List.map (.name >> .text) source.customTypes ++ List.map (Tuple.first >> .text) source.tuples
 
+                charKernel =
+                    source.name.text == "Char"
+
                 context =
                     restrictTypes (if stringKernel then "List" :: allowed else allowed)
-                        { base | basicsKernel = source.name.text == "Basics", stringKernel = stringKernel }
+                        { base | basicsKernel = source.name.text == "Basics", basics = base.basics || charKernel, stringKernel = stringKernel, charKernel = charKernel }
 
                 public functions =
                     let
@@ -1726,6 +1791,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
                     , basicsQualifier = Just "Basics"
                     , basicsKernel = False
                     , stringKernel = False
+                    , charKernel = False
                     , jsArrayKernel = False
                     , allocatorIndex = allocatorIndex
                     }
@@ -4454,6 +4520,13 @@ builtinFunction context name =
             else
                 Nothing
 
+        charKernel key param kind helper =
+            if context.charKernel then
+                Just { params = [ param ], kind = kind, environment = [], invocation = DirectHelper (runtimeHelperKey context key) helper }
+
+            else
+                Nothing
+
         jsArray params kind invocation =
             if context.jsArrayKernel then
                 Just { params = params, kind = kind, environment = [], invocation = invocation }
@@ -4741,6 +4814,15 @@ builtinFunction context name =
                 (Dict.get "[]" context.constructors)
                 (Dict.get "::" context.constructors)
                 |> Maybe.andThen (DirectHelper (runtimeHelperKey context 4) >> primitive "String" Text (Custom "List" [ Character ]))
+
+        "Elm.Kernel.Char.toCode" ->
+            charKernel 31 Character Integer CustomRuntime.charToCode
+
+        "Elm.Kernel.Char.fromCode" ->
+            charKernel 32 Integer Character CustomRuntime.charFromCode
+
+        "Elm.Kernel.Char.toLower" ->
+            charKernel 33 Character Character CustomRuntime.charToLower
 
         "Char.toCode" ->
             primitive "Char" Character Integer (Direct [])
