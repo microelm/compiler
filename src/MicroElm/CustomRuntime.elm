@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringContains, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringTrimLeft, stringWhitespace, stringWords, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -1013,6 +1013,236 @@ stringStartsWith =
     }
 
 
+utf16Unit : Int -> List Instruction -> List Instruction
+utf16Unit text index =
+    [ LocalGet text ] ++ index ++ [ int 1, I64Add, int 8, I64Mul, I64Add ] ++ loadTag
+
+
+{-| ECMAScript's WhiteSpace and LineTerminator code points, all in the BMP.
+-}
+stringWhitespace : { locals : Int, body : List Instruction }
+stringWhitespace =
+    let
+        equal unit =
+            [ LocalGet 0, int unit, I64Eq, I32Or ]
+
+        range first last =
+            [ LocalGet 0, int first, I64Sub, int (last - first), I64LeU, I32Or ]
+    in
+    { locals = 0
+    , body =
+        [ LocalGet 0, int 0x0009, I64Sub, int 4, I64LeU ]
+            ++ equal 0x0020
+            ++ equal 0x00A0
+            ++ equal 0x1680
+            ++ range 0x2000 0x200A
+            ++ range 0x2028 0x2029
+            ++ equal 0x202F
+            ++ equal 0x205F
+            ++ equal 0x3000
+            ++ equal 0xFEFF
+            ++ [ I64ExtendI32U ]
+    }
+
+
+stringTrimLeft : Int -> Int -> { locals : Int, body : List Instruction }
+stringTrimLeft sliceIndex whitespaceIndex =
+    let
+        length =
+            1
+
+        start =
+            2
+    in
+    { locals = 2
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalSet length
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet start, LocalGet length, I64GeU, BrIf 1 ]
+                            ++ utf16Unit 0 [ LocalGet start ]
+                            ++ [ Call whitespaceIndex, I64Eqz, BrIf 1
+                               , LocalGet start, int 1, I64Add, LocalSet start, Br 0
+                               ]
+                        )
+                    ]
+               , LocalGet start, I64Eqz
+               , If (Type.ResultBlock Type.I64)
+                    [ LocalGet 0 ]
+                    [ LocalGet start, LocalGet length, LocalGet 0, Call sliceIndex ]
+               ]
+    }
+
+
+{-| Scan backward so we can prepend each line, including empty lines. An LF
+separates lines on its own unless it consumes the immediately preceding CR.
+-}
+stringLines : Int -> Int -> Int -> { locals : Int, body : List Instruction }
+stringLines sliceIndex nilIndex consIndex =
+    let
+        cursor =
+            1
+
+        end =
+            2
+
+        lines =
+            3
+
+        unit =
+            4
+
+        retreat =
+            [ LocalGet cursor, int 1, I64Sub, LocalSet cursor ]
+
+        prepend start =
+            start ++ [ LocalGet end, LocalGet 0, Call sliceIndex, LocalGet lines, Call consIndex ]
+
+        consumeCR =
+            [ LocalGet unit, int 10, I64Eq, LocalGet cursor, I64Eqz, I32Eqz, I32And
+            , If Type.EmptyBlock
+                (utf16Unit 0 [ LocalGet cursor, int 1, I64Sub ]
+                    ++ [ int 13, I64Eq, If Type.EmptyBlock retreat [] ]
+                )
+                []
+            ]
+    in
+    { locals = 4
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee cursor, LocalSet end, Call nilIndex, LocalSet lines
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, I64Eqz, BrIf 1 ]
+                            ++ retreat
+                            ++ utf16Unit 0 [ LocalGet cursor ]
+                            ++ [ LocalTee unit, int 10, I64Eq, LocalGet unit, int 13, I64Eq, I32Or
+                               , If Type.EmptyBlock
+                                    (prepend [ LocalGet cursor, int 1, I64Add ]
+                                        ++ [ LocalSet lines ]
+                                        ++ consumeCR
+                                        ++ [ LocalGet cursor, LocalSet end ]
+                                    )
+                                    []
+                               , Br 0
+                               ]
+                        )
+                    ]
+               ]
+            ++ prepend [ int 0 ]
+    }
+
+
+{-| Match `str.trim().split(/\s+/g)`: whitespace-only text yields one empty word.
+-}
+stringWords : Int -> Int -> Int -> Int -> { locals : Int, body : List Instruction }
+stringWords sliceIndex whitespaceIndex nilIndex consIndex =
+    let
+        cursor =
+            1
+
+        end =
+            2
+
+        nil =
+            3
+
+        words =
+            4
+
+        scanBack whitespaceRun =
+            let
+                stop =
+                    if whitespaceRun then
+                        I64Eqz
+
+                    else
+                        I32WrapI64
+            in
+            Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet cursor, I64Eqz, BrIf 1 ]
+                        ++ utf16Unit 0 [ LocalGet cursor, int 1, I64Sub ]
+                        ++ [ Call whitespaceIndex, stop, BrIf 1
+                           , LocalGet cursor, int 1, I64Sub, LocalSet cursor, Br 0
+                           ]
+                    )
+                ]
+    in
+    { locals = 4
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalSet cursor, Call nilIndex, LocalTee nil, LocalSet words
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        [ scanBack True, LocalGet cursor, I64Eqz, BrIf 1
+                        , LocalGet cursor, LocalSet end, scanBack False
+                        , LocalGet cursor, LocalGet end, LocalGet 0, Call sliceIndex
+                        , LocalGet words, Call consIndex, LocalSet words, Br 0
+                        ]
+                    ]
+               , LocalGet words, LocalGet nil, I64Eq
+               , If (Type.ResultBlock Type.I64)
+                    [ int 0, int 0, LocalGet 0, Call sliceIndex, LocalGet nil, Call consIndex ]
+                    [ LocalGet words ]
+               ]
+    }
+
+
+{-| Leave the number of matching UTF-16 units in `offset` for the candidate at `start`.
+-}
+matchStringUnits : Int -> Int -> Int -> Instruction
+matchStringUnits width start offset =
+    Block Type.EmptyBlock
+        [ int 0, LocalSet offset
+        , Loop Type.EmptyBlock
+            ([ LocalGet offset, LocalGet width, I64Eq, BrIf 1 ]
+                ++ utf16Unit 0 [ LocalGet offset ]
+                ++ utf16Unit 1 [ LocalGet start, LocalGet offset, I64Add ]
+                ++ [ I64Ne, BrIf 1, LocalGet offset, int 1, I64Add, LocalSet offset, Br 0 ]
+            )
+        ]
+
+
+stringContains : { locals : Int, body : List Instruction }
+stringContains =
+    let
+        width =
+            2
+
+        limit =
+            3
+
+        start =
+            4
+
+        offset =
+            5
+    in
+    { locals = 4
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalSet width, LocalGet 1 ]
+            ++ loadTag
+            ++ [ LocalGet width, I64Sub, LocalSet limit
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        [ LocalGet start, LocalGet limit, I64GtS, BrIf 1
+                        , matchStringUnits width start offset
+                        , LocalGet offset, LocalGet width, I64Eq, If Type.EmptyBlock [ int 1, Return ] []
+                        , LocalGet start, int 1, I64Add, LocalSet start, Br 0
+                        ]
+                    ]
+               , int 0
+               ]
+    }
+
+
 {-| Return non-overlapping match offsets in UTF-16 units, as in Elm's String.indexes.
 -}
 stringIndexes : Int -> Int -> { locals : Int, body : List Instruction }
@@ -1042,9 +1272,6 @@ stringIndexes nilIndex consIndex =
         next =
             9
 
-        unit indices =
-            indices ++ [ int 1, I64Add, int 8, I64Mul, I64Add ] ++ loadTag
-
         save =
             [ LocalGet start, LocalGet nil, Call consIndex, LocalSet next
             , LocalGet tail, LocalGet nil, I64Eq
@@ -1062,15 +1289,8 @@ stringIndexes nilIndex consIndex =
             ++ [ LocalGet width, I64Sub, LocalSet limit
                , Block Type.EmptyBlock
                     [ Loop Type.EmptyBlock
-                        [ LocalGet start, LocalGet limit, I64GtS, BrIf 1, int 0, LocalSet offset
-                        , Block Type.EmptyBlock
-                            [ Loop Type.EmptyBlock
-                                ([ LocalGet offset, LocalGet width, I64Eq, BrIf 1 ]
-                                    ++ unit [ LocalGet 0, LocalGet offset ]
-                                    ++ unit [ LocalGet 1, LocalGet start, LocalGet offset, I64Add ]
-                                    ++ [ I64Ne, BrIf 1, LocalGet offset, int 1, I64Add, LocalSet offset, Br 0 ]
-                                )
-                            ]
+                        [ LocalGet start, LocalGet limit, I64GtS, BrIf 1
+                        , matchStringUnits width start offset
                         , LocalGet start, LocalGet offset, LocalGet width, I64Eq
                         , If (Type.ResultBlock Type.I64) save [ int 1 ]
                         , I64Add, LocalSet start, Br 0

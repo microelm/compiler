@@ -1608,6 +1608,109 @@ answer = if ${replace} "a" "b" "a" == "b" then 42 else 0
     }
 });
 
+test('String.trimLeft, String.words, and String.lines match the upstream JS kernels', async () => {
+    const artifact = await compileBootstrap(`module Demo exposing (run)
+
+pack value = [modBy 256 value, modBy 256 (value // 256), value // 65536]
+
+encode text = pack (String.length text) ++ List.concatMap (Char.toCode >> pack) (String.toList text)
+
+run : String -> List Int
+run source =
+    let
+        lines = String.lines source
+        words = String.words source
+    in
+    pack (List.length lines) ++ pack (List.length words)
+        ++ List.concatMap encode (String.trimLeft source :: (lines ++ words))
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance, module } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    const wasm = instance.exports;
+    const spaces = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+    const notSpaces = '\0\u0085\u180e\u200b\u2060';
+    const pack = value => [value & 255, (value >>> 8) & 255, value >>> 16];
+    const encode = text => [...pack(text.length), ...Array.from(text).flatMap(char => pack(char.codePointAt(0)))];
+    for (const source of [
+        '', spaces, '\r', '\n', '\r\n', '\r\r\n\n', '\n\r', '🚀\r\né\rx\ny\r\n',
+        spaces + '🚀a' + spaces + 'β' + spaces, notSpaces + ' x ',
+        '\ud83d\t\ude80\r\n', '🚀\r\n\rword\n'.repeat(32),
+    ]) {
+        const lines = source.split(/\r\n|\r|\n/g);
+        const words = source.trim().split(/\s+/g);
+        const trimmed = source.replace(/^\s+/, '');
+        writeBootstrapInput(wasm, source);
+        assert.equal(wasm.run(), 0);
+        assert.deepEqual(readBootstrapResult(wasm), [
+            ...pack(lines.length), ...pack(words.length), ...[trimmed, ...lines, ...words].flatMap(encode),
+        ], JSON.stringify(source.slice(0, 40)));
+    }
+});
+
+test('String.contains is case-sensitive and searches literal UTF-16 units', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+answer =
+    let
+        high = String.slice 0 1 "🚀"
+        low = String.slice 1 2 "🚀"
+    in
+    if String.contains "" ""
+        && String.contains "" "rocket"
+        && String.contains "aab" "aaab"
+        && String.contains "🚀" "a🚀b"
+        && String.contains high "a🚀b"
+        && String.contains (low ++ "b") "a🚀b"
+        && String.contains "." "a.b"
+        && not (String.contains "." "abc")
+        && not (String.contains "🚀" low)
+        && not (String.contains "Rocket" "rocket")
+        && not (String.contains "é" "")
+    then 42 else 0
+`);
+    assert.equal(exports.answer(), 42);
+});
+
+test('String whitespace and search projection checks upstream bindings and loads List lazily', async () => {
+    const noList = preludeCore.replace('import List exposing', '-- import List exposing');
+    const noListSource = `module Demo exposing (answer)
+answer = if String.contains "x" (String.trimLeft "  x") then 42 else 0`;
+    for (const prelude of [preludeCore, noList]) {
+        const artifact = await compile(noListSource, '', prelude);
+        assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+        const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+        assert.equal(instance.exports.answer(), 42);
+    }
+
+    const listSource = (exposing, call) => `module Demo exposing (answer)
+import String as Text exposing (${exposing})
+ignore : a -> Int
+ignore value = 42
+answer = ignore (${call} "text")`;
+    for (const source of [listSource('lines', 'Text.lines'), listSource('..', 'words')]) {
+        const present = await compile(source);
+        assert.equal(present.error, null, JSON.stringify(present.error));
+        const { instance } = await WebAssembly.instantiate(Uint8Array.from(present.bytes));
+        assert.equal(instance.exports.answer(), 42);
+        const missing = await compile(source, listCore, noList);
+        assert.match(missing.error?.message, /require a List import in Prelude\.elm/);
+    }
+
+    for (const name of ['trimLeft', 'contains', 'lines', 'words']) {
+        const kernel = `Elm.Kernel.String.${name}`;
+        const app = await compile(`module String exposing (answer)\nanswer = ${kernel} "text"`);
+        assert.equal(app.error?.stage, 'Compile');
+        assert.equal(app.error.message, `answer: Unknown or unexposed name: ${kernel}`);
+        const changed = coreData.map(item => item.name === 'String'
+            ? { ...item, source: item.source.replace(kernel, `${kernel}Changed`) }
+            : item);
+        const invalid = await compile(listSource('..', 'lines'), listCore, preludeCore, changed);
+        assert.equal(invalid.error?.stage, 'Core');
+        assert.equal(invalid.error.message, `String.elm: Expected the upstream String kernel binding for ${name}`);
+    }
+});
+
 test('extensible record reads work across different field offsets and preserve extra fields', async () => {
     const source = `module Demo exposing (answer)
 

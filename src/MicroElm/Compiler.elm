@@ -181,11 +181,11 @@ compileFor profile core applicationModules source =
                             |> Result.fromMaybe (coreError name "Module source was not provided")
                             |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
-                    stringPartsNeeded =
-                        List.member "String" imports && List.any (referencesCoreValues "String" stringParts) (parsed :: libraries)
+                    stringListNeeded =
+                        List.member "String" imports && List.any (referencesCoreValues "String" stringListValues) (parsed :: libraries)
 
                     listModule =
-                        if not (stringPartsNeeded || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
+                        if not (stringListNeeded || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
@@ -202,7 +202,7 @@ compileFor profile core applicationModules source =
                                     load
                                         (case name of
                                             "String" ->
-                                                readString stringPartsNeeded
+                                                readString stringListNeeded
 
                                             "Char" ->
                                                 readChar (List.any (referencesCoreValues "Char" [ "toLower" ]) (parsed :: libraries))
@@ -465,9 +465,21 @@ readJsArray source =
             |> Result.andThen (projectedModule >> parseSource >> Result.mapError (.message >> coreError "Elm.JsArray"))
 
 
-stringParts : List String
-stringParts =
+stringListBodies : List String
+stringListBodies =
     [ "replace", "split", "join" ]
+
+
+stringListKernels : List ( String, String, String )
+stringListKernels =
+    [ ( "lines", "String -> List String", "text" )
+    , ( "words", "String -> List String", "text" )
+    ]
+
+
+stringListValues : List String
+stringListValues =
+    stringListBodies ++ List.map (\( name, _, _ ) -> name) stringListKernels
 
 
 referencesCoreValues : String -> List String -> Source -> Bool
@@ -499,15 +511,15 @@ referencesCoreValues moduleName names source =
 
 
 readString : Bool -> String -> Result { message : String } PreludeData
-readString withListParts source =
+readString withList source =
     let
         header =
             stockHeader source
 
         pure =
             [ "dropLeft", "fromChar", "isEmpty" ]
-                ++ (if withListParts then
-                        stringParts
+                ++ (if withList then
+                        stringListBodies
 
                     else
                         []
@@ -518,7 +530,15 @@ readString withListParts source =
             , ( "startsWith", "String -> String -> Bool", "prefix text" )
             , ( "cons", "Char -> String -> String", "char text" )
             , ( "length", "String -> Int", "text" )
+            , ( "trimLeft", "String -> String", "text" )
+            , ( "contains", "String -> String -> Bool", "needle text" )
             ]
+                ++ (if withList then
+                        stringListKernels
+
+                    else
+                        []
+                   )
 
         native ( name, signature, args ) =
             if usesKernel "String" name source && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n") source then
@@ -2877,7 +2897,7 @@ linkDirectHelper context target value =
         link key arity helper =
             { value
                 | lifted =
-                    indexedFunction key arity { kind = target.kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] } :: value.lifted
+                    runtimeFunction key arity target.kind helper :: value.lifted
             }
     in
     case target.invocation of
@@ -4581,6 +4601,23 @@ builtinFunction context name =
         stringList =
             Custom "List" [ Text ]
 
+        slice =
+            runtimeHelperKey context 8
+
+        whitespace =
+            runtimeHelperKey context 35
+
+        stringSliceHelper key helper dependencies =
+            LinkedHelper (runtimeHelperKey context key) helper
+                (runtimeFunction slice 3 Text (CustomRuntime.vectorSlice context.allocatorIndex) :: dependencies)
+
+        stringWhitespaceHelper key helper =
+            stringSliceHelper key helper [ runtimeFunction whitespace 1 Boolean CustomRuntime.stringWhitespace ]
+
+        stringChunks helper =
+            Maybe.map2 (\nil cons -> helper nil.index cons.index) (Dict.get "[]" context.constructors) (Dict.get "::" context.constructors)
+                |> Maybe.andThen (stringKernel [ Text ] stringList)
+
         element =
             Parameter "a"
 
@@ -4860,6 +4897,19 @@ builtinFunction context name =
         "Elm.Kernel.String.length" ->
             stringKernel [ Text ] Integer (Direct CustomRuntime.loadTag)
 
+        "Elm.Kernel.String.trimLeft" ->
+            stringKernel [ Text ] Text
+                (stringWhitespaceHelper 36 (CustomRuntime.stringTrimLeft slice whitespace))
+
+        "Elm.Kernel.String.lines" ->
+            stringChunks (\nil cons -> stringSliceHelper 37 (CustomRuntime.stringLines slice nil cons) [])
+
+        "Elm.Kernel.String.words" ->
+            stringChunks (\nil cons -> stringWhitespaceHelper 38 (CustomRuntime.stringWords slice whitespace nil cons))
+
+        "Elm.Kernel.String.contains" ->
+            stringKernel [ Text, Text ] Boolean (DirectHelper (runtimeHelperKey context 39) CustomRuntime.stringContains)
+
         "Elm.Kernel.String.split" ->
             Maybe.map2 (stringSplitHelper context) (Dict.get "[]" context.constructors) (Dict.get "::" context.constructors)
                 |> Maybe.andThen (stringKernel [ Text, Text ] stringList)
@@ -4928,14 +4978,16 @@ stringSplitHelper context nil cons =
 
         indexes =
             runtimeHelperKey context 27
-
-        dependency key arity kind helper =
-            indexedFunction key arity { kind = kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] }
     in
     LinkedHelper (runtimeHelperKey context 28) (CustomRuntime.stringSplit slice indexes nil.index nil.tag cons.index)
-        [ dependency slice 3 Text (CustomRuntime.vectorSlice context.allocatorIndex)
-        , dependency indexes 2 (Custom "List" [ Integer ]) (CustomRuntime.stringIndexes nil.index cons.index)
+        [ runtimeFunction slice 3 Text (CustomRuntime.vectorSlice context.allocatorIndex)
+        , runtimeFunction indexes 2 (Custom "List" [ Integer ]) (CustomRuntime.stringIndexes nil.index cons.index)
         ]
+
+
+runtimeFunction : Int -> Int -> Kind -> { locals : Int, body : List Instruction } -> IndexedFunction
+runtimeFunction key arity kind helper =
+    indexedFunction key arity { kind = kind, code = helper.body, localLimit = arity + helper.locals, lifted = [] }
 
 
 coreCompare : DataContext -> Maybe CallTarget
