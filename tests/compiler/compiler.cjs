@@ -918,6 +918,18 @@ lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
     assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
 });
 
+test('named functions can discard multiple arguments with wildcard parameters', async () => {
+    const { metadata, exports } = await instantiate(`module Demo exposing (answer)
+answer _ value _ =
+    let
+        keep _ x _ = x
+    in
+    keep 1 value 2
+`);
+    assert.deepEqual(metadata, [{ name: 'answer', parameters: ['_', 'value', '_'] }]);
+    assert.equal(exports.answer(1, 42, 2), 42);
+});
+
 test('structural equality checks constructor tags and nested record payloads', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

@@ -1836,7 +1836,12 @@ selectExports functions source =
             case Dict.get name.text functions of
                 Just function ->
                     if function.signature == integerSignature (List.length function.definition.params) then
-                        Ok ( function.index, { name = name.text, parameters = List.map .text function.definition.params } )
+                        Ok
+                            ( function.index
+                            , { name = name.text
+                              , parameters = List.map (\param -> if String.startsWith "$ignore" param.text then "_" else param.text) function.definition.params
+                              }
+                            )
 
                     else
                         Err (at name.span ("Export " ++ name.text ++ " must take and return only Int values"))

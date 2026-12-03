@@ -176,7 +176,7 @@ Variant       <- (<ConstructorName> {variantName} / {expectedVariant}) (H1 TypeA
 Signature     <- <Name> {name} Gap ':' Gap TopType (Gap '->' Gap TopType)* {signature}
 TopType       <- (TypeExpr / {expectedSignatureType}) {topType}
 Definition    <- <Name> {name} (H1 Parameter)* Gap '=' {bodyStart} Gap (&{bodyIndent} / {expectedBodyIndent}) (Expr / {expectedBody}) {definition}
-Parameter     <- <Name> {param} / Destructured {patternParam}
+Parameter     <- <Name> {param} / <'_'> !IdentTail {ignoredParam} / Destructured {patternParam}
 Destructured  <- {patternArgumentStart} ('(' Gap Pattern Gap PatternTuple? ')' / RecordPattern)
 Expr          <- Case / If / Let / Lambda / Pipe
 Pipe          <- {pipeStart} LogicalOr (RightPipe / LeftPipes)? {pipeEnd}
@@ -214,7 +214,7 @@ RecordType    <- <'{'> {recordTypeStart} Gap (TypeField (',' Gap TypeField)*)? '
 TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
 LocalBinding  <- (<Name> {localName} (H1 LocalParam)* / Destructured {localPattern} / {expectedBinding}) H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
-LocalParam    <- <Name> {localParam} / Destructured {localParamPattern}
+LocalParam    <- <Name> {localParam} / <'_'> !IdentTail {ignoredLocalParam} / Destructured {localParamPattern}
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (OrOp H (LogicalOr / {expectedOperand}) {logicalOr})?
 LogicalAnd    <- Comparison (AndOp H (LogicalAnd / {expectedOperand}) {logicalAnd})?
@@ -864,6 +864,9 @@ action source lines event value offset state =
         "param" ->
             Ok { state | params = named :: state.params }
 
+        "ignoredParam" ->
+            Ok { state | params = { name = hiddenName "$ignore" token, pattern = Nothing } :: state.params }
+
         "patternArgumentStart" ->
             Ok { state | patternArguments = offset :: state.patternArguments }
 
@@ -1269,6 +1272,9 @@ action source lines event value offset state =
 
         "localParam" ->
             addLocalParam named state
+
+        "ignoredLocalParam" ->
+            addLocalParam { name = hiddenName "$ignore" token, pattern = Nothing } state
 
         "localParamPattern" ->
             patterned addLocalParam
