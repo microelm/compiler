@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -89,10 +89,8 @@ construct allocatorIndex index { tag, arity } =
     }
 
 
-{-| A string stores its UTF-16 length followed by the code units in value slots.
--}
-stringLiteral : Int -> Int -> String -> List Instruction
-stringLiteral allocatorIndex slot value =
+utf16Units : String -> List Int
+utf16Units value =
     let
         units char =
             let
@@ -109,8 +107,17 @@ stringLiteral allocatorIndex slot value =
                 in
                 [ 0xD800 + supplementary // 1024, 0xDC00 + modBy 1024 supplementary ]
 
+    in
+    String.toList value |> List.concatMap units
+
+
+{-| A string stores its UTF-16 length followed by the code units in value slots.
+-}
+stringLiteral : Int -> Int -> String -> List Instruction
+stringLiteral allocatorIndex slot value =
+    let
         words =
-            String.toList value |> List.concatMap units
+            utf16Units value
 
         length =
             List.length words
@@ -121,6 +128,16 @@ stringLiteral allocatorIndex slot value =
     [ int (8 * (length + 1)), Call allocatorIndex, LocalTee slot, I32WrapI64, int length, storeTag ]
         ++ List.concat (List.indexedMap store words)
         ++ [ LocalGet slot ]
+
+
+stringPattern : List Instruction -> String -> List (List Instruction)
+stringPattern read value =
+    let
+        units =
+            utf16Units value
+    in
+    (read ++ loadTag ++ [ int (List.length units), I64Eq ])
+        :: List.indexedMap (\index unit -> read ++ loadField index ++ [ int unit, I64Eq ]) units
 
 
 {-| Consume two string pointers and allocate a string with both UTF-16 payloads.

@@ -81,6 +81,9 @@ bindingNames binding =
                 CharPattern _ _ ->
                     []
 
+                TextPattern _ _ ->
+                    []
+
                 BoolPattern _ _ ->
                     []
 
@@ -203,6 +206,9 @@ bindPattern pattern bound =
             bound
 
         CharPattern _ _ ->
+            bound
+
+        TextPattern _ _ ->
             bound
 
         BoolPattern _ _ ->

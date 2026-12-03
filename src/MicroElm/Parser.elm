@@ -100,6 +100,7 @@ type Pattern
     | RecordPattern Span (List Name)
     | IntPattern Span Int
     | CharPattern Span Char
+    | TextPattern Span String
     | BoolPattern Span Bool
     | Ignore Span
 
@@ -123,6 +124,9 @@ patternSpan pattern =
             span
 
         CharPattern span _ ->
+            span
+
+        TextPattern span _ ->
             span
 
         BoolPattern span _ ->
@@ -200,13 +204,13 @@ CaseArm       <- {armStart} (Pattern / {expectedPattern}) H ('->' / {expectedArm
 Pattern       <- ConsPattern (H1 'as' !IdentTail (H1 <Name> {patternAlias} / {expectedPatternAlias}))?
 ConsPattern   <- ConstructorPattern (H '::' H (ConsPattern / {expectedListPattern}) {patternCons})?
 ConstructorPattern <- <ConstructorRef> {patternStart} (H1 PatternAtom {patternField})* {patternEnd} / PatternAtom
-PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / CharacterToken {patternCharacter} / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
+PatternAtom   <- '(' Gap Pattern Gap PatternTuple? ')' / ListPattern / RecordPattern / TextToken {patternText} / CharacterToken {patternCharacter} / <'-'? IntegerDigits> {patternInteger} / <BooleanLiteral> {patternBoolean} / <ConstructorRef> {patternLeaf} / <Name> {patternBind} / <'_'> !IdentTail {patternIgnore}
 PatternTuple  <- ',' Gap (Pattern / {expectedTuplePattern}) Gap (',' Gap (Pattern / {expectedTuplePattern}) Gap {patternTriple} / {patternPair}) TupleEnd
 ListPattern   <- <'[' Gap ']'> {emptyPatternList} / '[' Gap (ListPatternItems / {expectedListPattern}) ']'
 ListPatternItems <- Pattern Gap (',' Gap (ListPatternItems / {expectedListPattern}) / {patternListEnd}) {patternCons}
 RecordPattern <- <'{'> {recordPatternStart} Gap RecordPatField (',' Gap RecordPatField)* '}' {recordPatternEnd}
 RecordPatField <- <Name> {recordPatternField} Gap
-PatternHead   <- BooleanLiteral / ConstructorRef / Name / '_' / '(' / '[' / '{' / "'" / '-' / [0-9]
+PatternHead   <- BooleanLiteral / ConstructorRef / Name / '_' / '(' / '[' / '{' / '"' / "'" / '-' / [0-9]
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
 Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
@@ -229,7 +233,9 @@ OrOp          <- H '||' / Gap &{pipeIndent} '||'
 AndOp         <- H '&&' / Gap &{pipeIndent} '&&'
 Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !('|' / '<') H Compared {less} / '>' !'>' H Compared {greater} ))?
 Compared      <- AppendOrCons / {expectedOperand}
-AppendOrCons  <- Sum (H ('::' H (AppendOrCons / {expectedListExpr}) {exprCons} / '++' H (AppendOrCons / {expectedOperand}) {append}))?
+AppendOrCons  <- Sum (ConsOp Gap (AppendOrCons / {expectedListExpr}) {exprCons} / AppendOp Gap (AppendOrCons / {expectedOperand}) {append})?
+ConsOp        <- H '::' / Gap &{pipeIndent} '::'
+AppendOp      <- H '++' / Gap &{pipeIndent} '++'
 Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
 Product       <- Composition (H ('*' H (Composition / {expectedOperand}) {multiply} / '//' H (Composition / {expectedOperand}) {divide} / '/' ![=/] H (Composition / {expectedOperand}) {floatDivide}))*
 Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOperand}) {composeBackward})+)?
@@ -249,7 +255,8 @@ FieldSuffix   <- '.' <Name> {fieldAccess}
 Primary       <- <OperatorRef> {reference} / Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 BooleanLiteral <- ('True' / 'False') !IdentTail
 TripleQuote   <- '\"\"\"'
-TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'> {string} / &'"' {invalidString}
+TextLiteral   <- <TripleQuote (Escape / !(TripleQuote / '\\\\') .)* TripleQuote> {multilineString} / TextToken {string} / &'"' {invalidString}
+TextToken     <- !TripleQuote <'"' (Escape / !('"' / '\\\\' / Eol) .)* '"'>
 CharacterLiteral <- CharacterToken {character} / &"'" {invalidChar}
 CharacterToken <- <"'" (Escape / !("'" / '\\\\' / Eol) .)* "'">
 Escape        <- '\\\\' !Eol .
@@ -414,7 +421,7 @@ rulesFrom : String -> Result Peg.Error Peg.Grammar
 rulesFrom entry =
     rules
         |> Result.map
-            (\parsed -> List.filter (Tuple.first >> (==) entry) parsed ++ List.filter (Tuple.first >> (/=) entry) parsed)
+            (\parsed -> List.filter (\rule -> Tuple.first rule == entry) parsed ++ List.filter (\rule -> Tuple.first rule /= entry) parsed)
 
 
 parsePrelude : String -> Result Peg.Error (List String)
@@ -1053,6 +1060,9 @@ action source lines event value offset state =
 
         "patternCharacter" ->
             parseCharacter value |> Result.map (\char -> { state | patterns = CharPattern token char :: state.patterns })
+
+        "patternText" ->
+            decodeLiteral 1 value |> Result.map (\chars -> { state | patterns = TextPattern token (String.fromList chars) :: state.patterns })
 
         "invalidString" ->
             Err "Unterminated string literal"
@@ -1817,7 +1827,7 @@ finishTuple arity offset spanOf build stack store state =
                     { text = "(" ++ String.repeat (arity - 1) "," ++ ")", span = span }
 
                 tuples =
-                    if List.any (Tuple.second >> (==) arity) state.tuples then
+                    if List.any (\tuple -> Tuple.second tuple == arity) state.tuples then
                         state.tuples
 
                     else

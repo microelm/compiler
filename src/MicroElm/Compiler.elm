@@ -204,7 +204,7 @@ compileWithModules core applicationModules source =
                         else
                             Ok False
                     bitwise =
-                        if List.any (.imports >> List.any (.name >> .text >> (==) "Bitwise")) (parsed :: libraries) then
+                        if List.any (.imports >> List.any (\dependency -> dependency.name.text == "Bitwise")) (parsed :: libraries) then
                             load readBitwise "Bitwise"
 
                         else
@@ -240,7 +240,7 @@ readList hasMaybe source =
                 listHelpers
 
             else
-                List.filter ((/=) "head") listHelpers
+                List.filter (\helper -> helper /= "head") listHelpers
     in
     if not (String.contains "\nimport Elm.Kernel.List\n" source) then
         -- Continue accepting an explicit trusted list implementation supplied by the caller.
@@ -336,7 +336,7 @@ referencesBasics symbol source =
                 |> Maybe.withDefault "Basics"
 
         implicit =
-            not (List.any (.name >> .text >> (==) symbol) source.definitions)
+            not (List.any (\definition -> definition.name.text == symbol) source.definitions)
 
         needs name =
             name.text == qualifier ++ "." ++ symbol || (implicit && name.text == symbol)
@@ -421,11 +421,11 @@ referencesStringParts : Source -> Bool
 referencesStringParts source =
     let
         imports =
-            List.filter (.name >> .text >> (==) "String") source.imports
+            List.filter (\dependency -> dependency.name.text == "String") source.imports
 
         qualifiers =
             List.map (.qualifier >> .text) imports
-                ++ (if List.any (.qualifier >> .text >> (==) "String") source.imports then
+                ++ (if List.any (\dependency -> dependency.qualifier.text == "String") source.imports then
                         []
 
                     else
@@ -439,8 +439,8 @@ referencesStringParts source =
 
         needs name =
             List.any (\qualifier -> Set.member (qualifier ++ "." ++ name) referenced) qualifiers
-                || List.any (\item -> List.any (.text >> (==) name) item.exposed) imports
-                || (List.any .all imports && Set.member name referenced && not (List.any (.name >> .text >> (==) name) source.definitions))
+                || List.any (\item -> List.any (\selected -> selected.text == name) item.exposed) imports
+                || (List.any .all imports && Set.member name referenced && not (List.any (\definition -> definition.name.text == name) source.definitions))
     in
     List.any needs stringParts
 
@@ -481,7 +481,7 @@ readString withListParts source =
         Err { message = "Expected the upstream String.indexes export and kernel binding" }
 
     else
-        Result.map2 (++) (traverse (stockDeclaration "String" source) pure) (traverse native natives)
+        Result.map2 List.append (traverse (stockDeclaration "String" source) pure) (traverse native natives)
             |> Result.andThen
                 (\bodies ->
                     Parser.parse (String.join "\n\n" ("module String exposing (..)" :: bodies))
@@ -851,7 +851,7 @@ lower source libraries listModule importedData basics bitwise =
 
             listImports =
                 if Maybe.map Tuple.first listModule == Just True then
-                    List.filter (.name >> .text >> (==) "Maybe") coreTypes
+                    List.filter (\decl -> decl.name.text == "Maybe") coreTypes
 
                 else
                     []
@@ -1085,7 +1085,7 @@ moduleDataScope base latest modules source =
                     item.qualifier.text ++ "."
 
                 qualify name binding scope =
-                    bindType (prefix ++ name) ((++) prefix) binding scope
+                    bindType (prefix ++ name) (\key -> prefix ++ key) binding scope
 
                 expose selection scope =
                     let
@@ -1681,7 +1681,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
             collectConstructors { variants = Dict.singleton decl.name.text info, aliases = Dict.empty, pendingAliases = Dict.empty } info decl
                 |> Result.mapError (.message >> coreError decl.name.text)
     in
-    Result.map2 (++) (traverse collectCore coreTypes) (traverse (\decl -> collectConstructors context (typeInfo "" decl) decl) tuples)
+    Result.map2 List.append (traverse collectCore coreTypes) (traverse (\decl -> collectConstructors context (typeInfo "" decl) decl) tuples)
         |> Result.andThen (List.concat >> unique "constructor")
         |> Result.map
             (\constructors ->
@@ -2598,7 +2598,7 @@ lowerCall expected functions scope name args target =
                             initial =
                                 specialize Dict.empty
                         in
-                        if List.any ((/=) Unresolved) (Dict.values initial) then
+                        if List.any (\kind -> kind /= Unresolved) (Dict.values initial) then
                             check initial |> Result.mapError (always original)
 
                         else
@@ -3338,8 +3338,11 @@ lowerCase functions scope span subject arms =
                     Character ->
                         lowerBranches value
 
+                    Text ->
+                        lowerBranches value
+
                     _ ->
-                        Err (at subject.span ("Case expects a custom type, Int, Bool, or Char, got " ++ Kind.text value.kind))
+                        Err (at subject.span ("Case expects a custom type, Int, Bool, Char, or String, got " ++ Kind.text value.kind))
             )
 
 
@@ -3397,6 +3400,9 @@ resolveArms dataContext kind span arms =
 
                          else if kind == Character then
                             "Missing case branches: add a fallback for other characters"
+
+                         else if kind == Text then
+                            "Missing case branches: add a fallback for other strings"
 
                          else if kind == Boolean then
                             "Missing case branches: "
@@ -3484,6 +3490,9 @@ resolvePattern dataContext kind pattern =
         Parser.CharPattern span char ->
             unifyKind span Character kind |> Result.map (always (Number (Char.toCode char)))
 
+        Parser.TextPattern span value ->
+            unifyKind span Text kind |> Result.map (always (Chars value))
+
         Parser.BoolPattern span value ->
             unifyKind span Boolean kind
                 |> Result.map
@@ -3570,6 +3579,9 @@ planPattern access pattern plan =
 
         Number number ->
             { plan | checks = (access ++ [ CustomRuntime.int number, Wasm.I64Eq ]) :: plan.checks }
+
+        Chars value ->
+            { plan | checks = CustomRuntime.stringPattern access value ++ plan.checks }
 
         Flag flag ->
             planPattern access (Number flag) plan

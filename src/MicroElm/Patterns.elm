@@ -11,6 +11,7 @@ type Pattern
     | Alias Pattern Name Kind
     | Fields (List ( Int, Name, Kind ))
     | Number Int
+    | Chars String
     | Flag Int
     | Match Int (List Pattern)
 
@@ -61,26 +62,48 @@ search constructors kinds rows candidate =
                         (constructor.fields ++ otherKinds)
                         (List.filterMap (specialize constructor) rows)
                         (fields ++ rest)
+
+                literal matches =
+                    let
+                        matching row =
+                            case row of
+                                previous :: tail ->
+                                    if matches previous then
+                                        Just tail
+
+                                    else
+                                        defaultRow row
+
+                                [] ->
+                                    Nothing
+                    in
+                    search constructors otherKinds (List.filterMap matching rows) rest
             in
             case first of
                 Match tag fields ->
                     List.any (\constructor -> constructor.tag == tag && descend constructor fields) available
 
                 Number number ->
-                    let
-                        matching row =
-                            case row of
-                                Number previous :: tail ->
-                                    if previous == number then
-                                        Just tail
-
-                                    else
-                                        Nothing
+                    literal
+                        (\previous ->
+                            case previous of
+                                Number value ->
+                                    value == number
 
                                 _ ->
-                                    defaultRow row
-                    in
-                    search constructors otherKinds (List.filterMap matching rows) rest
+                                    False
+                        )
+
+                Chars string ->
+                    literal
+                        (\previous ->
+                            case previous of
+                                Chars value ->
+                                    value == string
+
+                                _ ->
+                                    False
+                        )
 
                 _ ->
                     let
@@ -116,6 +139,9 @@ defaultRow row =
         Number _ :: _ ->
             Nothing
 
+        Chars _ :: _ ->
+            Nothing
+
         _ :: rest ->
             Just rest
 
@@ -134,6 +160,9 @@ specialize constructor row =
                 Nothing
 
         Number _ :: _ ->
+            Nothing
+
+        Chars _ :: _ ->
             Nothing
 
         _ :: rest ->

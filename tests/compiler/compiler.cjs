@@ -918,6 +918,25 @@ lastField n = if (1, "same", n) > (1, "same", 3) then 1 else 0
     assert.deepEqual([3, 4].map(exports.lastField), [0, 1]);
 });
 
+test('string patterns compare UTF-16 content with a fallback and nested coverage', async () => {
+    const { exports } = await instantiate(String.raw`module Demo exposing (answer)
+answer n =
+    let
+        values =
+            (if n < 0 then "🚀\n" else "🚀")
+                :: []
+                ++ ["tail"]
+    in
+    case values of
+        "🚀\n" :: _ -> 42
+        "🚀" :: _ -> 41
+        _ -> 0
+`);
+    assert.deepEqual([-1, 0].map(exports.answer), [42, 41]);
+    const { error } = await compile('module Demo exposing (answer)\nanswer =\n    case "abc" of\n        "abc" -> 1\n        "abc" -> 2\n        _ -> 3');
+    assert.match(error?.message, /Duplicate case branch/);
+});
+
 test('Char patterns match escaped and supplementary characters inside constructors', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 answer n =
