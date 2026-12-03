@@ -43,7 +43,7 @@ test-wasm:
 test-compiler:
 	@tmp=$$(mktemp -d)
 	trap 'rm -rf "$$tmp"' EXIT
-	$(ELM) make $(SRC)/MicroElm/Workbench.elm tests/compiler/PegChecks.elm --optimize --output="$$tmp/compiler.js"
+	$(ELM) make $(SRC)/MicroElm/Workbench.elm tests/compiler/PegChecks.elm tests/compiler/BootstrapChecks.elm --optimize --output="$$tmp/compiler.js"
 	node tests/compiler/compiler.cjs "$$tmp/compiler.js"
 	node tests/compiler/highlight.mjs
 

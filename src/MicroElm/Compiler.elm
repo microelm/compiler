@@ -532,7 +532,7 @@ readPreludeData name source =
                     [ "map", "withDefault" ]
 
                 "Result" ->
-                    [ "map", "andThen", "mapError" ]
+                    [ "map", "andThen", "mapError", "withDefault" ]
 
                 "Tuple" ->
                     [ "first", "mapBoth", "mapFirst", "mapSecond", "pair", "second" ]

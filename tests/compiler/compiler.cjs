@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { Elm } = require(path.resolve(process.argv[2]));
+const { encodeRequest, decodeResponse } = require('../../tools/bootstrap-protocol.cjs');
 
 const read = file => fs.readFileSync(path.join(__dirname, '../../src/examples', file), 'utf8');
 
@@ -56,6 +57,34 @@ async function instantiate(source, core) {
     const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
     return { metadata: artifact.exports, exports: instance.exports };
 }
+
+test('bootstrap compiler request framing matches the stock Workbench oracle', async () => {
+    const modules = [{ name: 'List', source: listCore }, ...coreData];
+    const core = { prelude: preludeCore, modules };
+    const libraries = [{ name: 'Token', source: 'module Token exposing (word)\nword : String\nword = "🚀"' }];
+    const adapt = wire => new Promise(resolve => Elm.BootstrapChecks.init({ flags: wire }).ports.bootstrapReport.subscribe(resolve));
+    const source = 'module Demo exposing (answer)\nimport Token\nanswer = if Token.word == "🚀" then 42 else 0';
+    const wire = encodeRequest(core, libraries, source);
+    const actual = decodeResponse(Uint8Array.from(await adapt(wire)));
+    const expected = await compile(source, listCore, preludeCore, coreData, libraries);
+    assert.equal(expected.error, null);
+    assert.deepEqual(actual, { bytes: Uint8Array.from(expected.bytes), error: null });
+
+    const bad = 'module Demo exposing (answer)\nanswer = String.length "🚀" +';
+    const problem = decodeResponse(Uint8Array.from(await adapt(encodeRequest(core, [], bad))));
+    assert.deepEqual(problem.error, (await compile(bad)).error);
+    const missing = { ...core, modules: [] };
+    const missingTrusted = decodeResponse(Uint8Array.from(await adapt(encodeRequest(missing, [], source.replace('import Token\n', '').replace('Token.word', '"🚀"')))));
+    assert.equal(missingTrusted.error.stage, 'Core');
+    assert.equal(missingTrusted.error.offset, null);
+    assert.equal(missingTrusted.error.endOffset, null);
+
+    for (const malformed of ['', '2:', ':', '1:999999999999:', wire.slice(0, -1), wire + 'x']) {
+        const invalid = Uint8Array.from(await adapt(malformed));
+        assert.deepEqual(invalid, Uint8Array.of(2));
+        assert.throws(() => decodeResponse(invalid), /Invalid bootstrap request/);
+    }
+});
 
 test('workbench examples compile and export directly callable Wasm functions', async () => {
     const answer = await instantiate(read('workbench/answer.txt'));
