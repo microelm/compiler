@@ -113,6 +113,42 @@ inc x = x + 1
     assert.deepEqual([40, 0].map(instance.exports.answer), [42, -1]);
 });
 
+test('wildcard imports expose public names without exposing opaque constructors', async () => {
+    const libraries = [{ name: 'Values', source: `module Values exposing (Hidden, Open(..), make)
+type Hidden = Secret Int
+type Open = Visible Int
+make n = Visible n
+` }];
+    const header = 'module Demo exposing (answer)\nimport Values exposing (..)\n';
+    const { error, bytes } = await compile(header + `answer n =
+    case make n of
+        Visible value -> value + 1
+`, listCore, preludeCore, coreData, libraries);
+    assert.equal(error, null, JSON.stringify(error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(bytes));
+    assert.equal(instance.exports.answer(41), 42);
+    const hidden = await compile(header + 'answer = let item = Secret 1 in 0', listCore, preludeCore, coreData, libraries);
+    assert.match(hidden.error?.message, /Unknown name: Secret/);
+});
+
+test('wildcard imports resolve trusted core helpers and allow local definitions to shadow them', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+import Basics as Base exposing (..)
+import Maybe as Opt exposing (..)
+import List as Seq exposing (..)
+
+map n = n + 1
+sum x y = x + y
+
+answer n =
+    case Base.compare n 0 of
+        Base.LT -> 0
+        Base.EQ -> 1
+        Base.GT -> Opt.withDefault 0 (Opt.map map (Just (Seq.foldl sum 0 [ n, 2 ])))
+`);
+    assert.deepEqual([-1, 0, 39].map(exports.answer), [0, 1, 42]);
+});
+
 test('selected imports reject ambiguous, missing, and private names at the import token', async () => {
     const entry = body => `module Demo exposing (answer)\n${body}\nanswer = 42`;
     const sources = [

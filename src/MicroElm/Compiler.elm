@@ -68,6 +68,7 @@ type alias DataContext =
     , nextAlias : Int
     , importedQualifiers : Set String
     , basics : Bool
+    , basicsQualifier : Maybe String
     , allocatorIndex : Int
     }
 
@@ -131,13 +132,14 @@ compile core =
 
 compileWithModules : CoreSources -> List { name : String, source : String } -> String -> Result Error Artifact
 compileWithModules core applicationModules source =
-    Result.map2 Tuple.pair
-        (Parser.parsePrelude core.prelude
-            |> Result.mapError (\error -> problem "Core" Nothing ("Prelude.elm: " ++ error.message))
-        )
-        (parseSource source
-            |> Result.andThen (\entry -> loadImports applicationModules entry |> Result.map (Tuple.pair entry))
-        )
+    Parser.parsePrelude core.prelude
+        |> Result.mapError (\error -> problem "Core" Nothing ("Prelude.elm: " ++ error.message))
+        |> Result.andThen
+            (\imports ->
+                parseSource source
+                    |> Result.andThen (\entry -> loadImports (Set.fromList ("Bitwise" :: imports)) applicationModules entry |> Result.map (Tuple.pair entry))
+                    |> Result.map (Tuple.pair imports)
+            )
         |> Result.andThen
             (\( imports, ( parsed, libraries ) ) ->
                 let
@@ -150,7 +152,7 @@ compileWithModules core applicationModules source =
                             |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
                     listModule =
-                        if not (List.any .usesLists (parsed :: libraries)) then
+                        if not (List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
@@ -497,8 +499,8 @@ inModule name error =
     { error | message = name ++ ".elm: " ++ error.message }
 
 
-loadImports : List { name : String, source : String } -> Source -> Result Error (List Source)
-loadImports inputs entry =
+loadImports : Set String -> List { name : String, source : String } -> Source -> Result Error (List Source)
+loadImports trusted inputs entry =
     let
         supplied =
             Dict.fromList (List.map (\item -> ( item.name, item.source )) inputs)
@@ -534,7 +536,7 @@ loadImports inputs entry =
                     if Set.member name.text active then
                         Err (at name.span ("Cyclic module import: " ++ name.text)) |> located
 
-                    else if name.text == "Bitwise" || Set.member name.text seen then
+                    else if Set.member name.text trusted || Set.member name.text seen then
                         Ok existing
 
                     else
@@ -559,12 +561,14 @@ loadImports inputs entry =
     if Dict.size supplied /= List.length inputs then
         Err (problem "Compile" Nothing "Duplicate supplied module name")
 
-    else if Dict.member "Bitwise" supplied then
-        Err (problem "Compile" Nothing "Supply Bitwise as a trusted core module, not an application module")
-
     else
-        walk (Set.singleton entry.name.text) entry True ( Set.empty, [] )
-            |> Result.map (Tuple.second >> List.reverse)
+        case List.filter (\item -> Set.member item.name trusted) inputs |> List.head of
+            Just item ->
+                Err (problem "Compile" Nothing ("Supply " ++ item.name ++ " as a trusted core module, not an application module"))
+
+            Nothing ->
+                walk (Set.singleton entry.name.text) entry True ( Set.empty, [] )
+                    |> Result.map (Tuple.second >> List.reverse)
 
 
 problem : String -> Maybe Span -> String -> Error
@@ -659,7 +663,7 @@ lower source libraries core importedData basics bitwise =
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
-                                    (Ok ( nativeModules, base, nativeFunctions :: coreGroups ))
+                                    (Ok ( Dict.union nativeModules (preludeExports basics coreTypes base operators), base, nativeFunctions :: coreGroups ))
                                     (List.reverse reversedPlans)
                                     |> Result.andThen
                                         (\( public, latest, dependencyGroups ) ->
@@ -753,6 +757,48 @@ restrictTypes allowed context =
     }
 
 
+preludeExports : Bool -> List CustomType -> DataContext -> Functions -> Dict String ModuleExports
+preludeExports basics types context functions =
+    let
+        expose decl =
+            let
+                name =
+                    decl.name.text
+
+                owner =
+                    if basics && name == "Order" then
+                        "Basics"
+
+                    else
+                        name
+
+                prefix =
+                    owner ++ "."
+
+                exported =
+                    Dict.toList functions
+                        |> List.filter (Tuple.first >> String.startsWith prefix)
+                        |> List.map (Tuple.mapFirst (String.dropLeft (String.length prefix)))
+                        |> Dict.fromList
+
+                constructors =
+                    if name == "List" then
+                        Dict.empty
+
+                    else
+                        Dict.get name context.catalog |> Maybe.withDefault [] |> Dict.fromList
+            in
+            Dict.get name context.types.variants
+                |> Maybe.map (\info -> ( owner, { functions = exported, types = Dict.singleton name (PublicCustom info constructors) } ))
+    in
+    List.filterMap expose types |> Dict.fromList
+
+
+basicsFunctions : List String
+basicsFunctions =
+    [ "compare", "modBy" ]
+
+
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
 moduleDataScope base latest modules source =
     let
@@ -787,9 +833,20 @@ moduleDataScope base latest modules source =
 
                                         PublicAlias _ ->
                                             binding
+
+                                alreadyImported =
+                                    case selected of
+                                        PublicCustom info _ ->
+                                            Dict.get name.text scope.types.variants == Just info
+
+                                        PublicAlias _ ->
+                                            False
                             in
                             if selection.open && Dict.isEmpty (typeConstructors binding) then
                                 Err (at name.span (item.name.text ++ " does not expose constructors of " ++ name.text))
+
+                            else if alreadyImported then
+                                Ok scope
 
                             else if hasType name.text scope.types then
                                 Err (at name.span ("Ambiguous imported type: " ++ name.text))
@@ -814,10 +871,36 @@ moduleDataScope base latest modules source =
                     Dict.get name.text public
                         |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose type " ++ name.text))
                         |> Result.andThen attach
+
+                selectedTypes =
+                    if item.all then
+                        Dict.toList public
+                            |> List.map
+                                (\( key, binding ) ->
+                                    { name = { text = key, span = item.name.span }, open = not (Dict.isEmpty (typeConstructors binding)) }
+                                )
+
+                    else
+                        List.reverse item.types
             in
             List.foldl (\itemType -> Result.andThen (expose itemType))
                 (Ok (Dict.foldl qualify current public))
-                (List.reverse item.types)
+                selectedTypes
+
+        qualifiers =
+            Set.fromList (List.map (.qualifier >> .text) source.imports)
+
+        basicsQualifier =
+            case List.filter (\item -> item.name.text == "Basics") source.imports |> List.head of
+                Just item ->
+                    Just item.qualifier.text
+
+                Nothing ->
+                    if Set.member "Basics" qualifiers then
+                        Nothing
+
+                    else
+                        Just "Basics"
     in
     List.foldl (\item -> Result.andThen (add item))
         (Ok
@@ -825,7 +908,8 @@ moduleDataScope base latest modules source =
                 | catalog = latest.catalog
                 , nextConstructor = latest.nextConstructor
                 , nextAlias = latest.nextAlias
-                , importedQualifiers = Set.fromList (List.map (.qualifier >> .text) source.imports)
+                , importedQualifiers = qualifiers
+                , basicsQualifier = basicsQualifier
             }
         )
         source.imports
@@ -938,6 +1022,9 @@ publicTypes context source =
 importedFunctions : Dict String ModuleExports -> Source -> Result Error Functions
 importedFunctions modules source =
     let
+        locals =
+            List.map (.name >> .text) source.definitions |> Set.fromList
+
         add item names =
             let
                 public =
@@ -952,12 +1039,23 @@ importedFunctions modules source =
                     if Dict.member name.text imported then
                         Err (at name.span ("Ambiguous imported value: " ++ name.text))
 
+                    else if item.name.text == "Basics" && Dict.member "Basics" modules && List.member name.text basicsFunctions then
+                        Ok imported
+
                     else
                         Dict.get name.text public
                             |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose " ++ name.text))
                             |> Result.map (\function -> Dict.insert name.text function imported)
+                selected =
+                    if item.all then
+                        Dict.keys public
+                            |> List.filter (\key -> not (Set.member key locals))
+                            |> List.map (\key -> { text = key, span = item.name.span })
+
+                    else
+                        List.reverse item.exposed
             in
-            List.foldl (\name -> Result.andThen (expose name)) (Ok (Dict.union qualified names)) (List.reverse item.exposed)
+            List.foldl (\name -> Result.andThen (expose name)) (Ok (Dict.union qualified names)) selected
     in
     List.foldl (\item -> Result.andThen (add item)) (Ok Dict.empty) source.imports
 
@@ -1265,6 +1363,7 @@ baseDataContext allocatorIndex coreTypes tuples basics =
                     , nextAlias = 0
                     , importedQualifiers = Set.empty
                     , basics = basics
+                    , basicsQualifier = Just "Basics"
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -3493,17 +3592,21 @@ builtinFunction context name =
 
             else
                 Nothing
+
+        localName =
+            case context.basicsQualifier of
+                Just qualifier ->
+                    basicsFunctions
+                        |> List.filter (\candidate -> qualifier ++ "." ++ candidate == name)
+                        |> List.head
+                        |> Maybe.withDefault name
+
+                Nothing ->
+                    name
     in
-    case name of
+    case localName of
         "compare" ->
             coreCompare context
-
-        "Basics.compare" ->
-            if Set.member "Basics" context.importedQualifiers then
-                Nothing
-
-            else
-                coreCompare context
 
         "modBy" ->
             if context.basics then

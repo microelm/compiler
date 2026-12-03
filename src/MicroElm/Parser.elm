@@ -32,7 +32,7 @@ type alias Source =
 
 
 type alias Import =
-    { name : Name, qualifier : Name, exposed : List Name, types : List TypeExposure }
+    { name : Name, qualifier : Name, all : Bool, exposed : List Name, types : List TypeExposure }
 
 
 type alias TypeExposure =
@@ -156,7 +156,7 @@ CoreData      <- Gap 'module' Gap1 <Upper> {coreName} Gap1 'exposing' Gap '(' Ga
 Header        <- 'module' Gap1 <ModuleName> {moduleName} Gap1 'exposing' Gap '(' Gap Exports Gap ')'
 ModuleHeader  <- 'module' Gap1 ModuleName Gap1 'exposing' Gap
 ModuleName    <- Upper ('.' Upper)*
-Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ImportedItem (Gap ',' Gap ImportedItem)* Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
+Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ('..' {importAll} / ImportedItem (Gap ',' Gap ImportedItem)*) Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
 ImportedItem  <- <Name> {importValue} / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
 Export        <- <Name> {export} / <Upper> {exportType} (AllConstructors {exportConstructors})?
@@ -764,12 +764,20 @@ action source lines event value offset state =
             Ok { state | moduleName = name }
 
         "importName" ->
-            Ok { state | imports = { name = name, qualifier = name, exposed = [], types = [] } :: state.imports }
+            Ok { state | imports = { name = name, qualifier = name, all = False, exposed = [], types = [] } :: state.imports }
 
         "importAlias" ->
             case state.imports of
                 entry :: rest ->
                     Ok { state | imports = { entry | qualifier = name } :: rest }
+
+                [] ->
+                    Err "Missing import module name"
+
+        "importAll" ->
+            case state.imports of
+                entry :: rest ->
+                    Ok { state | imports = { entry | all = True } :: rest }
 
                 [] ->
                     Err "Missing import module name"
