@@ -354,6 +354,10 @@ readJsArray source =
             , ( "push", "a -> JsArray a -> JsArray a", [ "value", "array" ] )
             , ( "foldl", "(a -> b -> b) -> b -> JsArray a -> b", [ "fn", "initial", "array" ] )
             , ( "foldr", "(a -> b -> b) -> b -> JsArray a -> b", [ "fn", "initial", "array" ] )
+            , ( "map", "(a -> b) -> JsArray a -> JsArray b", [ "fn", "array" ] )
+            , ( "indexedMap", "(Int -> a -> b) -> Int -> JsArray a -> JsArray b", [ "fn", "offset", "array" ] )
+            , ( "slice", "Int -> Int -> JsArray a -> JsArray a", [ "start", "end", "array" ] )
+            , ( "appendN", "Int -> JsArray a -> JsArray a -> JsArray a", [ "limit", "left", "right" ] )
             ]
 
         project ( name, signature, params ) =
@@ -4057,6 +4061,21 @@ builtinFunction context name =
             jsArray [ Function [ element, accumulator ] accumulator, accumulator, array ] accumulator
                 (DirectHelper (runtimeHelperKey context key) (CustomRuntime.arrayFold reverse))
 
+        mapArray key indexed =
+            let
+                output =
+                    Parameter "b"
+
+                offset =
+                    if indexed then
+                        [ Integer ]
+
+                    else
+                        []
+            in
+            jsArray (Function (offset ++ [ element ]) output :: offset ++ [ array ]) (Custom "Elm.JsArray.JsArray" [ output ])
+                (DirectHelper (runtimeHelperKey context key) (CustomRuntime.arrayMap context.allocatorIndex indexed))
+
         createArray length =
             let
                 store =
@@ -4214,8 +4233,22 @@ builtinFunction context name =
         "Elm.Kernel.JsArray.foldr" ->
             foldArray 22 True
 
+        "Elm.Kernel.JsArray.map" ->
+            mapArray 23 False
+
+        "Elm.Kernel.JsArray.indexedMap" ->
+            mapArray 24 True
+
+        "Elm.Kernel.JsArray.slice" ->
+            jsArray [ Integer, Integer, array ] array
+                (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.vectorSlice context.allocatorIndex))
+
+        "Elm.Kernel.JsArray.appendN" ->
+            jsArray [ Integer, array, array ] array
+                (DirectHelper (runtimeHelperKey context 25) (CustomRuntime.arrayAppend context.allocatorIndex))
+
         "Elm.Kernel.String.slice" ->
-            stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.stringSlice context.allocatorIndex))
+            stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.vectorSlice context.allocatorIndex))
 
         "Elm.Kernel.String.startsWith" ->
             stringKernel [ Text, Text ] Boolean (DirectHelper (runtimeHelperKey context 9) CustomRuntime.stringStartsWith)

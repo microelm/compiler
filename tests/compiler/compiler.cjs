@@ -955,6 +955,32 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('Elm.JsArray maps, slices, and appends without changing its inputs', async () => {
+    const { exports } = await instantiate(`module Demo exposing (mapped, chunk)
+import Elm.JsArray as Array
+
+values : Array.JsArray Int
+values = Array.initialize 4 1 (\\n -> n)
+
+mapped =
+    let
+        indexed = Array.indexedMap (\\index value -> index * 10 + value) 3 values
+        names = Array.map (\\value -> String.fromInt value) indexed
+    in
+    if Array.unsafeGet 1 names == "42" && Array.unsafeGet 1 values == 2 then 42 else 0
+
+chunk limit =
+    let
+        left = Array.slice -3 -1 values
+        right = Array.slice 3 99 values
+        combined = Array.appendN limit left right
+    in
+    Array.foldl (\\value acc -> acc * 10 + value) 0 combined
+`);
+    assert.equal(exports.mapped(), 42);
+    assert.deepEqual([0, 2, 3, 10].map(exports.chunk), [23, 23, 234, 234]);
+});
+
 test('call result context reaches an inner fold with an empty accumulator', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

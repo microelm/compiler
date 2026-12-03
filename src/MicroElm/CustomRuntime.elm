@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayFold, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -443,10 +443,10 @@ comparisonDescriptor allocatorIndex =
     }
 
 
-{-| Slice UTF-16 code units with Elm's negative-index and clamping rules.
+{-| Slice a length-prefixed vector of values (also used by UTF-16 strings).
 -}
-stringSlice : Int -> { locals : Int, body : List Instruction }
-stringSlice allocatorIndex =
+vectorSlice : Int -> { locals : Int, body : List Instruction }
+vectorSlice allocatorIndex =
     let
         length =
             3
@@ -780,6 +780,109 @@ arrayFold reverse =
                     ]
                , LocalGet 1
                ]
+    }
+
+
+{-| Map into a fresh array, optionally supplying each element's offset index.
+-}
+arrayMap : Int -> Bool -> { locals : Int, body : List Instruction }
+arrayMap allocatorIndex indexed =
+    let
+        source =
+            if indexed then
+                2
+
+            else
+                1
+
+        width =
+            source + 1
+
+        output =
+            source + 2
+
+        cursor =
+            source + 3
+
+        position =
+            [ LocalGet cursor, int 8, I64Mul, I64Add ]
+
+        index =
+            if indexed then
+                [ LocalGet 1, LocalGet cursor, I64Add ]
+
+            else
+                []
+    in
+    { locals = 3
+    , body =
+        [ LocalGet source ]
+            ++ loadTag
+            ++ [ LocalTee width, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, I32WrapI64, LocalGet width, storeTag
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, LocalGet width, I64GeU, BrIf 1, LocalGet output ]
+                            ++ position
+                            ++ [ I32WrapI64, LocalGet 0 ]
+                            ++ index
+                            ++ [ LocalGet source ]
+                            ++ position
+                            ++ loadField 0
+                            ++ [ LocalGet 0 ]
+                            ++ loadTag
+                            ++ [ I32WrapI64, CallIndirect (source + 1) 0, storeField 0
+                               , LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0
+                               ]
+                        )
+                    ]
+               , LocalGet output
+               ]
+    }
+
+
+{-| Append up to the requested total length while keeping the entire first array.
+-}
+arrayAppend : Int -> { locals : Int, body : List Instruction }
+arrayAppend allocatorIndex =
+    let
+        left =
+            3
+
+        right =
+            4
+
+        output =
+            5
+
+        words slot =
+            [ LocalGet slot, int 8, I64Mul, I32WrapI64 ]
+    in
+    { locals = 3
+    , body =
+        [ LocalGet 0, int 0, I64LtS, If Type.EmptyBlock [ Unreachable ] []
+        , LocalGet 1
+        ]
+            ++ loadTag
+            ++ [ LocalSet left, LocalGet 2 ]
+            ++ loadTag
+            ++ [ LocalSet right
+               , LocalGet 0, LocalGet left, I64Sub, LocalTee 0, int 0, I64LtS
+               , If Type.EmptyBlock [ int 0, LocalSet right ]
+                    [ LocalGet 0, LocalGet right, I64LtU
+                    , If Type.EmptyBlock [ LocalGet 0, LocalSet right ] []
+                    ]
+               , LocalGet left, LocalGet right, I64Add, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, I32WrapI64, LocalGet left, LocalGet right, I64Add, storeTag
+               , LocalGet output, int 8, I64Add, I32WrapI64, LocalGet 1, int 8, I64Add, I32WrapI64
+               ]
+            ++ words left
+            ++ [ MemoryCopy 0 0
+               , LocalGet output, LocalGet left, int 1, I64Add, int 8, I64Mul, I64Add, I32WrapI64
+               , LocalGet 2, int 8, I64Add, I32WrapI64
+               ]
+            ++ words right
+            ++ [ MemoryCopy 0 0, LocalGet output ]
     }
 
 
