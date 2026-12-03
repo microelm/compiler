@@ -352,6 +352,8 @@ readJsArray source =
             , ( "unsafeGet", "Int -> JsArray a -> a", [ "index", "array" ] )
             , ( "unsafeSet", "Int -> a -> JsArray a -> JsArray a", [ "index", "value", "array" ] )
             , ( "push", "a -> JsArray a -> JsArray a", [ "value", "array" ] )
+            , ( "foldl", "(a -> b -> b) -> b -> JsArray a -> b", [ "fn", "initial", "array" ] )
+            , ( "foldr", "(a -> b -> b) -> b -> JsArray a -> b", [ "fn", "initial", "array" ] )
             ]
 
         project ( name, signature, params ) =
@@ -4025,6 +4027,14 @@ builtinFunction context name =
         array =
             Custom "Elm.JsArray.JsArray" [ element ]
 
+        foldArray key reverse =
+            let
+                accumulator =
+                    Parameter "b"
+            in
+            jsArray [ Function [ element, accumulator ] accumulator, accumulator, array ] accumulator
+                (DirectHelper (runtimeHelperKey context key) (CustomRuntime.arrayFold reverse))
+
         createArray length =
             let
                 store =
@@ -4175,6 +4185,12 @@ builtinFunction context name =
         "Elm.Kernel.JsArray.push" ->
             jsArray [ element, array ] array
                 (DirectHelper (runtimeHelperKey context 20) (CustomRuntime.arrayUpdate context.allocatorIndex True))
+
+        "Elm.Kernel.JsArray.foldl" ->
+            foldArray 21 False
+
+        "Elm.Kernel.JsArray.foldr" ->
+            foldArray 22 True
 
         "Elm.Kernel.String.slice" ->
             stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.stringSlice context.allocatorIndex))

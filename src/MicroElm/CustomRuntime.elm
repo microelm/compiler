@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayFold, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringLiteral, stringSlice, stringStartsWith, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -724,6 +724,61 @@ initializeArrayFromList allocatorIndex nilTag pairIndex =
                     ]
                , LocalGet output, I32WrapI64, LocalGet cursor, storeTag
                , LocalGet output, LocalGet 1, Call pairIndex
+               ]
+    }
+
+
+{-| Fold in element order or in reverse, passing Elm's (element, accumulator) pair of arguments.
+-}
+arrayFold : Bool -> { locals : Int, body : List Instruction }
+arrayFold reverse =
+    let
+        width =
+            3
+
+        cursor =
+            4
+
+        start =
+            if reverse then
+                [ LocalGet width, LocalSet cursor ]
+
+            else
+                []
+
+        before =
+            if reverse then
+                [ LocalGet cursor, I64Eqz, BrIf 1, LocalGet cursor, int 1, I64Sub, LocalSet cursor ]
+
+            else
+                [ LocalGet cursor, LocalGet width, I64GeU, BrIf 1 ]
+
+        after =
+            if reverse then
+                []
+
+            else
+                [ LocalGet cursor, int 1, I64Add, LocalSet cursor ]
+    in
+    { locals = 2
+    , body =
+        [ LocalGet 2 ]
+            ++ loadTag
+            ++ [ LocalSet width ]
+            ++ start
+            ++ [ Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        (before
+                            ++ [ LocalGet 0, LocalGet 2, LocalGet cursor, int 8, I64Mul, I64Add ]
+                            ++ loadField 0
+                            ++ [ LocalGet 1, LocalGet 0 ]
+                            ++ loadTag
+                            ++ [ I32WrapI64, CallIndirect 3 0, LocalSet 1 ]
+                            ++ after
+                            ++ [ Br 0 ]
+                        )
+                    ]
+               , LocalGet 1
                ]
     }
 

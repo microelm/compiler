@@ -955,6 +955,20 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('Elm.JsArray folds in both directions and leaves an empty accumulator untouched', async () => {
+    const { exports } = await instantiate(`module Demo exposing (left, right, empty)
+import Elm.JsArray as Array
+
+step digit acc = acc * 10 + digit
+values : Array.JsArray Int
+values = Array.initialize 3 1 (\\n -> n)
+left = Array.foldl step 4 values
+right = Array.foldr step 4 values
+empty = Array.foldr step 42 Array.empty
+`);
+    assert.deepEqual([exports.left(), exports.right(), exports.empty()], [4123, 4321, 42]);
+});
+
 test('Elm.JsArray updates and appends without mutating earlier values', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 import Elm.JsArray as Array
