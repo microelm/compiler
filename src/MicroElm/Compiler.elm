@@ -207,7 +207,7 @@ compileFor profile core applicationModules source =
                                                 readChar (List.any (referencesCoreValues "Char" [ "toLower" ]) (parsed :: libraries))
 
                                             _ ->
-                                                readPreludeData name
+                                                readPreludeData (List.member "Maybe" imports) name
                                         )
                                         name
                                 )
@@ -571,16 +571,22 @@ type alias PreludeData =
     { types : List CustomType, implementation : Maybe Source }
 
 
-readPreludeData : String -> String -> Result { message : String } PreludeData
-readPreludeData name source =
+readPreludeData : Bool -> String -> String -> Result { message : String } PreludeData
+readPreludeData hasMaybe name source =
     let
         supported =
             case name of
                 "Maybe" ->
-                    [ "map", "withDefault" ]
+                    [ "andThen", "map", "map2", "map3", "withDefault" ]
 
                 "Result" ->
-                    [ "map", "andThen", "mapError", "withDefault" ]
+                    [ "andThen", "map", "map2", "map4", "mapError", "withDefault" ]
+                        ++ (if hasMaybe then
+                                [ "fromMaybe", "toMaybe" ]
+
+                            else
+                                []
+                           )
 
                 "Tuple" ->
                     [ "first", "mapBoth", "mapFirst", "mapSecond", "pair", "second" ]
@@ -1669,8 +1675,19 @@ lowerPreludeFunctions base plans =
                 charKernel =
                     source.name.text == "Char"
 
+                typeImports =
+                    case source.name.text of
+                        "String" ->
+                            [ "List" ]
+
+                        "Result" ->
+                            [ "Maybe" ]
+
+                        _ ->
+                            []
+
                 context =
-                    restrictTypes (if stringKernel then "List" :: allowed else allowed)
+                    restrictTypes (typeImports ++ allowed)
                         { base | basicsKernel = source.name.text == "Basics", basics = base.basics || charKernel, stringKernel = stringKernel, charKernel = charKernel }
 
                 public functions =

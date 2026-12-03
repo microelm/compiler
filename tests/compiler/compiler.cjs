@@ -1358,6 +1358,21 @@ answer n =
     assert.equal(exports.answer(40), 42);
 });
 
+test('upstream Maybe and Result helpers keep absence and the first error', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    let
+        chosen = Maybe.andThen (\\value -> if value >= 0 then Just value else Nothing) (Just n)
+        checked = Result.fromMaybe "missing" chosen
+        joined = Result.map4 (\\a b c d -> a + b + c + d) checked (Ok 1) (Ok 2) (Ok 3)
+    in
+    case joined of
+        Ok number -> Maybe.map3 (\\a b c -> a + b + c) (Just 1) (Just 2) (Result.toMaybe (Ok number)) |> Maybe.withDefault 0
+        Err reason -> if reason == "missing" then 41 else 0
+`);
+    assert.deepEqual([-1, 33].map(exports.answer), [41, 42]);
+});
+
 test('upstream List filtering, generation, and concatenation compose in Wasm', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 answer =
