@@ -2761,6 +2761,26 @@ test('rejects arity errors, underconstrained recursion, and out-of-scope local c
 
 });
 
+test('a sibling call resolves closed record layouts for an unannotated local helper', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    let
+        best left right =
+            if left.detail.score > right.detail.score then left else right
+
+        choose k =
+            if k == 0 then
+                { detail = { score = 1, bonus = 7 }, label = "base" }
+            else
+                best { detail = { score = k, bonus = 41 }, label = "chosen" } (choose (k - 1))
+    in
+    (choose n).detail.bonus + 1
+`);
+    assert.deepEqual([0, 1, 2, 4].map(exports.answer), [8, 8, 42, 42]);
+    const { error } = await compile('module Demo exposing (answer)\nanswer = let score value = value.score in score { other = 1 }');
+    assert.equal(error?.stage, 'Compile');
+});
+
 test('local annotations share rigid type variables from their enclosing function', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

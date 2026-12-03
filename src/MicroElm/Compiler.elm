@@ -3176,21 +3176,51 @@ lowerLet expected functions outer signatures bindings body =
                         (\annotated ->
                             Bindings.order byName bindings
                                 |> Result.mapError (\name -> at name.span ("Cyclic local binding: " ++ name.text))
-                                |> Result.andThen (initializeBindings functions outer (Dict.keys byName) annotated)
+                                |> Result.andThen (lowerLetBody expected functions outer (Dict.keys byName) annotated body)
                         )
             )
-        |> Result.andThen
-            (\setup ->
-                lowerWithExpected expected functions setup.scope body
-                    |> Result.map
-                        (\value ->
-                            { value
-                                | code = List.concat (List.reverse (value.code :: setup.reversed))
-                                , localLimit = max setup.localLimit value.localLimit
-                                , lifted = setup.lifted ++ value.lifted
-                            }
-                        )
-            )
+
+
+lowerLetBody : Kind -> Functions -> Scope -> List String -> Dict String Signature -> Expr -> List Binding -> Result Error Typed
+lowerLetBody expected functions outer names annotated body ordered =
+    let
+        attempt signatures =
+            initializeBindings functions outer names signatures ordered
+                |> Result.andThen
+                    (\setup ->
+                        lowerWithExpected expected functions setup.scope body
+                            |> Result.map
+                                (\value ->
+                                    { value
+                                        | code = List.concat (List.reverse (value.code :: setup.reversed))
+                                        , localLimit = max setup.localLimit value.localLimit
+                                        , lifted = setup.lifted ++ value.lifted
+                                    }
+                                )
+                    )
+
+        canRetry binding =
+            not (List.isEmpty binding.params) && not (Dict.member binding.name.text annotated)
+    in
+    case attempt annotated of
+        Ok value ->
+            Ok value
+
+        Err original ->
+            if List.any canRetry ordered then
+                case Infer.letSignatures (localInference functions outer) expected annotated ordered body of
+                    Just solved ->
+                        if Dict.isEmpty solved then
+                            Err original
+
+                        else
+                            attempt (Dict.union annotated solved) |> Result.mapError (always original)
+
+                    Nothing ->
+                        Err original
+
+            else
+                Err original
 
 
 validateSignatures : String -> (String -> Bool) -> TypeContext -> (String -> Maybe Int) -> List ( Name, List TypeRef ) -> Result Error (Dict String Signature)

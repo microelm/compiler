@@ -1,4 +1,4 @@
-module MicroElm.Infer exposing (Environment, Signature, localSignature, signature)
+module MicroElm.Infer exposing (Environment, Signature, letSignatures, localSignature, signature)
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
@@ -12,12 +12,20 @@ type alias Signature =
 
 
 type alias State =
-    { next : Int, solutions : Dict String Kind, comparisons : List ( Bool, Kind ) }
+    { next : Int
+    , solutions : Dict String Kind
+    , comparisons : List ( Bool, Kind )
+    , projections : List Projection
+    }
+
+
+type alias Projection =
+    { base : Kind, field : String, result : Kind }
 
 
 initial : State
 initial =
-    { next = 0, solutions = Dict.empty, comparisons = [] }
+    { next = 0, solutions = Dict.empty, comparisons = [], projections = [] }
 
 
 type alias Infer a =
@@ -48,7 +56,7 @@ signature isEnum global definition =
                         , isEnum = isEnum
                         }
                 in
-                (infer environment definition.body |> andThen (\body -> solveComparisons isEnum |> andThen (\_ -> succeed body))) state
+                (infer environment definition.body |> andThen (\body -> solveDeferred environment |> andThen (\_ -> succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -72,7 +80,7 @@ localSignature outer binding =
                         in
                         infer env binding.value
                             |> andThen (unify result)
-                            |> andThen (\_ -> solveComparisons outer.isEnum)
+                            |> andThen (\_ -> solveDeferred outer)
                             |> andThen
                                 (\_ state ->
                                     let
@@ -99,6 +107,78 @@ localSignature outer binding =
                     )
     in
     (collect (always fresh) binding.params |> andThen solve) initial
+        |> Maybe.map Tuple.first
+
+
+{-| Recover closed layouts from uses in the same let. This is a checking fallback,
+not the generalization pass: only fully solved helper signatures go back to lowering.
+-}
+letSignatures : Environment -> Kind -> Dict String Signature -> List Binding -> Expr -> Maybe (Dict String Signature)
+letSignatures outer expected annotated bindings body =
+    let
+        declare binding =
+            case Dict.get binding.name.text annotated of
+                Just known ->
+                    succeed ( binding.name.text, known )
+
+                Nothing ->
+                    collect (always fresh) binding.params
+                        |> andThen (\params -> fresh |> andThen (\result -> succeed ( binding.name.text, { params = params, result = result } )))
+
+        check scope signature_ binding =
+            let
+                local =
+                    parameterBindings binding.params signature_.params
+            in
+            infer { scope | locals = Dict.union local scope.locals } binding.value
+                |> andThen (unify signature_.result)
+                |> andThen (\_ -> succeed scope)
+
+        solve predeclared =
+            let
+                entries =
+                    Dict.fromList predeclared
+
+                withFunctions =
+                    { outer | locals = Dict.union (Dict.map (\_ item -> Function item.params item.result) entries) outer.locals }
+
+                initialize binding scope =
+                    case Dict.get binding.name.text entries of
+                        Just provisional ->
+                            check scope provisional binding
+
+                        Nothing ->
+                            inferValueBinding (Dict.get binding.name.text annotated) binding scope
+
+                collectSolved state =
+                    let
+                        finish ( name, provisional ) =
+                            let
+                                item =
+                                    { params = List.map (normalize state) provisional.params, result = normalize state provisional.result }
+                            in
+                            if not (Dict.member name annotated) && List.all Kind.isResolved (item.result :: item.params) then
+                                Just ( name, item )
+
+                            else
+                                Nothing
+                    in
+                    succeed (List.filterMap finish predeclared |> Dict.fromList) state
+            in
+            List.foldl (\binding -> andThen (initialize binding)) (succeed withFunctions) bindings
+                |> andThen (\scope -> infer scope body)
+                |> andThen
+                    (\actual ->
+                        if Kind.isResolved expected then
+                            unify expected actual
+
+                        else
+                            succeed ()
+                    )
+                |> andThen (\_ -> solveDeferred outer)
+                |> andThen (\_ -> collectSolved)
+    in
+    (collect declare (List.filter (.params >> List.isEmpty >> not) bindings) |> andThen solve) initial
         |> Maybe.map Tuple.first
 
 
@@ -245,6 +325,42 @@ requireComparison allowBool kind state =
     Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
 
 
+solveDeferred : Environment -> Infer ()
+solveDeferred env =
+    solveProjections |> andThen (\_ -> solveComparisons env.isEnum)
+
+
+solveProjections : Infer ()
+solveProjections state =
+    let
+        pass pending delayed solved current =
+            case pending of
+                [] ->
+                    if List.isEmpty delayed then
+                        succeed () current
+
+                    else if solved then
+                        pass (List.reverse delayed) [] False current
+
+                    else
+                        Nothing
+
+                projection :: rest ->
+                    case normalize current projection.base of
+                        Parameter _ ->
+                            pass rest (projection :: delayed) solved current
+
+                        Record fields ->
+                            Dict.get projection.field fields
+                                |> Maybe.andThen (\field -> unify field projection.result current)
+                                |> Maybe.andThen (\( _, updated ) -> pass rest delayed True updated)
+
+                        _ ->
+                            Nothing
+    in
+    pass (List.reverse state.projections) [] False state
+
+
 solveComparisons : (Kind -> Bool) -> Infer ()
 solveComparisons isEnum state =
     let
@@ -271,24 +387,11 @@ inferLet env bindings body =
             List.concatMap (\binding -> List.map (\name -> ( name.text, binding )) (Bindings.bindingNames binding)) bindings
                 |> Dict.fromList
 
-        initialize binding current =
-            let
-                bind kind =
-                    case binding.pattern of
-                        Just pattern ->
-                            inferPattern current kind pattern
-
-                        Nothing ->
-                            succeed (Dict.singleton binding.name.text kind)
-            in
-            infer current binding.value
-                |> andThen bind
-                |> andThen (\locals -> succeed { current | locals = Dict.union locals current.locals })
     in
     if List.all (.params >> List.isEmpty) bindings then
         case Bindings.order byName bindings of
             Ok ordered ->
-                List.foldl (\binding -> andThen (initialize binding)) (succeed env) ordered
+                List.foldl (\binding -> andThen (inferValueBinding Nothing binding)) (succeed env) ordered
                     |> andThen (\scope -> infer scope body)
 
             Err _ ->
@@ -296,6 +399,31 @@ inferLet env bindings body =
 
     else
         fail
+
+
+inferValueBinding : Maybe Signature -> Binding -> Environment -> Infer Environment
+inferValueBinding annotation binding env =
+    let
+        bind kind =
+            case binding.pattern of
+                Just pattern ->
+                    inferPattern env kind pattern
+
+                Nothing ->
+                    succeed (Dict.singleton binding.name.text kind)
+
+        check actual =
+            case annotation of
+                Just known ->
+                    unify known.result actual |> andThen (\_ -> succeed known.result)
+
+                Nothing ->
+                    succeed actual
+    in
+    infer env binding.value
+        |> andThen check
+        |> andThen bind
+        |> andThen (\locals -> succeed { env | locals = Dict.union locals env.locals })
 
 
 inferPattern : Environment -> Kind -> Pattern -> Infer (Dict String Kind)
@@ -347,6 +475,14 @@ inferField env base field =
                 case normalize state kind of
                     Record fields ->
                         Dict.get field fields |> Maybe.map (\found -> ( found, state ))
+
+                    Parameter _ ->
+                        (fresh
+                            |> andThen
+                                (\result current ->
+                                    Just ( result, { current | projections = { base = kind, field = field, result = result } :: current.projections } )
+                                )
+                        ) state
 
                     _ ->
                         Nothing
