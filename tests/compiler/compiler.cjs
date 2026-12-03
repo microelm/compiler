@@ -659,6 +659,74 @@ orSkip n = if n >= 0 || loop n then 1 else 0
     assert.throws(() => exports.orSkip(-1), /call stack/i);
 });
 
+test('core comparable forwards ordering witnesses through calls and callbacks', async () => {
+    const { exports } = await instantiate(`module Demo exposing (numbers, text, characters)
+
+order : comparable -> comparable -> Int
+order a b =
+    case Basics.compare a b of
+        LT -> -1
+        EQ -> 0
+        GT -> 1
+
+check : comparable -> comparable -> Int
+check a b =
+    let
+        forward offset =
+            if a < b then order a b + offset else compareRest offset
+        compareRest offset =
+            if a == b then offset else order a b + offset
+    in
+    forward 0
+
+apply : (String -> String -> Int) -> String -> String -> Int
+apply callback a b = callback a b
+
+numbers n = check n 0
+text n =
+    if n == 0 then
+        apply order ("a" ++ "é") "aé"
+    else if n < 0 then
+        check "a" "ab"
+    else
+        let
+            after = order "b"
+        in
+        after "az"
+characters n = if n < 0 then check '🚀' '\\u{E000}' else check 'a' 'a'
+`);
+    assert.deepEqual([-1, 0, 1].map(exports.numbers), [-1, 0, 1]);
+    assert.deepEqual([-1, 0, 1].map(exports.text), [-1, 0, 1]);
+    assert.deepEqual([-1, 0].map(exports.characters), [-1, 0]);
+});
+
+test('an imported comparable function gets a witness from the caller', async () => {
+    const artifact = await compile(`module Demo exposing (answer)
+import Keys
+
+answer n = if Keys.before "prefix" ("prefix" ++ " suffix") && Keys.before n 43 then 42 else 0
+`, listCore, preludeCore, coreData, [{ name: 'Keys', source: `module Keys exposing (before)
+
+before : comparable -> comparable -> Bool
+before key bound = key < bound
+` }]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual([41, 43].map(instance.exports.answer), [42, 0]);
+});
+
+test('comparable does not accept Bool, records, or mixed operand types', async () => {
+    for (const [body, message] of [
+        ['compare True False', /Expected comparable, got Bool/],
+        ['{ key = 1 } < { key = 2 }', /Expected comparable Int, String, or Char/],
+        ['compare "1" 1', /Expected String, got Int/],
+    ]) {
+        const { error } = await compile(`module Demo exposing (answer)\nanswer = let test = ${body} in 0`);
+        assert.equal(error?.stage, 'Compile', JSON.stringify(error));
+        assert.match(error.message, message);
+    }
+});
+
 test('Basics.modBy uses the modulus sign and traps on zero', async () => {
     const { exports } = await instantiate(`module Demo exposing (modulo, byteOf, wide)
 modulo modulus n = modBy modulus n

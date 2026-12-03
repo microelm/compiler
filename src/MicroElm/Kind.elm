@@ -1,4 +1,4 @@
-module MicroElm.Kind exposing (Kind(..), constrain, instantiate, isResolved, mapParameters, merge, parameters, rigidify, text)
+module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isResolved, mapParameters, merge, parameters, rigidify, text)
 
 import Dict exposing (Dict)
 import Set exposing (Set)
@@ -64,8 +64,12 @@ constrain : Kind -> Kind -> Dict String Kind -> Maybe (Dict String Kind)
 constrain template actual substitutions =
     case ( template, actual ) of
         ( Parameter parameter, _ ) ->
-            merge (Dict.get parameter substitutions |> Maybe.withDefault Unresolved) actual
-                |> Maybe.map (\kind -> Dict.insert parameter kind substitutions)
+            if parameter == "comparable" && not (comparable actual || actual == Unresolved) then
+                Nothing
+
+            else
+                merge (Dict.get parameter substitutions |> Maybe.withDefault Unresolved) actual
+                    |> Maybe.map (\kind -> Dict.insert parameter kind substitutions)
 
         ( _, Unresolved ) ->
             Just substitutions
@@ -92,6 +96,11 @@ constrain template actual substitutions =
 
         _ ->
             merge template actual |> Maybe.map (always substitutions)
+
+
+comparable : Kind -> Bool
+comparable kind =
+    List.member kind [ Integer, Text, Character, Rigid "comparable" ]
 
 
 pairedFields : Dict String Kind -> Dict String Kind -> Maybe (List ( String, Kind, Kind ))

@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, attach, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringLiteral, valueSignature)
+module MicroElm.CustomRuntime exposing (appendStrings, attach, compareValues, formatInt, int, loadField, loadTag, storeField, storeTag, stringChars, stringLiteral, valueSignature)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -288,6 +288,84 @@ stringChars nil cons =
                     ]
                , LocalGet chars
                ]
+    }
+
+
+{-| Witness 0 compares signed Ints, 1 compares UTF-16 strings, and 2 compares Chars
+in Elm's UTF-16 order. `finish` consumes the resulting -1, 0, or 1.
+-}
+compareValues : List Instruction -> { locals : Int, body : List Instruction }
+compareValues finish =
+    let
+        left =
+            4
+
+        right =
+            5
+
+        cursor =
+            3
+
+        a =
+            6
+
+        b =
+            7
+
+        order x y =
+            [ LocalGet x, LocalGet y, I64GtS, I64ExtendI32U
+            , LocalGet x, LocalGet y, I64LtS, I64ExtendI32U, I64Sub
+            ]
+
+        readUnit slot =
+            [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadTag
+
+        charKey slot =
+            let
+                relative =
+                    [ LocalGet slot, int 65536, I64Sub ]
+            in
+            [ LocalGet slot, int 65536, I64LtU
+            , If (Type.ResultBlock Type.I64)
+                [ LocalGet slot, int 16, I64Shl ]
+                (relative
+                    ++ [ int 10, I64ShrU, int 55296, I64Add, int 16, I64Shl ]
+                    ++ relative
+                    ++ [ int 1023, I64And, int 56320, I64Add, I64Or ]
+                )
+            ]
+    in
+    { locals = 5
+    , body =
+        [ Block (Type.ResultBlock Type.I64)
+            ([ LocalGet 2, I64Eqz, If Type.EmptyBlock (order 0 1 ++ [ Br 1 ]) []
+             , LocalGet 2, int 2, I64Eq
+             , If Type.EmptyBlock (charKey 0 ++ [ LocalSet a ] ++ charKey 1 ++ [ LocalSet b ] ++ order a b ++ [ Br 1 ]) []
+             , LocalGet 0
+             ]
+                ++ loadTag
+                ++ [ LocalSet left, LocalGet 1 ]
+                ++ loadTag
+                ++ [ LocalSet right, int 1, LocalSet cursor
+                   , Block Type.EmptyBlock
+                        [ Loop Type.EmptyBlock
+                            ([ LocalGet cursor, LocalGet left, I64GtU
+                             , LocalGet cursor, LocalGet right, I64GtU, I32Or, BrIf 1
+                             ]
+                                ++ readUnit 0
+                                ++ [ LocalSet a ]
+                                ++ readUnit 1
+                                ++ [ LocalSet b, LocalGet a, LocalGet b, I64Ne
+                                   , If Type.EmptyBlock (order a b ++ [ Br 3 ]) []
+                                   , LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0
+                                   ]
+                            )
+                        ]
+                   ]
+                ++ order left right
+            )
+        ]
+            ++ finish
     }
 
 

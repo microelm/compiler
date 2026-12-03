@@ -134,37 +134,48 @@ infer env expr =
 
         Binary operator left right ->
             let
-                ( operand, result ) =
+                operand =
                     case operator of
                         And ->
-                            ( Boolean, Boolean )
+                            Just Boolean
 
                         Or ->
-                            ( Boolean, Boolean )
+                            Just Boolean
 
                         Add ->
-                            ( Integer, Integer )
+                            Just Integer
 
                         Subtract ->
-                            ( Integer, Integer )
+                            Just Integer
 
                         Multiply ->
-                            ( Integer, Integer )
+                            Just Integer
 
                         Divide ->
-                            ( Integer, Integer )
+                            Just Integer
 
                         Append ->
-                            ( Text, Text )
+                            Just Text
 
                         _ ->
-                            ( Integer, Boolean )
+                            Nothing
             in
-            infer env left
-                |> andThen (unify operand)
-                |> andThen (\_ -> infer env right)
-                |> andThen (unify operand)
-                |> andThen (\_ -> succeed result)
+            case operand of
+                Just kind ->
+                    infer env left
+                        |> andThen (unify kind)
+                        |> andThen (\_ -> infer env right)
+                        |> andThen (unify kind)
+                        |> andThen (\_ -> succeed kind)
+
+                Nothing ->
+                    infer env left
+                        |> andThen
+                            (\first ->
+                                infer env right
+                                    |> andThen (unify first)
+                                    |> andThen (\_ -> inferComparison operator first)
+                            )
 
         If condition yes no ->
             infer env condition
@@ -210,6 +221,25 @@ infer env expr =
         -- shortcut: annotated lets, record updates, and standalone lambdas still require checking context.
         _ ->
             fail
+
+
+inferComparison : Operator -> Kind -> Infer Kind
+inferComparison operator kind state =
+    let
+        resolved =
+            normalize state kind
+    in
+    case resolved of
+        Parameter _ ->
+            -- shortcut: infer constrained metavariables instead of defaulting unknown operands to Int.
+            (unify Integer kind |> andThen (\_ -> succeed Boolean)) state
+
+        _ ->
+            if Kind.comparable resolved || (resolved == Boolean && (operator == Equal || operator == NotEqual)) then
+                succeed Boolean state
+
+            else
+                Nothing
 
 
 inferLet : Environment -> List Binding -> Expr -> Infer Kind
@@ -289,7 +319,7 @@ inferField env base field =
 
 inferCall : Environment -> Signature -> List Expr -> Infer Kind
 inferCall env target args =
-    if List.isEmpty args && not (List.isEmpty target.params) then
+    if (List.isEmpty args && not (List.isEmpty target.params)) || List.any (Kind.parameters >> Set.member "comparable") (target.result :: target.params) then
         fail
 
     else
