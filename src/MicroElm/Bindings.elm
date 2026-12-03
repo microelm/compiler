@@ -5,7 +5,7 @@ import MicroElm.Parser exposing (Binding, Expr, Expression(..), Name, Pattern(..
 import Set exposing (Set)
 
 
-type alias Order =
+type alias BindingOrder =
     { done : Set String, reversed : List Binding }
 
 
@@ -15,44 +15,37 @@ On a cycle, return the reference that closes it.
 order : Dict String Binding -> List Binding -> Result Name (List Binding)
 order bindings sourceOrder =
     let
-        visit active reference state =
-            case Dict.get reference.text bindings of
-                Nothing ->
-                    Ok state
-
-                Just binding ->
-                    let
-                        key =
-                            binding.name.text
-                    in
-                    if Set.member key active then
-                        Err reference
-
-                    else if Set.member key state.done then
-                        Ok state
-
-                    else
-                        walk (Set.insert key active) (dependencies binding) state
-                            |> Result.map
-                                (\ordered ->
-                                    { done = Set.insert key ordered.done
-                                    , reversed = binding :: ordered.reversed
-                                    }
-                                )
-
-        walk : Set String -> List Name -> Order -> Result Name Order
+        walk : Set String -> List Name -> BindingOrder -> Result Name BindingOrder
         walk active pending state =
             case pending of
                 [] ->
                     Ok state
 
                 reference :: rest ->
-                    case visit active reference state of
-                        Ok updated ->
-                            walk active rest updated
+                    case Dict.get reference.text bindings of
+                        Nothing ->
+                            walk active rest state
 
-                        Err cyclic ->
-                            Err cyclic
+                        Just binding ->
+                            let
+                                key =
+                                    binding.name.text
+                            in
+                            if Set.member key active then
+                                Err reference
+
+                            else if Set.member key state.done then
+                                walk active rest state
+
+                            else
+                                walk (Set.insert key active) (dependencies binding) state
+                                    |> Result.andThen
+                                        (\ordered ->
+                                            walk active rest
+                                                { done = Set.insert key ordered.done
+                                                , reversed = binding :: ordered.reversed
+                                                }
+                                        )
     in
     walk Set.empty (List.map .name sourceOrder) { done = Set.empty, reversed = [] }
         |> Result.map (.reversed >> List.reverse)
@@ -159,7 +152,7 @@ references bound expr found =
                         Nothing ->
                             found
             in
-            List.foldl (Tuple.second >> references bound) initial fields
+            List.foldl (\( _, field ) foundNames -> references bound field foundNames) initial fields
 
         FieldAccess base _ ->
             references bound base found
@@ -254,7 +247,7 @@ localFunctionOffsets expr found =
             localFunctionOffsets body (marker.span.start :: found)
 
         RecordExpr _ fields ->
-            List.foldl (Tuple.second >> localFunctionOffsets) found fields
+            List.foldl (\( _, field ) offsets -> localFunctionOffsets field offsets) found fields
 
         FieldAccess base _ ->
             localFunctionOffsets base found

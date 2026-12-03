@@ -78,9 +78,11 @@ attachBootstrap allocatorIndex constructors entry mod =
         first =
             List.length runtime.functions
 
+        functions : List Core.Function
         functions =
             List.indexedMap (\offset endpoint -> { typeIndex = first + offset, locals = endpoint.locals, body = endpoint.body }) endpoints
 
+        exports : List Core.Export
         exports =
             List.indexedMap (\offset endpoint -> { name = endpoint.name, description = FunctionRef (first + offset) }) endpoints
     in

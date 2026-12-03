@@ -52,7 +52,7 @@ signature outer definition =
                     environment =
                         { outer | locals = parameterBindings definition.params params }
                 in
-                (infer environment definition.body |> andThen (\body -> solveDeferred |> andThen (\_ -> succeed body))) state
+                (infer environment definition.body |> andThen (\body -> solveDeferred |> after (succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -63,6 +63,32 @@ signature outer definition =
 localSignature : Environment -> Binding -> Maybe Signature
 localSignature outer binding =
     let
+        finish : List Kind -> Kind -> () -> Infer Signature
+        finish params result _ =
+            \state ->
+                let
+                    scoped : Kind -> Kind
+                    scoped kind =
+                        normalize state kind
+                            |> Kind.mapParameters (\name -> Parameter ("$local" ++ String.fromInt binding.name.span.start ++ ":" ++ name))
+
+                    solved =
+                        { params = List.map scoped params, result = scoped result }
+
+                    parameterVariables =
+                        List.foldl (\child knownNames -> Set.union (Kind.parameters child) knownNames) Set.empty solved.params
+
+                    resultVariables =
+                        Kind.parameters solved.result
+                in
+                -- Generalize input variables, but require the result to be fixed by the body or inputs.
+                if Set.isEmpty (Set.diff resultVariables parameterVariables) && List.all (Kind.rigidify >> Kind.isResolved) (solved.result :: solved.params) then
+                    succeed solved state
+
+                else
+                    Nothing
+
+        solve : List Kind -> Infer Signature
         solve params =
             fresh
                 |> andThen
@@ -76,30 +102,8 @@ localSignature outer binding =
                         in
                         infer env binding.value
                             |> andThen (unify result)
-                            |> andThen (\_ -> solveDeferred)
-                            |> andThen
-                                (\_ state ->
-                                    let
-                                        scoped kind =
-                                            normalize state kind
-                                                |> Kind.mapParameters (\name -> Parameter ("$local" ++ String.fromInt binding.name.span.start ++ ":" ++ name))
-
-                                        solved =
-                                            { params = List.map scoped params, result = scoped result }
-
-                                        parameterVariables =
-                                            List.foldl (Kind.parameters >> Set.union) Set.empty solved.params
-
-                                        resultVariables =
-                                            Kind.parameters solved.result
-                                    in
-                                    -- Generalize input variables, but require the result to be fixed by the body or inputs.
-                                    if Set.isEmpty (Set.diff resultVariables parameterVariables) && List.all (Kind.rigidify >> Kind.isResolved) (solved.result :: solved.params) then
-                                        succeed solved state
-
-                                    else
-                                        Nothing
-                                )
+                            |> after solveDeferred
+                            |> andThen (finish params result)
                     )
     in
     (collect (always fresh) binding.params |> andThen solve) initial
@@ -112,6 +116,7 @@ not the generalization pass: only fully solved helper signatures go back to lowe
 letSignatures : Environment -> Kind -> Dict String Signature -> List Binding -> Expr -> Maybe (Dict String Signature)
 letSignatures outer expected annotated bindings body =
     let
+        declare : Binding -> Infer ( String, Signature )
         declare binding =
             case Dict.get binding.name.text annotated of
                 Just known ->
@@ -121,6 +126,7 @@ letSignatures outer expected annotated bindings body =
                     collect (always fresh) binding.params
                         |> andThen (\params -> fresh |> andThen (\result -> succeed ( binding.name.text, { params = params, result = result } )))
 
+        check : Environment -> Signature -> Binding -> Infer Environment
         check scope signature_ binding =
             let
                 local =
@@ -128,8 +134,9 @@ letSignatures outer expected annotated bindings body =
             in
             infer { scope | locals = Dict.union local scope.locals } binding.value
                 |> andThen (unify signature_.result)
-                |> andThen (\_ -> succeed scope)
+                |> after (succeed scope)
 
+        solve : List ( String, Signature ) -> Infer (Dict String Signature)
         solve predeclared =
             let
                 entries =
@@ -138,6 +145,7 @@ letSignatures outer expected annotated bindings body =
                 withFunctions =
                     { outer | locals = Dict.union (Dict.map (\_ item -> Function item.params item.result) entries) outer.locals }
 
+                initialize : Binding -> Environment -> Infer Environment
                 initialize binding scope =
                     case Dict.get binding.name.text entries of
                         Just provisional ->
@@ -146,8 +154,10 @@ letSignatures outer expected annotated bindings body =
                         Nothing ->
                             inferValueBinding (Dict.get binding.name.text annotated) binding scope
 
+                collectSolved : Infer (Dict String Signature)
                 collectSolved state =
                     let
+                        finish : ( String, Signature ) -> Maybe ( String, Signature )
                         finish ( name, provisional ) =
                             let
                                 item =
@@ -171,8 +181,8 @@ letSignatures outer expected annotated bindings body =
                         else
                             succeed ()
                     )
-                |> andThen (\_ -> solveDeferred)
-                |> andThen (\_ -> collectSolved)
+                |> after solveDeferred
+                |> after collectSolved
     in
     (collect declare (List.filter (.params >> List.isEmpty >> not) bindings) |> andThen solve) initial
         |> Maybe.map Tuple.first
@@ -184,12 +194,15 @@ closed record layouts. Known functions still instantiate separately at each call
 groupSignatures : Environment -> List Definition -> List ( Definition, Signature ) -> Dict String Signature
 groupSignatures outer pending callers =
     let
+        declare : Definition -> Infer ( Definition, Signature )
         declare definition =
             collect (always fresh) definition.params
                 |> andThen (\params -> fresh |> andThen (\result -> succeed ( definition, { params = params, result = result } )))
 
+        solve : List ( Definition, Signature ) -> Infer (Dict String Signature)
         solve entries =
             let
+                local : ( Definition, Signature ) -> ( String, Kind )
                 local ( definition, item ) =
                     ( definition.name.text
                     , if List.isEmpty item.params then
@@ -202,17 +215,21 @@ groupSignatures outer pending callers =
                 scope =
                     { outer | locals = Dict.union (Dict.fromList (List.map local entries)) outer.locals }
 
-                check ( definition, item ) state =
-                    let
-                        env =
-                            { scope | locals = Dict.union (parameterBindings definition.params item.params) scope.locals }
-                    in
-                    -- An expression outside the inference subset contributes no constraints;
-                    -- lowering still checks every declaration against its published type.
-                    Just (Maybe.withDefault ( (), state ) (inferAs env item.result definition.body state))
+                check : ( Definition, Signature ) -> Infer ()
+                check ( definition, item ) =
+                    \state ->
+                        let
+                            env =
+                                { scope | locals = Dict.union (parameterBindings definition.params item.params) scope.locals }
+                        in
+                        -- An expression outside the inference subset contributes no constraints;
+                        -- lowering still checks every declaration against its published type.
+                        Just (Maybe.withDefault ( (), state ) (inferAs env item.result definition.body state))
 
+                collectSolved : Infer (Dict String Signature)
                 collectSolved state =
                     let
+                        finish : ( Definition, Signature ) -> Maybe ( String, Signature )
                         finish ( definition, item ) =
                             let
                                 params =
@@ -222,7 +239,7 @@ groupSignatures outer pending callers =
                                     normalize state item.result
 
                                 inputs =
-                                    List.foldl (Kind.parameters >> Set.union) Set.empty params
+                                    List.foldl (\child knownNames -> Set.union (Kind.parameters child) knownNames) Set.empty params
 
                                 outputs =
                                     Kind.parameters result
@@ -237,8 +254,8 @@ groupSignatures outer pending callers =
                     succeed (List.filterMap finish entries |> Dict.fromList) state
             in
             collect check (entries ++ callers)
-                |> andThen (\_ -> solveDeferred)
-                |> andThen (\_ -> collectSolved)
+                |> after solveDeferred
+                |> after collectSolved
     in
     (collect declare pending |> andThen solve) initial
         |> Maybe.map Tuple.first
@@ -248,6 +265,20 @@ groupSignatures outer pending callers =
 applicationKinds : Environment -> Kind -> List Name -> Expr -> List Expr -> Maybe (List Kind)
 applicationKinds env expected params body args =
     let
+        finish : List Kind -> () -> Infer (List Kind)
+        finish kinds _ =
+            \state ->
+                let
+                    known =
+                        List.map (normalize state) kinds
+                in
+                if List.all Kind.isResolved known then
+                    succeed known state
+
+                else
+                    Nothing
+
+        solve : List Kind -> Infer (List Kind)
         solve kinds =
             let
                 local =
@@ -258,22 +289,11 @@ applicationKinds env expected params body args =
                         inferAs local expected body
 
                     else
-                        infer local body |> andThen (\_ -> succeed ())
+                        infer local body |> after (succeed ())
             in
             result
-                |> andThen (\_ -> solveDeferred)
-                |> andThen
-                    (\_ state ->
-                        let
-                            known =
-                                List.map (normalize state) kinds
-                        in
-                        if List.all Kind.isResolved known then
-                            succeed known state
-
-                        else
-                            Nothing
-                    )
+                |> after solveDeferred
+                |> andThen (finish kinds)
     in
     (collect (infer env) args |> andThen solve) initial |> Maybe.map Tuple.first
 
@@ -281,6 +301,7 @@ applicationKinds env expected params body args =
 lambdaKind : Environment -> List Kind -> Kind -> List Name -> Expr -> Maybe Kind
 lambdaKind outer templateParams templateResult names body =
     let
+        hydrate : Kind -> Infer Kind
         hydrate kind =
             case kind of
                 Unresolved ->
@@ -299,27 +320,38 @@ lambdaKind outer templateParams templateResult names body =
                 _ ->
                     succeed kind
 
+        finish : List Kind -> Kind -> () -> Infer Kind
+        finish params result _ =
+            \state ->
+                let
+                    known =
+                        normalize state (Function params result)
+                in
+                if Kind.isResolved known then
+                    succeed known state
+
+                else
+                    Nothing
+
+        check : List Kind -> Kind -> Infer Kind
         check params result =
             let
                 env =
                     { outer | locals = Dict.union (parameterBindings names params) outer.locals }
-            in
-            inferAs env result body
-                |> andThen (\_ -> solveDeferred)
-                |> andThen
-                    (\_ state ->
-                        let
-                            known =
-                                normalize state (Function params result)
-                        in
-                        if Kind.isResolved known then
-                            succeed known state
 
-                        else
-                            Nothing
-                    )
+                bodyResult =
+                    case List.drop (List.length names) params of
+                        [] ->
+                            result
+
+                        remaining ->
+                            Function remaining result
+            in
+            inferAs env bodyResult body
+                |> after solveDeferred
+                |> andThen (finish params result)
     in
-    if List.length names == List.length templateParams then
+    if List.length names <= List.length templateParams then
         (collect hydrate templateParams |> andThen (\params -> hydrate templateResult |> andThen (check params))) initial
             |> Maybe.map Tuple.first
 
@@ -409,8 +441,8 @@ infer env expr =
                                         |> andThen
                                             (\output ->
                                                 inferAs env (Function [ input ] middle) first
-                                                    |> andThen (\_ -> inferAs env (Function [ middle ] output) second)
-                                                    |> andThen (\_ -> succeed (Function [ input ] output))
+                                                    |> after (inferAs env (Function [ middle ] output) second)
+                                                    |> after (succeed (Function [ input ] output))
                                             )
                                 )
                     )
@@ -446,8 +478,8 @@ infer env expr =
             case operand of
                 Just kind ->
                     inferAs env kind left
-                        |> andThen (\_ -> inferAs env kind right)
-                        |> andThen (\_ -> succeed kind)
+                        |> after (inferAs env kind right)
+                        |> after (succeed kind)
 
                 Nothing ->
                     infer env left
@@ -468,12 +500,12 @@ infer env expr =
         If condition yes no ->
             infer env condition
                 |> andThen (unify Boolean)
-                |> andThen (\_ -> infer env yes)
+                |> after (infer env yes)
                 |> andThen
                     (\left ->
                         infer env no
                             |> andThen (unify left)
-                            |> andThen (\_ -> succeed left)
+                            |> after (succeed left)
                     )
 
         RecordExpr Nothing fields ->
@@ -491,7 +523,7 @@ infer env expr =
                                 projectField field.text base |> andThen (\kind -> inferAs env kind value)
                             )
                             fields
-                            |> andThen (\_ -> succeed base)
+                            |> after (succeed base)
                     )
 
         FieldAccess base field ->
@@ -511,7 +543,7 @@ infer env expr =
                                                 |> andThen (unify result)
                                         )
                                         arms
-                                        |> andThen (\_ -> succeed result)
+                                        |> after (succeed result)
                                 )
                     )
 
@@ -526,37 +558,39 @@ infer env expr =
 inferComparison : Operator -> Kind -> Infer Kind
 inferComparison operator kind =
     requireComparison (operator == Equal || operator == NotEqual) kind
-        |> andThen (\_ -> succeed Boolean)
+        |> after (succeed Boolean)
 
 
 requireComparison : Bool -> Kind -> Infer ()
-requireComparison allowBool kind state =
-    Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
+requireComparison allowBool kind =
+    \state ->
+        Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
 
 
 solveDeferred : Infer ()
 solveDeferred =
-    solveProjections |> andThen (\_ -> solveAppends) |> andThen (\_ -> solveComparisons)
+    solveProjections |> after solveAppends |> after solveComparisons
 
 
 solveAppends : Infer ()
 solveAppends state =
     let
-        check kind current =
-            case normalize current kind of
-                Text ->
-                    succeed () current
+        check kind =
+            \current ->
+                case normalize current kind of
+                    Text ->
+                        succeed () current
 
-                Custom "List" [ _ ] ->
-                    succeed () current
+                    Custom "List" [ _ ] ->
+                        succeed () current
 
-                Parameter _ ->
-                    unify Text kind current
+                    Parameter _ ->
+                        unify Text kind current
 
-                _ ->
-                    Nothing
+                    _ ->
+                        Nothing
     in
-    (collect check state.appends |> andThen (\_ -> succeed ())) state
+    (collect check state.appends |> after (succeed ())) state
 
 
 solveProjections : Infer ()
@@ -610,20 +644,21 @@ solveComparisons state =
                 _ ->
                     False
 
-        check ( equality, kind ) current =
-            case normalize current kind of
-                Parameter _ ->
-                    -- shortcut: unconstrained operands still default to Int instead of inferring a new constraint.
-                    unify Integer kind current
+        check ( equality, kind ) =
+            \current ->
+                case normalize current kind of
+                    Parameter _ ->
+                        -- shortcut: unconstrained operands still default to Int instead of inferring a new constraint.
+                        unify Integer kind current
 
-                resolved ->
-                    if Kind.comparable resolved || (equality && structural resolved) then
-                        succeed () current
+                    resolved ->
+                        if Kind.comparable resolved || (equality && structural resolved) then
+                            succeed () current
 
-                    else
-                        Nothing
+                        else
+                            Nothing
     in
-    (collect check (List.reverse state.comparisons) |> andThen (\_ -> succeed ())) state
+    (collect check (List.reverse state.comparisons) |> after (succeed ())) state
 
 
 inferLet : Environment -> List Binding -> Expr -> Infer Kind
@@ -661,7 +696,7 @@ inferValueBinding annotation binding env =
         check actual =
             case annotation of
                 Just known ->
-                    unify known.result actual |> andThen (\_ -> succeed known.result)
+                    unify known.result actual |> after (succeed known.result)
 
                 Nothing ->
                     succeed actual
@@ -693,7 +728,7 @@ inferPattern env kind pattern =
                             |> andThen
                                 (\signature_ ->
                                     unify kind signature_.result
-                                        |> andThen (\_ -> collect (\( fieldKind, child ) -> inferPattern env fieldKind child) (List.map2 Tuple.pair signature_.params fields))
+                                        |> after (collect (\( fieldKind, child ) -> inferPattern env fieldKind child) (List.map2 Tuple.pair signature_.params fields))
                                         |> andThen (List.foldl Dict.union Dict.empty >> succeed)
                                 )
 
@@ -704,16 +739,16 @@ inferPattern env kind pattern =
                     fail
 
         IntPattern _ _ ->
-            unify Integer kind |> andThen (\_ -> succeed Dict.empty)
+            unify Integer kind |> after (succeed Dict.empty)
 
         CharPattern _ _ ->
-            unify Character kind |> andThen (\_ -> succeed Dict.empty)
+            unify Character kind |> after (succeed Dict.empty)
 
         TextPattern _ _ ->
-            unify Text kind |> andThen (\_ -> succeed Dict.empty)
+            unify Text kind |> after (succeed Dict.empty)
 
         BoolPattern _ _ ->
-            unify Boolean kind |> andThen (\_ -> succeed Dict.empty)
+            unify Boolean kind |> after (succeed Dict.empty)
 
         RecordPattern _ _ ->
             fail
@@ -725,21 +760,22 @@ inferField env base field =
 
 
 projectField : String -> Kind -> Infer Kind
-projectField field kind state =
-    case normalize state kind of
-        Record fields ->
-            Dict.get field fields |> Maybe.map (\found -> ( found, state ))
+projectField field kind =
+    \state ->
+        case normalize state kind of
+            Record fields ->
+                Dict.get field fields |> Maybe.map (\found -> ( found, state ))
 
-        Parameter _ ->
-            (fresh
-                |> andThen
-                    (\result current ->
-                        Just ( result, { current | projections = { base = kind, field = field, result = result } :: current.projections } )
-                    )
-            ) state
+            Parameter _ ->
+                (fresh
+                    |> andThen
+                        (\result -> \current ->
+                            Just ( result, { current | projections = { base = kind, field = field, result = result } :: current.projections } )
+                        )
+                ) state
 
-        _ ->
-            Nothing
+            _ ->
+                Nothing
 
 
 inferCall : Environment -> Signature -> List Expr -> Infer Kind
@@ -752,7 +788,7 @@ instantiateSignature : Signature -> Infer Signature
 instantiateSignature target =
     let
         names =
-            List.foldl (Kind.parameters >> Set.union) Set.empty (target.result :: target.params) |> Set.toList
+            List.foldl (\child knownNames -> Set.union (Kind.parameters child) knownNames) Set.empty (target.result :: target.params) |> Set.toList
     in
     collect (always fresh) names
         |> andThen
@@ -769,7 +805,7 @@ instantiateSignature target =
                 in
                 case Dict.get "comparable" substitutions of
                     Just comparable ->
-                        requireComparison False comparable |> andThen (\_ -> succeed instance_)
+                        requireComparison False comparable |> after (succeed instance_)
 
                     Nothing ->
                         succeed instance_
@@ -777,22 +813,23 @@ instantiateSignature target =
 
 
 inferApplied : Environment -> Kind -> List Expr -> Infer Kind
-inferApplied env kind args state =
-    if List.isEmpty args then
-        succeed kind state
+inferApplied env kind args =
+    \state ->
+        if List.isEmpty args then
+            succeed kind state
 
-    else
-        case normalize state kind of
-            Function params result ->
-                applySignature env { params = params, result = result } args state
+        else
+            case normalize state kind of
+                Function params result ->
+                    applySignature env { params = params, result = result } args state
 
-            Parameter _ ->
-                (collect (infer env) args
-                    |> andThen (\params -> fresh |> andThen (\result -> unify kind (Function params result) |> andThen (\_ -> succeed result)))
-                ) state
+                Parameter _ ->
+                    (collect (infer env) args
+                        |> andThen (\params -> fresh |> andThen (\result -> unify kind (Function params result) |> after (succeed result)))
+                    ) state
 
-            _ ->
-                Nothing
+                _ ->
+                    Nothing
 
 
 applySignature : Environment -> Signature -> List Expr -> Infer Kind
@@ -814,13 +851,14 @@ applySignature env target args =
 
 
 inferAs : Environment -> Kind -> Expr -> Infer ()
-inferAs env expected expr state =
-    case ( normalize state expected, expr.node ) of
-        ( Floating, IntLiteral _ ) ->
-            succeed () state
+inferAs env expected expr =
+    \state ->
+        case ( normalize state expected, expr.node ) of
+            ( Floating, IntLiteral _ ) ->
+                succeed () state
 
-        _ ->
-            (infer env expr |> andThen (unify expected)) state
+            _ ->
+                (infer env expr |> andThen (unify expected)) state
 
 
 normalize : State -> Kind -> Kind
@@ -837,59 +875,60 @@ normalize state =
 
 
 unify : Kind -> Kind -> Infer ()
-unify left right state =
-    let
-        a =
-            normalize state left
+unify left right =
+    \state ->
+        let
+            a =
+                normalize state left
 
-        b =
-            normalize state right
+            b =
+                normalize state right
 
-        bind name kind =
-            if Set.member name (Kind.parameters kind) then
-                Nothing
-
-            else
-                Just ( (), { state | solutions = Dict.insert name kind state.solutions } )
-
-        children leftKinds rightKinds =
-            collect (\( x, y ) -> unify x y) (List.map2 Tuple.pair leftKinds rightKinds) state
-                |> Maybe.map (Tuple.mapFirst (always ()))
-    in
-    if a == b then
-        succeed () state
-
-    else
-        case ( a, b ) of
-            ( Parameter name, _ ) ->
-                bind name b
-
-            ( _, Parameter name ) ->
-                bind name a
-
-            ( Custom name leftKinds, Custom other rightKinds ) ->
-                if name == other && List.length leftKinds == List.length rightKinds then
-                    children leftKinds rightKinds
-
-                else
+            bind name kind =
+                if Set.member name (Kind.parameters kind) then
                     Nothing
 
-            ( Function leftParams leftResult, Function rightParams rightResult ) ->
-                if List.length leftParams == List.length rightParams then
-                    children (leftParams ++ [ leftResult ]) (rightParams ++ [ rightResult ])
-
                 else
+                    Just ( (), { state | solutions = Dict.insert name kind state.solutions } )
+
+            children leftKinds rightKinds =
+                collect (\( x, y ) -> unify x y) (List.map2 Tuple.pair leftKinds rightKinds) state
+                    |> Maybe.map (Tuple.mapFirst (always ()))
+        in
+        if a == b then
+            succeed () state
+
+        else
+            case ( a, b ) of
+                ( Parameter name, _ ) ->
+                    bind name b
+
+                ( _, Parameter name ) ->
+                    bind name a
+
+                ( Custom name leftKinds, Custom other rightKinds ) ->
+                    if name == other && List.length leftKinds == List.length rightKinds then
+                        children leftKinds rightKinds
+
+                    else
+                        Nothing
+
+                ( Function leftParams leftResult, Function rightParams rightResult ) ->
+                    if List.length leftParams == List.length rightParams then
+                        children (leftParams ++ [ leftResult ]) (rightParams ++ [ rightResult ])
+
+                    else
+                        Nothing
+
+                ( Record leftFields, Record rightFields ) ->
+                    if Dict.keys leftFields == Dict.keys rightFields then
+                        children (Dict.values leftFields) (Dict.values rightFields)
+
+                    else
+                        Nothing
+
+                _ ->
                     Nothing
-
-            ( Record leftFields, Record rightFields ) ->
-                if Dict.keys leftFields == Dict.keys rightFields then
-                    children (Dict.values leftFields) (Dict.values rightFields)
-
-                else
-                    Nothing
-
-            _ ->
-                Nothing
 
 
 fresh : Infer Kind
@@ -898,34 +937,42 @@ fresh state =
 
 
 succeed : a -> Infer a
-succeed value state =
-    Just ( value, state )
+succeed value =
+    \state ->
+        Just ( value, state )
 
 
 fail : Infer a
-fail _ =
-    Nothing
+fail =
+    \_ -> Nothing
 
 
 andThen : (a -> Infer b) -> Infer a -> Infer b
-andThen next step state =
-    step state |> Maybe.andThen (\( value, updated ) -> next value updated)
+andThen next step =
+    \state ->
+        step state |> Maybe.andThen (\( value, updated ) -> next value updated)
+
+
+after : Infer b -> Infer a -> Infer b
+after next =
+    andThen (\_ -> next)
 
 
 collect : (a -> Infer b) -> List a -> Infer (List b)
-collect step items state =
-    let
-        walk pending reversed current =
-            case pending of
-                [] ->
-                    Just ( List.reverse reversed, current )
+collect step items =
+    \state ->
+        let
+            walk pending reversed current =
+                case pending of
+                    [] ->
+                        Just ( List.reverse reversed, current )
 
-                first :: rest ->
-                    case step first current of
-                        Just ( value, updated ) ->
-                            walk rest (value :: reversed) updated
+                    first :: rest ->
+                        case step first current of
+                            Just ( value, updated ) ->
+                                walk rest (value :: reversed) updated
 
-                        Nothing ->
-                            Nothing
-    in
-    walk items [] state
+                            Nothing ->
+                                Nothing
+        in
+        walk items [] state

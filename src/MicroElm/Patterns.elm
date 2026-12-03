@@ -57,14 +57,17 @@ search constructors kinds rows candidate =
                 available =
                     constructors kind
 
+                descend : Constructor -> List Pattern -> Bool
                 descend constructor fields =
                     search constructors
                         (constructor.fields ++ otherKinds)
                         (List.filterMap (specialize constructor) rows)
                         (fields ++ rest)
 
+                literal : (Pattern -> Bool) -> Bool
                 literal matches =
                     let
+                        matching : List Pattern -> Maybe (List Pattern)
                         matching row =
                             case row of
                                 previous :: tail ->

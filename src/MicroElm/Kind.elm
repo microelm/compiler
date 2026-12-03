@@ -207,16 +207,16 @@ parameters kind =
             Set.singleton name
 
         Custom _ args ->
-            List.foldl (parameters >> Set.union) Set.empty args
+            List.foldl (\child knownNames -> Set.union (parameters child) knownNames) Set.empty args
 
         Record fields ->
-            List.foldl (parameters >> Set.union) Set.empty (Dict.values fields)
+            List.foldl (\child knownNames -> Set.union (parameters child) knownNames) Set.empty (Dict.values fields)
 
         OpenRecord row fields ->
-            List.foldl (parameters >> Set.union) (parameters row) (Dict.values fields)
+            List.foldl (\child knownNames -> Set.union (parameters child) knownNames) (parameters row) (Dict.values fields)
 
         Function params result ->
-            List.foldl (parameters >> Set.union) (parameters result) params
+            List.foldl (\child knownNames -> Set.union (parameters child) knownNames) (parameters result) params
 
         _ ->
             Set.empty

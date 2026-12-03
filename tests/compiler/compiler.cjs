@@ -1999,6 +1999,15 @@ chunk limit =
     assert.deepEqual([0, 2, 3, 10].map(exports.chunk), [23, 23, 234, 234]);
 });
 
+test('a folded callback can return a function and specialize an initially empty accumulator', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer =
+    List.foldl (\\value -> List.append [value]) [] [1, 2, 3]
+        |> List.foldl (\\digit acc -> acc * 10 + digit) 0
+`);
+    assert.equal(exports.answer(), 321);
+});
+
 test('call result context reaches an inner fold with an empty accumulator', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

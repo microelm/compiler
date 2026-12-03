@@ -34,7 +34,7 @@ type alias Functions =
 
 
 type alias TopFunction =
-    { index : Int, definition : Definition, signature : Signature }
+    { index : Int, definition : Definition, signature : Signature, implicit : Bool }
 
 
 type alias Constructor =
@@ -177,11 +177,7 @@ compileFor profile core applicationModules source =
                     modules =
                         List.map (\item -> ( item.name, item.source )) core.modules |> Dict.fromList
 
-                    load parser name =
-                        Dict.get name modules
-                            |> Result.fromMaybe (coreError name "Module source was not provided")
-                            |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
-
+                    stringNeeds : List String -> Bool
                     stringNeeds names =
                         List.member "String" imports && List.any (referencesCoreValues "String" names) (parsed :: libraries)
 
@@ -202,7 +198,7 @@ compileFor profile core applicationModules source =
                             Ok Nothing
 
                         else if List.member "List" imports then
-                            load (readList hasMaybe) "List" |> Result.map Just
+                            loadCoreSource modules (readList hasMaybe) "List" |> Result.map Just
 
                         else
                             Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
@@ -212,7 +208,7 @@ compileFor profile core applicationModules source =
                             |> List.filter (\name -> name /= "List" && name /= "Basics")
                             |> traverse
                                 (\name ->
-                                    load
+                                    loadCoreSource modules
                                         (case name of
                                             "String" ->
                                                 readString stringListNeeded stringUnconsNeeded stringRepeatNeeded
@@ -232,7 +228,7 @@ compileFor profile core applicationModules source =
                                             List.filter (\name -> List.any (referencesBasics name) (parsed :: libraries)) basicsBodies
                                     in
                                     if List.member "Basics" imports && not (List.isEmpty needed) then
-                                        load (readBasicsBodies needed) "Basics" |> Result.map (\decl -> decl :: decls)
+                                        loadCoreSource modules (readBasicsBodies needed) "Basics" |> Result.map (\decl -> decl :: decls)
 
                                     else
                                         Ok decls
@@ -240,13 +236,13 @@ compileFor profile core applicationModules source =
 
                     basics =
                         if List.member "Basics" imports then
-                            load readBasics "Basics" |> Result.map (always True)
+                            loadCoreSource modules readBasics "Basics" |> Result.map (always True)
 
                         else
                             Ok False
                     bitwise =
                         if stringRepeatNeeded || List.any (.imports >> List.any (\dependency -> dependency.name.text == "Bitwise")) (parsed :: libraries) then
-                            load readBitwise "Bitwise"
+                            loadCoreSource modules readBitwise "Bitwise"
 
                         else
                             Ok []
@@ -264,6 +260,13 @@ compileFor profile core applicationModules source =
                     |> Result.map (\bytes -> { bytes = bytes, exports = exports })
                     |> Result.mapError (problem "Encode" Nothing)
             )
+
+
+loadCoreSource : Dict String String -> (String -> Result { message : String } a) -> String -> Result Error a
+loadCoreSource modules parse name =
+    Dict.get name modules
+        |> Result.fromMaybe (coreError name "Module source was not provided")
+        |> Result.andThen (\text -> parse text |> Result.mapError (\error -> coreError name error.message))
 
 
 listHelpers : List String
@@ -392,7 +395,7 @@ stockDeclaration moduleName source name =
 
 basicsBodies : List String
 basicsBodies =
-    [ "logBase", "max" ]
+    [ "always", "identity", "logBase", "max" ]
 
 
 referencesBasics : String -> Source -> Bool
@@ -936,26 +939,31 @@ inModule name error =
     { error | message = name ++ ".elm: " ++ error.message }
 
 
+locateImport : Bool -> String -> Result Error a -> Result Error a
+locateImport root owner result =
+    if root then
+        result
+
+    else
+        Result.mapError (inModule owner) result
+
+
 loadImports : Set String -> List { name : String, source : String } -> List { name : String, source : String } -> Source -> Result Error (List Source)
 loadImports trusted core inputs entry =
     let
         supplied =
             Dict.fromList (List.map (\item -> ( item.name, item.source )) inputs)
 
+        walk : Set String -> Source -> Bool -> ( Set String, List Source ) -> Result Error ( Set String, List Source )
         walk active current root state =
             let
-                located result =
-                    if root then
-                        result
-
-                    else
-                        Result.mapError (inModule current.name.text) result
-
+                visit : Parser.Import -> ( Set String, List Source ) -> Result Error ( Set String, List Source )
                 visit dependency (( seen, _ ) as existing) =
                     let
                         name =
                             dependency.name
 
+                        loadCore : (String -> Result Error Source) -> Result Error Source
                         loadCore reader =
                             core
                                 |> List.filter (\moduleSource -> moduleSource.name == name.text)
@@ -974,7 +982,7 @@ loadImports trusted core inputs entry =
                              else
                                 Dict.get name.text supplied
                                     |> Result.fromMaybe (at name.span ("Missing module: " ++ name.text))
-                                    |> located
+                                    |> locateImport root current.name.text
                                     |> Result.andThen (\text -> parseSource text |> Result.mapError (inModule name.text))
                             )
                                 |> Result.andThen
@@ -987,7 +995,7 @@ loadImports trusted core inputs entry =
                                     )
                     in
                     if Set.member name.text active then
-                        Err (at name.span ("Cyclic module import: " ++ name.text)) |> located
+                        Err (at name.span ("Cyclic module import: " ++ name.text)) |> locateImport root current.name.text
 
                     else if Set.member name.text trusted || Set.member name.text seen then
                         Ok existing
@@ -1000,7 +1008,7 @@ loadImports trusted core inputs entry =
             Result.map2 (\_ _ -> ())
                 (unique "module import" (List.map (\item -> ( item.name, () )) current.imports))
                 (unique "import qualifier" (List.map (\item -> ( item.qualifier, () )) current.imports))
-                |> located
+                |> locateImport root current.name.text
                 |> Result.andThen (\_ -> List.foldl (\dependency -> Result.andThen (visit dependency)) (Ok state) current.imports)
                 |> Result.map
                     (\( seen, ordered ) ->
@@ -1199,7 +1207,7 @@ linkBitwise start functions =
                 definition =
                     { name = name, params = List.repeat function.arity name, body = { span = name.span, node = IntLiteral 0 } }
             in
-            ( ( function.name, { index = index, definition = definition, signature = integerSignature function.arity } )
+            ( ( function.name, { index = index, definition = definition, signature = integerSignature function.arity, implicit = False } )
             , indexedFunction index function.arity { kind = Integer, code = function.body, localLimit = function.arity, lifted = [] }
             )
 
@@ -1293,6 +1301,7 @@ basicsFunctions =
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
 moduleDataScope base latest modules source =
     let
+        add : Parser.Import -> DataContext -> Result Error DataContext
         add item current =
             let
                 public =
@@ -1301,14 +1310,17 @@ moduleDataScope base latest modules source =
                 prefix =
                     item.qualifier.text ++ "."
 
+                qualify : String -> PublicType -> DataContext -> DataContext
                 qualify name binding scope =
                     bindType (prefix ++ name) (\key -> prefix ++ key) binding scope
 
+                expose : TypeExposure -> DataContext -> Result Error DataContext
                 expose selection scope =
                     let
                         name =
                             selection.name
 
+                        attach : PublicType -> Result Error DataContext
                         attach binding =
                             let
                                 selected =
@@ -1526,6 +1538,7 @@ importedFunctions modules source =
                 |> List.map .text
                 |> Set.fromList
 
+        add : Parser.Import -> Functions -> Result Error Functions
         add item names =
             let
                 public =
@@ -1536,6 +1549,7 @@ importedFunctions modules source =
                         |> List.map (Tuple.mapFirst (\name -> item.qualifier.text ++ "." ++ name))
                         |> Dict.fromList
 
+                expose : Name -> Functions -> Result Error Functions
                 expose name imported =
                     if Dict.member name.text imported then
                         Err (at name.span ("Ambiguous imported value: " ++ name.text))
@@ -1800,6 +1814,7 @@ lowerCore dataContext imports liftIndices start core =
 lowerPreludeFunctions : DataContext -> Dict String ModuleExports -> List ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
 lowerPreludeFunctions base nativeModules plans =
     let
+        lowerModule : ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
         lowerModule plan =
             let
                 source =
@@ -1844,7 +1859,7 @@ lowerPreludeFunctions base nativeModules plans =
                                 |> Dict.fromList
                     in
                     if context.basicsKernel then
-                        Dict.union qualified functions
+                        Dict.union qualified (Dict.map (\_ function -> { function | implicit = True }) functions)
 
                     else
                         qualified
@@ -2360,6 +2375,7 @@ toTopFunction : Dict String Signature -> ( Int, Definition ) -> TopFunction
 toTopFunction annotations ( index, definition ) =
     { index = index
     , definition = definition
+    , implicit = False
     , signature = Dict.get definition.name.text annotations |> Maybe.withDefault (integerSignature (List.length definition.params))
     }
 
@@ -2513,7 +2529,7 @@ lowerFunction functions liftIndices dataContext { index, definition, signature }
                     , liftIndices = liftIndices
                     , dataContext = dataContext
                     , names = Set.fromList (Dict.keys locals)
-                    , enclosingTypes = List.foldl (Kind.parameters >> Set.union) Set.empty (signature.result :: signature.params)
+                    , enclosingTypes = List.foldl (\child knownNames -> Set.union (Kind.parameters child) knownNames) Set.empty (signature.result :: signature.params)
                     , nextSlot = paramCount
                     , functionIndex = index
                     }
@@ -2743,7 +2759,7 @@ lowerImmediateLambda expected functions outer params body args =
                                     (\result ->
                                         { result
                                             | code = List.concat (List.reverse stores) ++ result.code
-                                            , localLimit = List.foldl (.localLimit >> max) result.localLimit values
+                                            , localLimit = List.foldl (\child ceilingSlot -> max child.localLimit ceilingSlot) result.localLimit values
                                             , lifted = List.concatMap .lifted values ++ result.lifted
                                         }
                                     )
@@ -2922,7 +2938,7 @@ emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> 
 emitCall nextSlot kind prefix suffix arguments =
     { kind = kind
     , code = List.concat (prefix :: List.map .code arguments ++ [ suffix ])
-    , localLimit = List.foldl (.localLimit >> max) nextSlot arguments
+    , localLimit = List.foldl (\child ceilingSlot -> max child.localLimit ceilingSlot) nextSlot arguments
     , lifted = List.concatMap .lifted arguments
     }
 
@@ -3253,7 +3269,7 @@ lowerPartial expected functions scope name args target remaining =
                 Ok
                     (linkDirectHelper scope.dataContext target
                         { closure
-                            | localLimit = List.foldl (.localLimit >> max) (max closure.localLimit witness.localLimit) values
+                            | localLimit = List.foldl (\child ceilingSlot -> max child.localLimit ceilingSlot) (max closure.localLimit witness.localLimit) values
                             , lifted = closure.lifted ++ List.concatMap .lifted values ++ witness.lifted
                         }
                     )
@@ -3660,7 +3676,7 @@ emitRecord scope items =
             ++ stores
             ++ metadata
             ++ [ Wasm.LocalGet slot ]
-    , localLimit = List.foldl (Tuple.second >> .localLimit >> max) (slot + 1) items
+    , localLimit = List.foldl (\( _, child ) ceilingSlot -> max child.localLimit ceilingSlot) (slot + 1) items
     , lifted = List.concatMap (Tuple.second >> .lifted) items
     }
 
@@ -4199,7 +4215,7 @@ signatureForArity arity params result =
 
 checkUnshadowed : String -> Functions -> Scope -> Name -> Result Error ()
 checkUnshadowed label functions scope name =
-    if Set.member name.text scope.names || Dict.member name.text functions then
+    if Set.member name.text scope.names || (Dict.get name.text functions |> Maybe.map (.implicit >> not) |> Maybe.withDefault False) then
         Err (at name.span (label ++ " shadows an existing name: " ++ name.text))
 
     else
