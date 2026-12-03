@@ -1978,6 +1978,21 @@ answer _ value _ =
     assert.equal(exports.answer(1, 42, 2), 42);
 });
 
+test('unchanged List.member uses equality for strings and recursive data', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+type Chain = End | Next String Chain
+
+answer n =
+    let
+        name = if n < 0 then "🚀" else "🛰"
+        has = List.member (Next name (Next "tail" End))
+    in
+    if List.member "🚀" [ "a", "🚀" ] && has [End, Next "🚀" (Next "tail" End)] then 42 else 0
+`);
+    assert.deepEqual([-1, 0].map(exports.answer), [42, 0]);
+});
+
 test('structural equality follows recursive layouts without comparing pointers', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

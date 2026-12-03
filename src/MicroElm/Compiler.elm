@@ -127,6 +127,7 @@ type alias CallTarget =
 type Invocation
     = Direct (List Instruction)
     | DirectOrdered Int
+    | DirectEquality Int
     | DirectHelper Int { locals : Int, body : List Instruction }
     | LinkedHelper Int { locals : Int, body : List Instruction } (List IndexedFunction)
     | OrderedHelper Int { locals : Int, body : List Instruction }
@@ -251,7 +252,7 @@ compileFor profile core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "all", "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "indexedMap", "isEmpty", "length", "map", "map2", "partition", "range", "repeat", "reverse", "singleton", "sort", "sortBy", "take", "unzip" ]
+    [ "all", "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "indexedMap", "isEmpty", "length", "map", "map2", "member", "partition", "range", "repeat", "reverse", "singleton", "sort", "sortBy", "take", "unzip" ]
 
 
 type alias ListModule =
@@ -1678,6 +1679,14 @@ lowerCore dataContext imports liftIndices start core =
 
                                 Nothing ->
                                     prepareFunctions scope start source
+                                        |> Result.map
+                                            (\functions ->
+                                                if stock then
+                                                    Dict.update "member" (Maybe.map (\function -> { function | signature = { params = [ Parameter equalityType, Custom "List" [ Parameter equalityType ] ], result = Boolean } })) functions
+
+                                                else
+                                                    functions
+                                            )
             in
             checked
                 |> Result.andThen
@@ -2380,18 +2389,22 @@ lowerFunction functions liftIndices dataContext { index, definition, signature }
         sourceArity =
             List.length definition.params
 
-        ordered =
-            needsComparison signature
+        witnessSlot =
+            if needsComparison signature then
+                Just comparisonSlot
 
-        paramCount =
-            sourceArity + (if ordered then 1 else 0)
-
-        withWitness locals =
-            if ordered then
-                Dict.insert comparisonSlot { index = sourceArity, kind = Integer } locals
+            else if needsEquality signature then
+                Just equalitySlot
 
             else
-                locals
+                Nothing
+
+        paramCount =
+            sourceArity + (if witnessSlot == Nothing then 0 else 1)
+
+        withWitness locals =
+            Maybe.map (\key -> Dict.insert key { index = sourceArity, kind = Integer } locals) witnessSlot
+                |> Maybe.withDefault locals
     in
     unique "parameter" (List.map2 Tuple.pair definition.params signature.params |> List.indexedMap (\i ( param, kind ) -> ( param, { index = i, kind = Kind.rigidify kind } )))
         |> Result.andThen
@@ -2805,7 +2818,7 @@ runtimeHelperKey context helper =
 
 generatedKey : Int -> Int -> Int
 generatedKey slot family =
-    -(5 * slot + family)
+    -(6 * slot + family)
 
 
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
@@ -2879,7 +2892,7 @@ lowerCall expected functions scope name args target =
                                             value =
                                                 emitCall scope.nextSlot kind (List.concat target.environment) (witness.code ++ callSuffix target target.environment) values
                                         in
-                                        linkDirectHelper scope.dataContext target { value | lifted = value.lifted ++ witness.lifted }
+                                        linkDirectHelper scope.dataContext target { value | lifted = value.lifted ++ witness.lifted, localLimit = max value.localLimit witness.localLimit }
                                     )
                         )
         in
@@ -2931,8 +2944,23 @@ comparisonSlot =
     "$comparison"
 
 
+equalitySlot : String
+equalitySlot =
+    "$equality"
+
+
+equalityType : String
+equalityType =
+    "$equatable"
+
+
+needsEquality : Signature -> Bool
+needsEquality signature =
+    List.any (Kind.parameters >> Set.member equalityType) (signature.result :: signature.params)
+
+
 type alias Witness =
-    { code : List Instruction, lifted : List IndexedFunction }
+    { code : List Instruction, lifted : List IndexedFunction, localLimit : Int }
 
 
 comparisonFunction : DataContext -> IndexedFunction
@@ -2951,7 +2979,7 @@ comparisonWitness : Scope -> Span -> Kind -> Result Error Witness
 comparisonWitness scope span kind =
     let
         single code =
-            { code = [ code ], lifted = [] }
+            { code = [ code ], lifted = [], localLimit = 0 }
 
         unsupported =
             Err (at span ("Expected comparable Int, String, Char, list, or tuple, got " ++ Kind.text kind))
@@ -2967,6 +2995,7 @@ comparisonWitness scope span kind =
                 pack parts =
                     { code = [ CustomRuntime.int count ] ++ List.concatMap .code parts ++ fixed ++ [ Wasm.Call key ]
                     , lifted = indexedFunction key 4 { kind = Integer, code = helper.body, localLimit = 4 + helper.locals, lifted = [] } :: List.concatMap .lifted parts
+                    , localLimit = 0
                     }
             in
             traverse (comparisonWitness scope span) children |> Result.map pack
@@ -3014,11 +3043,14 @@ witnessArgument scope name target substitutions =
         DirectOrdered _ ->
             resolveWitness ()
 
+        DirectEquality _ ->
+            equalityWitness scope name.span (Dict.get equalityType substitutions |> Maybe.withDefault Unresolved)
+
         OrderedHelper _ _ ->
             resolveWitness ()
 
         _ ->
-            Ok { code = [], lifted = [] }
+            Ok { code = [], lifted = [], localLimit = 0 }
 
 
 applyReturned : Kind -> Functions -> Scope -> Name -> List Expr -> Typed -> Result Error Typed
@@ -3053,6 +3085,9 @@ callSuffix target environment =
             instructions
 
         DirectOrdered index ->
+            [ Wasm.Call index ]
+
+        DirectEquality index ->
             [ Wasm.Call index ]
 
         OrderedHelper key _ ->
@@ -3121,7 +3156,7 @@ lowerPartial expected functions scope name args target remaining =
                 Ok
                     (linkDirectHelper scope.dataContext target
                         { closure
-                            | localLimit = List.foldl (.localLimit >> max) closure.localLimit values
+                            | localLimit = List.foldl (.localLimit >> max) (max closure.localLimit witness.localLimit) values
                             , lifted = closure.lifted ++ List.concatMap .lifted values ++ witness.lifted
                         }
                     )
@@ -3144,7 +3179,7 @@ lowerPartial expected functions scope name args target remaining =
                 checkArgumentsFrom initial functions { scope | nextSlot = scope.nextSlot + 1 } name provided args
                     |> Result.andThen
                         (\( substitutions, values ) ->
-                            witnessArgument scope name target substitutions |> Result.andThen (finish substitutions values)
+                            witnessArgument { scope | nextSlot = scope.nextSlot + 1 } name target substitutions |> Result.andThen (finish substitutions values)
                         )
             )
 
@@ -4241,11 +4276,16 @@ lowerLocalFunction functions annotated binding references setup =
                 used =
                     captureNames outer references
             in
-            if Dict.member comparisonSlot outer.locals && not (List.member comparisonSlot used) then
-                comparisonSlot :: used
+            List.foldr
+                (\slot captured ->
+                    if Dict.member slot outer.locals && not (List.member slot used) then
+                        slot :: captured
 
-            else
+                    else
+                        captured
+                )
                 used
+                [ comparisonSlot, equalitySlot ]
 
         captureCount =
             List.length captures
@@ -4460,8 +4500,13 @@ functionValue expected scope name index params result captures =
                     |> Maybe.withDefault Unresolved
                     |> comparisonWitness scope name.span
 
+            else if needsEquality { params = params, result = result } then
+                Maybe.andThen (Dict.get equalityType) substitutions
+                    |> Maybe.withDefault Unresolved
+                    |> equalityWitness { scope | nextSlot = scope.nextSlot + 1 } name.span
+
             else
-                Ok { code = [], lifted = [] }
+                Ok { code = [], lifted = [], localLimit = 0 }
 
         captureCodes =
             List.map (.index >> Wasm.LocalGet >> List.singleton) captures
@@ -4490,7 +4535,7 @@ functionValue expected scope name index params result captures =
                 closure =
                     generatedCallback scope (generatedKey index 3) kind arity (captureCodes ++ capturedWitness) { kind = result, code = code, localLimit = arity, lifted = [] }
             in
-            { closure | lifted = closure.lifted ++ extra.lifted }
+            { closure | lifted = closure.lifted ++ extra.lifted, localLimit = max closure.localLimit extra.localLimit }
     in
     if Kind.isResolved kind then
         Result.map generate witness
@@ -4537,6 +4582,9 @@ resolveGlobal functions dataContext name =
                         , invocation =
                             if needsComparison function.signature then
                                 DirectOrdered function.index
+
+                            else if needsEquality function.signature then
+                                DirectEquality function.index
 
                             else
                                 Direct [ Wasm.Call function.index ]
@@ -5042,6 +5090,45 @@ prefixOperator name =
             Nothing
 
 
+equalityWitness : Scope -> Span -> Kind -> Result Error Witness
+equalityWitness scope span kind =
+    if kind == Rigid equalityType then
+        Dict.get equalitySlot scope.locals
+            |> Maybe.map (\slot -> { code = [ Wasm.LocalGet slot.index ], lifted = [], localLimit = 0 })
+            |> Result.fromMaybe (at span "Missing equality witness")
+
+    else
+        let
+            site =
+                span.start * scope.dataContext.allocatorIndex + scope.functionIndex
+
+            ( locals, captures, load ) =
+                case Dict.get comparisonSlot scope.locals of
+                    Just witness ->
+                        ( Dict.singleton comparisonSlot { kind = Integer, index = 3 }
+                        , [ [ Wasm.LocalGet witness.index ] ]
+                        , [ Wasm.LocalGet 0 ] ++ CustomRuntime.loadField 0 ++ [ Wasm.LocalSet 3 ]
+                        )
+
+                    Nothing ->
+                        ( Dict.empty, [], [] )
+
+            finish ( body, graph ) =
+                let
+                    closure =
+                        generatedCallback scope (generatedKey site 5) (Function [ kind, kind ] Boolean) 3 captures
+                            { kind = Boolean
+                            , code = load ++ body ++ [ Wasm.I64ExtendI32U ]
+                            , localLimit = 3 + List.length captures
+                            , lifted = []
+                            }
+                in
+                { code = closure.code, lifted = closure.lifted ++ graph.lifted, localLimit = closure.localLimit }
+        in
+        equalityPlan { scope | locals = locals } span site 0 [ Wasm.LocalGet 1 ] [ Wasm.LocalGet 2 ] kind { entries = [], lifted = [] }
+            |> Result.map finish
+
+
 lowerStructuralEquality : Scope -> Span -> Instruction -> Typed -> Typed -> Result Error Typed
 lowerStructuralEquality scope span instruction left right =
     let
@@ -5217,7 +5304,29 @@ lowerBinary functions scope span operator left right =
                                         flag =
                                             [ instruction, Wasm.I64ExtendI32U ]
                                     in
-                                    if b.kind == Integer || (equality && (b.kind == Boolean || b.kind == Unit)) then
+                                    if equality && b.kind == Rigid equalityType then
+                                        Dict.get equalitySlot scope.locals
+                                            |> Result.fromMaybe (at span "Missing equality witness")
+                                            |> Result.map
+                                                (\slot ->
+                                                    let
+                                                        pointer =
+                                                            [ Wasm.LocalGet slot.index ]
+
+                                                        invert =
+                                                            if instruction == Wasm.I64Ne then
+                                                                [ Wasm.I64Eqz, Wasm.I64ExtendI32U ]
+
+                                                            else
+                                                                []
+                                                    in
+                                                    combine Boolean
+                                                        (\first second -> pointer ++ first ++ second ++ pointer ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect 3 0 ] ++ invert)
+                                                        a
+                                                        b
+                                                )
+
+                                    else if b.kind == Integer || (equality && (b.kind == Boolean || b.kind == Unit)) then
                                         Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
 
                                     else if equality && not (Kind.comparable b.kind) then
