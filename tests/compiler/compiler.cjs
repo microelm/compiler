@@ -955,6 +955,24 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('call result context reaches an inner fold with an empty accumulator', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+wrap : List a -> Maybe (List a)
+wrap items = Just items
+
+keep : (a -> Bool) -> List a -> Maybe (List a)
+keep predicate items =
+    wrap (List.foldr (\\value acc -> if predicate value then value :: acc else acc) [] items)
+
+answer n =
+    case keep (\\value -> value > n) [1, 2, 3] of
+        Just kept -> List.length kept
+        Nothing -> -1
+`);
+    assert.deepEqual([0, 1, 2, 3].map(exports.answer), [3, 2, 1, 0]);
+});
+
 test('Elm.JsArray folds in both directions and leaves an empty accumulator untouched', async () => {
     const { exports } = await instantiate(`module Demo exposing (left, right, empty)
 import Elm.JsArray as Array

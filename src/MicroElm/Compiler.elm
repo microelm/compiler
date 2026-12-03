@@ -2416,8 +2416,30 @@ lowerCall expected functions scope name args target =
                 let
                     specialize solutions =
                         Kind.constrain target.kind resultContext solutions |> Maybe.withDefault solutions
+
+                    check initial =
+                        checkArgumentsWith initial specialize functions scope name target.params applied
+
+                    contextualize original =
+                        let
+                            initial =
+                                specialize Dict.empty
+                        in
+                        if List.any ((/=) Unresolved) (Dict.values initial) then
+                            check initial |> Result.mapError (always original)
+
+                        else
+                            Err original
                 in
-                checkArgumentsWith Dict.empty specialize functions scope name target.params applied
+                check Dict.empty
+                    |> (\checked ->
+                            case checked of
+                                Ok _ ->
+                                    checked
+
+                                Err original ->
+                                    contextualize original
+                       )
                     |> Result.andThen
                         (\( substitutions, values ) ->
                             witnessArgument scope name target substitutions
