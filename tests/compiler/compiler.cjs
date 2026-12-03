@@ -955,6 +955,43 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('sibling definitions and a piped dictionary constrain closed callback records', async () => {
+    const dict = { name: 'Dict', source: readCore('Dict.elm') };
+    const artifact = await compile(`module Demo exposing (answer)
+import Dict
+
+start = { item = Nothing, unused = Nothing, count = 40, label = "original" }
+
+bump _ state = { state | count = state.count + 2 }
+setItem wrap text state = { state | item = Just (wrap text) }
+
+type Item = Item String
+
+choose key text state =
+    Dict.fromList
+        [ ( "set", setItem Item )
+        , ( "bump", bump )
+        , ( "label", \\value current -> { current | label = value } )
+        ]
+        |> (\\dict ->
+                case Dict.get key dict of
+                    Just operation -> operation text state
+                    Nothing -> state
+           )
+
+answer n =
+    let
+        changed = choose (if n < 0 then "set" else "bump") "set" start
+    in
+    case changed.item of
+        Just (Item text) -> if text == "set" && changed.label == "original" then 41 else 0
+        Nothing -> changed.count
+`, listCore, preludeCore, coreData, [dict]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual([-1, 0].map(instance.exports.answer), [41, 42]);
+});
+
 test('private inference sees record updates, projections, and callback expressions', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

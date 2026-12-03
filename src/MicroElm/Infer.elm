@@ -1,4 +1,4 @@
-module MicroElm.Infer exposing (Environment, Signature, letSignatures, localSignature, signature)
+module MicroElm.Infer exposing (Environment, Signature, applicationKinds, groupSignatures, letSignatures, localSignature, signature)
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
@@ -176,6 +176,106 @@ letSignatures outer expected annotated bindings body =
     in
     (collect declare (List.filter (.params >> List.isEmpty >> not) bindings) |> andThen solve) initial
         |> Maybe.map Tuple.first
+
+
+{-| Check pending top-level signatures together, so sibling calls can constrain
+closed record layouts. Known functions still instantiate separately at each call.
+-}
+groupSignatures : Environment -> List Definition -> List ( Definition, Signature ) -> Dict String Signature
+groupSignatures outer pending callers =
+    let
+        declare definition =
+            collect (always fresh) definition.params
+                |> andThen (\params -> fresh |> andThen (\result -> succeed ( definition, { params = params, result = result } )))
+
+        solve entries =
+            let
+                local ( definition, item ) =
+                    ( definition.name.text
+                    , if List.isEmpty item.params then
+                        item.result
+
+                      else
+                        Function item.params item.result
+                    )
+
+                scope =
+                    { outer | locals = Dict.union (Dict.fromList (List.map local entries)) outer.locals }
+
+                check ( definition, item ) state =
+                    let
+                        env =
+                            { scope | locals = Dict.union (parameterBindings definition.params item.params) scope.locals }
+                    in
+                    -- An expression outside the inference subset contributes no constraints;
+                    -- lowering still checks every declaration against its published type.
+                    Just (Maybe.withDefault ( (), state ) (inferAs env item.result definition.body state))
+
+                collectSolved state =
+                    let
+                        finish ( definition, item ) =
+                            let
+                                params =
+                                    List.map (normalize state) item.params
+
+                                result =
+                                    normalize state item.result
+
+                                inputs =
+                                    List.foldl (Kind.parameters >> Set.union) Set.empty params
+
+                                outputs =
+                                    Kind.parameters result
+                            in
+                            -- Do not publish a function that still has an unconstrained output.
+                            if Set.isEmpty (Set.diff outputs inputs) && List.all (Kind.rigidify >> Kind.isResolved) (result :: params) then
+                                Just ( definition.name.text, { params = params, result = result } )
+
+                            else
+                                Nothing
+                    in
+                    succeed (List.filterMap finish entries |> Dict.fromList) state
+            in
+            collect check (entries ++ callers)
+                |> andThen (\_ -> solveDeferred)
+                |> andThen (\_ -> collectSolved)
+    in
+    (collect declare pending |> andThen solve) initial
+        |> Maybe.map Tuple.first
+        |> Maybe.withDefault Dict.empty
+
+
+applicationKinds : Environment -> Kind -> List Name -> Expr -> List Expr -> Maybe (List Kind)
+applicationKinds env expected params body args =
+    let
+        solve kinds =
+            let
+                local =
+                    { env | locals = Dict.union (parameterBindings params kinds) env.locals }
+
+                result =
+                    if Kind.isResolved expected then
+                        inferAs local expected body
+
+                    else
+                        infer local body |> andThen (\_ -> succeed ())
+            in
+            result
+                |> andThen (\_ -> solveDeferred)
+                |> andThen
+                    (\_ state ->
+                        let
+                            known =
+                                List.map (normalize state) kinds
+                        in
+                        if List.all Kind.isResolved known then
+                            succeed known state
+
+                        else
+                            Nothing
+                    )
+    in
+    (collect (infer env) args |> andThen solve) initial |> Maybe.map Tuple.first
 
 
 parameterBindings : List Name -> List Kind -> Dict String Kind

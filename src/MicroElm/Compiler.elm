@@ -1426,7 +1426,13 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
                         |> Result.toMaybe
                         |> Maybe.map (\target -> { params = target.params, result = target.kind })
 
-        visit active name (( functions, visited ) as current) =
+        environment functions =
+            { locals = Dict.empty, global = lookup functions, constructor = inferenceConstructor dataContext }
+
+        references function =
+            Bindings.free function.definition.params function.definition.body |> List.map .text
+
+        visit active name (( functions, visited, solved ) as current) =
             case Dict.get name candidates of
                 Nothing ->
                     current
@@ -1436,33 +1442,62 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
                         current
 
                     else if Set.member name active then
-                        ( functions, Dict.insert name False visited )
+                        ( functions, Dict.insert name False visited, solved )
 
                     else
                         let
                             dependencies =
-                                Bindings.free function.definition.params function.definition.body |> List.map .text
+                                references function
 
-                            ( ready, seen ) =
+                            ( ready, seen, known ) =
                                 List.foldl (visit (Set.insert name active)) current dependencies
 
                             acyclic =
                                 List.all (\dependency -> Dict.get dependency seen /= Just False) dependencies
 
                             inferred =
-                                if acyclic then
-                                    -- Lowering still checks every body and reports source diagnostics.
-                                    Infer.signature { locals = Dict.empty, global = lookup ready, constructor = inferenceConstructor dataContext } function.definition
-                                        |> Maybe.map (\signature -> Dict.insert name { function | signature = signature } ready)
-                                        |> Maybe.withDefault ready
+                                if acyclic && List.all (\dependency -> not (Dict.member dependency candidates) || Set.member dependency known) dependencies then
+                                    Infer.signature (environment ready) function.definition
 
                                 else
-                                    ready
+                                    Nothing
                         in
-                        ( inferred, Dict.insert name acyclic seen )
+                        case inferred of
+                            Just signature ->
+                                ( Dict.insert name { function | signature = signature } ready, Dict.insert name True seen, Set.insert name known )
+
+                            Nothing ->
+                                ( ready, Dict.insert name acyclic seen, known )
+
+        ( independent, completed, generalized ) =
+            List.foldl (visit Set.empty) ( defaults, Dict.empty, Set.empty ) (Dict.keys candidates)
+
+        pending =
+            Dict.filter (\name _ -> Dict.get name completed == Just True && not (Set.member name generalized)) candidates
+
+        callers =
+            Dict.values independent
+                |> List.filter (\function -> Set.member function.definition.name.text fixed && List.any (\name -> Dict.member name pending) (references function))
+                |> List.map (\function -> ( function.definition, rigidSignature function.signature ))
+
+        shared =
+            if Dict.isEmpty pending then
+                Dict.empty
+
+            else
+                Infer.groupSignatures (environment independent) (List.map .definition (Dict.values pending)) callers
     in
     -- shortcut: cycles retain the existing default signatures until we infer recursive groups.
-    List.foldl (visit Set.empty) ( defaults, Dict.empty ) (Dict.keys candidates) |> Tuple.first
+    Dict.map
+        (\name function ->
+            case Dict.get name shared of
+                Just signature ->
+                    { function | signature = signature }
+
+                Nothing ->
+                    function
+        )
+        independent
 
 
 lowerCore : DataContext -> List CustomType -> Dict Int Int -> Int -> Maybe Source -> Result Error ( Functions, List (List IndexedFunction) )
@@ -2300,8 +2335,25 @@ lowerImmediateLambda expected functions outer params body args =
                         , (value.code ++ [ Wasm.LocalSet slot ]) :: stores
                         )
                     )
+
+        argumentScope =
+            { outer | nextSlot = bodyStart }
+
+        lowerArguments =
+            case traverse (lowerExpr functions argumentScope) args of
+                Ok values ->
+                    Ok values
+
+                Err original ->
+                    case Infer.applicationKinds (localInference functions outer) expected params body args of
+                        Just kinds ->
+                            traverse (\( kind, expr ) -> lowerAs kind functions argumentScope expr) (List.map2 Tuple.pair kinds args)
+                                |> Result.mapError (always original)
+
+                        Nothing ->
+                            Err original
     in
-    traverse (lowerExpr functions { outer | nextSlot = bodyStart }) args
+    lowerArguments
         |> Result.andThen
             (\values ->
                 List.foldl (\entry -> Result.andThen (bind entry)) (Ok ( outer, [] )) (List.map2 Tuple.pair params values)
@@ -4033,7 +4085,13 @@ functionValue expected scope name index params result captures =
                 template
 
             else
-                Maybe.map (\solved -> Kind.instantiate solved template) substitutions |> Maybe.withDefault template
+                case ( expected, substitutions ) of
+                    ( Function _ _, Just solved ) ->
+                        -- Pick one consistent representation for unconstrained generic slots at this use site.
+                        Kind.instantiate (Dict.map (\_ -> closeCallbackKind) solved) template
+
+                    _ ->
+                        template
 
         witness =
             if needsComparison { params = params, result = result } then
@@ -4078,6 +4136,25 @@ functionValue expected scope name index params result captures =
 
     else
         Err (at name.span ("A callback needs a concrete signature" ++ (if name.text == "$lambda" then "" else ": " ++ name.text)))
+
+
+closeCallbackKind : Kind -> Kind
+closeCallbackKind kind =
+    case kind of
+        Unresolved ->
+            Integer
+
+        Custom owner parameters ->
+            Custom owner (List.map closeCallbackKind parameters)
+
+        Record fields ->
+            Record (Dict.map (\_ -> closeCallbackKind) fields)
+
+        Function params result ->
+            Function (List.map closeCallbackKind params) (closeCallbackKind result)
+
+        _ ->
+            kind
 
 
 resolveGlobal : Functions -> DataContext -> Name -> Result Error CallTarget
