@@ -1065,6 +1065,18 @@ answer n =
     assert.equal(exports.answer(40), 42);
 });
 
+test('upstream List filtering, generation, and concatenation compose in Wasm', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer =
+    List.range 1 4
+        |> List.filter (\\n -> n > 1)
+        |> List.filterMap (\\n -> if n < 4 then Just n else Nothing)
+        |> List.concatMap (List.repeat 2)
+        |> List.foldl (\\n acc -> acc * 10 + n) 0
+`);
+    assert.equal(exports.answer(), 2233);
+});
+
 test('the upstream List append and head preserve element type and order', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

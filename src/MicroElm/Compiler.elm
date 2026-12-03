@@ -223,7 +223,7 @@ compileWithModules core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "append", "drop", "foldl", "foldr", "head", "isEmpty", "length", "map", "reverse", "singleton" ]
+    [ "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "isEmpty", "length", "map", "range", "repeat", "reverse", "singleton" ]
 
 
 readList : Bool -> String -> Result { message : String } ( Bool, Source )
@@ -240,7 +240,14 @@ readList hasMaybe source =
                 listHelpers
 
             else
-                List.filter (\helper -> helper /= "head") listHelpers
+                List.filter (\helper -> helper /= "head" && helper /= "filterMap") listHelpers
+
+        private =
+            if hasMaybe then
+                [ "foldrHelper", "maybeCons", "rangeHelp", "repeatHelp" ]
+
+            else
+                [ "foldrHelper", "rangeHelp", "repeatHelp" ]
     in
     if not (String.contains "\nimport Elm.Kernel.List\n" source) then
         -- Continue accepting an explicit trusted list implementation supplied by the caller.
@@ -253,7 +260,7 @@ readList hasMaybe source =
         Err { message = "Expected the upstream (::) fixity and kernel binding" }
 
     else
-        traverse (stockDeclaration "List" source) ("foldrHelper" :: helpers)
+        traverse (stockDeclaration "List" source) (private ++ helpers)
             |> Result.andThen
                 (\bodies ->
                     -- Wasm supplies the list constructors and the body of the native cons function.
@@ -2939,19 +2946,23 @@ checkArgumentsWith initial specialize functions scope name params args =
                 Compose _ _ _ ->
                     True
 
-                Apply callee [] ->
-                    String.startsWith "." callee.text
+                Apply callee applied ->
+                    let
+                        partial targetParams targetResult =
+                            List.length targetParams > List.length applied && not (Kind.isResolved (Function targetParams targetResult))
+                    in
+                    (List.isEmpty applied && String.startsWith "." callee.text)
                         || (Dict.get callee.text scope.localFunctions
-                                |> Maybe.map (\local -> not (Set.isEmpty (Kind.parameters (Function local.params local.kind))))
+                                |> Maybe.map (\local -> partial local.params local.kind)
                                 |> Maybe.withDefault False
                            )
                         || (resolveGlobal functions scope.dataContext callee
                                 |> Result.toMaybe
-                                |> Maybe.map (\target -> not (List.isEmpty target.params) && not (Kind.isResolved (Function target.params target.kind)))
+                                |> Maybe.map (\target -> partial target.params target.kind)
                                 |> Maybe.withDefault False
                            )
                         || (Dict.get callee.text scope.dataContext.types.aliases
-                                |> Maybe.map (\alias_ -> alias_.constructor /= Nothing && not (List.isEmpty alias_.params))
+                                |> Maybe.map (\alias_ -> not (List.isEmpty alias_.params) && (alias_.constructor |> Maybe.map (.fields >> List.length >> (\arity -> arity > List.length applied)) |> Maybe.withDefault False))
                                 |> Maybe.withDefault False
                            )
 
