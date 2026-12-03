@@ -1115,6 +1115,23 @@ answer n =
     assert.deepEqual([20, 21, 22].map(exports.answer), [3, 1, 0]);
 });
 
+test('composition result context specializes callbacks inside a sink record', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+encodeInto : { initialState : state, addByte : Int -> state -> state } -> Int -> Result String state
+encodeInto sink n = Ok (sink.addByte 2 (sink.addByte n sink.initialState))
+
+encode : Int -> Result String (List Int)
+encode = encodeInto { initialState = [], addByte = (::) } >> Result.map List.reverse
+
+answer n =
+    case encode n of
+        Ok [a, b] -> a * 10 + b
+        _ -> 0
+`);
+    assert.equal(exports.answer(4), 42);
+});
+
 test('composition rejects incompatible intermediate types', async () => {
     const { error } = await compile(`module Demo exposing (answer)
 positive n = n > 0

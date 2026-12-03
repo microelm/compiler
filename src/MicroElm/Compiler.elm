@@ -1934,7 +1934,7 @@ lowerWithExpected expected functions scope expr =
             lowerLambda expected functions scope marker params body
 
         RecordExpr base fields ->
-            lowerRecord functions scope base fields
+            lowerRecord expected functions scope base fields
 
         FieldAccess base field ->
             lowerField functions scope base field
@@ -2078,19 +2078,51 @@ lowerComposition expected functions scope forward left right =
 
                 _ ->
                     Err (at second.span "Expected a unary function for composition")
-    in
-    -- shortcut: the first operand must resolve its result from its inputs or context.
-    lowerAs (Function [ input ] Unresolved) functions operands first
-        |> Result.andThen
-            (\a ->
-                case a.kind of
-                    Function [ param ] middle ->
-                        lowerAs (Function [ middle ] output) functions operands second
-                            |> Result.andThen (finish param a)
 
-                    _ ->
-                        Err (at first.span "Expected a unary function for composition")
-            )
+        fromInput =
+            lowerAs (Function [ input ] Unresolved) functions operands first
+                |> Result.andThen
+                    (\a ->
+                        case a.kind of
+                            Function [ param ] middle ->
+                                lowerAs (Function [ middle ] output) functions operands second
+                                    |> Result.andThen (finish param a)
+
+                            _ ->
+                                Err (at first.span "Expected a unary function for composition")
+                    )
+
+        fromOutput () =
+            lowerAs (Function [ Unresolved ] output) functions operands second
+                |> Result.andThen
+                    (\b ->
+                        case b.kind of
+                            Function [ middle ] _ ->
+                                lowerAs (Function [ input ] middle) functions operands first
+                                    |> Result.andThen
+                                        (\a ->
+                                            case a.kind of
+                                                Function [ param ] _ ->
+                                                    finish param a b
+
+                                                _ ->
+                                                    Err (at first.span "Expected a unary function for composition")
+                                        )
+
+                            _ ->
+                                Err (at second.span "Expected a unary function for composition")
+                    )
+    in
+    case fromInput of
+        Err error ->
+            if Kind.isResolved output then
+                fromOutput () |> Result.mapError (always error)
+
+            else
+                Err error
+
+        Ok value ->
+            Ok value
 
 
 {-| Reserve the part of the named-adapter key range above all source function indices.
@@ -2604,14 +2636,22 @@ lowerField functions scope base field =
             )
 
 
-lowerRecord : Functions -> Scope -> Maybe Name -> List ( Name, Expr ) -> Result Error Typed
-lowerRecord functions scope base fields =
+lowerRecord : Kind -> Functions -> Scope -> Maybe Name -> List ( Name, Expr ) -> Result Error Typed
+lowerRecord expected functions scope base fields =
     let
         slot =
             scope.nextSlot
 
+        fieldKind name =
+            case expected of
+                Record kinds ->
+                    Dict.get name kinds |> Maybe.withDefault Unresolved
+
+                _ ->
+                    Unresolved
+
         lowerItem fieldScope ( name, expr ) =
-            lowerExpr functions fieldScope expr |> Result.map (Tuple.pair name.text)
+            lowerWithExpected (fieldKind name.text) functions fieldScope expr |> Result.map (Tuple.pair name.text)
 
         construct =
             traverse (lowerItem { scope | nextSlot = slot + 1 }) fields
