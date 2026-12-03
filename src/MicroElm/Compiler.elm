@@ -2796,8 +2796,9 @@ checkArgumentsWith initial specialize functions scope name params args =
                                 |> Maybe.map (\local -> not (Set.isEmpty (Kind.parameters (Function local.params local.kind))))
                                 |> Maybe.withDefault False
                            )
-                        || (Dict.get callee.text functions
-                                |> Maybe.map (.signature >> (\target -> not (List.isEmpty target.params) && not (Kind.isResolved (Function target.params target.result))))
+                        || (resolveGlobal functions scope.dataContext callee
+                                |> Result.toMaybe
+                                |> Maybe.map (\target -> not (List.isEmpty target.params) && not (Kind.isResolved (Function target.params target.kind)))
                                 |> Maybe.withDefault False
                            )
                         || (Dict.get callee.text scope.dataContext.types.aliases
@@ -3932,15 +3933,25 @@ namedCallback expected functions scope name =
                 Just (localCallback expected scope name local)
 
             Nothing ->
-                Dict.get name.text functions
-                    |> Maybe.andThen
-                        (\function ->
-                            if List.isEmpty function.signature.params then
-                                Nothing
+                case Dict.get name.text functions of
+                    Just function ->
+                        if List.isEmpty function.signature.params then
+                            Nothing
 
-                            else
-                                Just (functionValue expected scope name function.index function.signature.params function.signature.result [])
-                        )
+                        else
+                            Just (functionValue expected scope name function.index function.signature.params function.signature.result [])
+
+                    Nothing ->
+                        resolveGlobal functions scope.dataContext name
+                            |> Result.toMaybe
+                            |> Maybe.andThen
+                                (\target ->
+                                    if List.isEmpty target.params then
+                                        Nothing
+
+                                    else
+                                        Just (lowerPartial expected functions scope name [] target target.params)
+                                )
 
 
 localCallback : Kind -> Scope -> Name -> LocalFunction -> Result Error Typed

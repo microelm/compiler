@@ -955,6 +955,21 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('constructors and native functions can be passed as callbacks', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+answer n =
+    let
+        count : String -> Int
+        count = String.toList >> List.length
+    in
+    case List.map Just [n, 0] of
+        Just value :: _ -> value + count "🚀x"
+        _ -> 0
+`);
+    assert.equal(exports.answer(40), 42);
+});
+
 test('the upstream List append and head preserve element type and order', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 
