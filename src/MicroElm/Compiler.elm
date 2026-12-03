@@ -460,8 +460,20 @@ readBasics source =
                     )
     in
     if String.startsWith "module Basics exposing" header then
-        traverse check [ ( "//", [ "left", "7" ], "idiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
+        traverse check [ ( "//", [ "left", "7" ], "idiv" ), ( "/", [ "left", "7" ], "fdiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
             |> Result.andThen (traverse checkKernel)
+            |> Result.andThen
+                (\_ ->
+                    let
+                        verify ( name, signature ) =
+                            if usesKernel "Basics" name source && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n") source && List.member name (stockHeader source) then
+                                Ok ()
+
+                            else
+                                Err { message = "Expected the upstream " ++ name ++ " export and kernel binding" }
+                    in
+                    traverse verify [ ( "toFloat", "Int -> Float" ), ( "floor", "Float -> Int" ), ( "ceiling", "Float -> Int" ) ]
+                )
             |> Result.andThen (\_ -> check ( "++", [ "right", "5" ], "append" ))
             |> Result.andThen
                 (\target ->
@@ -866,7 +878,7 @@ preludeExports basics types sources context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "compare", "modBy", "not" ]
+    [ "ceiling", "compare", "floor", "modBy", "not", "toFloat" ]
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -1600,6 +1612,9 @@ resolveType context expanding isParameter ref =
             case name.text of
                 "Int" ->
                     atom Integer
+
+                "Float" ->
+                    atom Floating
 
                 "Bool" ->
                     atom Boolean
@@ -3873,6 +3888,13 @@ builtinFunction context name =
             else
                 Nothing
 
+        basicsUnary param kind instructions =
+            if context.basics then
+                Just { params = [ param ], kind = kind, environment = [], invocation = Direct instructions }
+
+            else
+                Nothing
+
         stringKernel params kind invocation =
             if context.stringKernel then
                 Just { params = params, kind = kind, environment = [], invocation = invocation }
@@ -3896,11 +3918,16 @@ builtinFunction context name =
             coreCompare context
 
         "not" ->
-            if context.basics then
-                Just { params = [ Boolean ], kind = Boolean, environment = [], invocation = Direct [ Wasm.I64Eqz, Wasm.I64ExtendI32U ] }
+            basicsUnary Boolean Boolean [ Wasm.I64Eqz, Wasm.I64ExtendI32U ]
 
-            else
-                Nothing
+        "toFloat" ->
+            basicsUnary Integer Floating [ Wasm.F64ConvertI64S, Wasm.I64ReinterpretF64 ]
+
+        "floor" ->
+            basicsUnary Floating Integer [ Wasm.F64ReinterpretI64, Wasm.F64Floor, Wasm.I64TruncF64S ]
+
+        "ceiling" ->
+            basicsUnary Floating Integer [ Wasm.F64ReinterpretI64, Wasm.F64Ceil, Wasm.I64TruncF64S ]
 
         "modBy" ->
             if context.basics then
@@ -4226,6 +4253,15 @@ lowerBinary functions scope span operator left right =
 
         Divide ->
             fromBasics "//" divide
+
+        FloatDivide ->
+            fromBasics "/"
+                (\_ ->
+                    Result.map2
+                        (combine Floating (\a b -> a ++ [ Wasm.F64ReinterpretI64 ] ++ b ++ [ Wasm.F64ReinterpretI64, Wasm.F64Div, Wasm.I64ReinterpretF64 ]))
+                        (lowerAs Floating functions scope left)
+                        (lowerAs Floating functions scope right)
+                )
 
         Append ->
             fromBasics "++" append

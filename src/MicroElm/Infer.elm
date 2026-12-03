@@ -253,6 +253,9 @@ infer env expr =
                         Divide ->
                             Just Integer
 
+                        FloatDivide ->
+                            Just Floating
+
                         Append ->
                             Just Text
 

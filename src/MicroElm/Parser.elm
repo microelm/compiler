@@ -143,6 +143,7 @@ type Operator
     | Subtract
     | Multiply
     | Divide
+    | FloatDivide
     | Append
     | And
     | Or
@@ -228,7 +229,7 @@ Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {no
 Compared      <- AppendOrCons / {expectedOperand}
 AppendOrCons  <- Sum (H ('::' H (AppendOrCons / {expectedListExpr}) {exprCons} / '++' H (AppendOrCons / {expectedOperand}) {append}))?
 Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
-Product       <- Composition (H ('*' H (Composition / {expectedOperand}) {multiply} / '//' H (Composition / {expectedOperand}) {divide}))*
+Product       <- Composition (H ('*' H (Composition / {expectedOperand}) {multiply} / '//' H (Composition / {expectedOperand}) {divide} / '/' ![=/] H (Composition / {expectedOperand}) {floatDivide}))*
 Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOperand}) {composeBackward})+)?
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
@@ -1459,6 +1460,9 @@ action source lines event value offset state =
 
         "multiply" ->
             binary Multiply state
+
+        "floatDivide" ->
+            binary FloatDivide state
 
         "divide" ->
             binary Divide state

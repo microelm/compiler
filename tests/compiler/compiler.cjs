@@ -932,6 +932,20 @@ answer n =
     assert.match(error.message, /Expected Char, got Int/);
 });
 
+test('Float division and rounding use f64 internally without widening the host ABI', async () => {
+    const { exports } = await instantiate(`module Demo exposing (lower, upper)
+import Basics as B exposing (toFloat)
+ratio : Int -> Float
+ratio n = toFloat n / toFloat 2
+lower n = B.floor (ratio n)
+upper n = ceiling (ratio n)
+`);
+    assert.deepEqual([-7, -6, 6, 7].map(exports.lower), [-4, -3, 3, 3]);
+    assert.deepEqual([-7, -6, 6, 7].map(exports.upper), [-3, -3, 3, 4]);
+    const { error } = await compile('module Demo exposing (answer)\nanswer : Float\nanswer = toFloat 42');
+    assert.equal(error?.stage, 'Compile');
+});
+
 test('a selected cons import can pass the operator as an ungrouped argument', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 import List exposing ((::))
@@ -3030,7 +3044,7 @@ test('reports parse errors with an offset and resolution errors by name', async 
         ['answer = 2 +', 'Parse', 'expression after the operator'],
         ['answer = 9007199254740992', 'Parse', 'exact range'],
         ['answer = -9007199254740992', 'Parse', 'exact range'],
-        ['answer : Float\nanswer = 42', 'Compile', 'Unknown type: Float'],
+        ['answer : Missing\nanswer = 42', 'Compile', 'Unknown type: Missing'],
         ['answer = missing 1', 'Compile', 'Unknown name: missing'],
         ['f x = x\nanswer = f 1 2', 'Compile', 'f expects 1 argument(s), got 2'],
         ['f x x = x', 'Compile', 'Duplicate parameter: x'],

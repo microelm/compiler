@@ -6,6 +6,7 @@ import Set exposing (Set)
 
 type Kind
     = Integer
+    | Floating
     | Boolean
     | Text
     | Character
@@ -202,6 +203,9 @@ text kind =
     case kind of
         Integer ->
             "Int"
+
+        Floating ->
+            "Float"
 
         Boolean ->
             "Bool"
