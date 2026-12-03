@@ -895,6 +895,25 @@ normal value = value
     assert.match(incompatible.error.message, /standard List layout/);
 });
 
+test('bootstrap string literals survive scratch resets and dynamic string allocation', async () => {
+    const artifact = await compileBootstrap(`module Demo exposing (run)
+run : String -> List Int
+run input =
+    let
+        label = "🚀!"
+        joined = label ++ input
+    in
+    if String.startsWith label joined then [String.length label, String.length joined] else []
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    for (const input of ['', 'a'.repeat(240), '🚀', 'x']) {
+        writeBootstrapInput(instance.exports, input);
+        assert.equal(instance.exports.run(), 0);
+        assert.deepEqual(readBootstrapResult(instance.exports), [3, 3 + input.length]);
+    }
+});
+
 test('bootstrap mailbox bounds UTF-16 input and packed output across requests and failures', async () => {
     const inputCapacity = 1048576;
     const resultCapacity = 1048576;
@@ -1930,6 +1949,17 @@ answer n =
         const { error } = await compile(source.slice(0, source.indexOf('answer n =')) + `answer = get ${record}`);
         assert.equal(error?.stage, 'Compile');
     }
+});
+
+test('extensible record reads also work with more keys than fit in a packed tag', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+wide : { r | a : Int, b : Int, c : Int, d : Int, e : Int, f : Int, g : Int } -> Int
+wide record = record.a + record.b + record.c + record.d + record.e + record.f + record.g
+
+answer = wide { a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 21, extra = "ignored" }
+`);
+    assert.equal(exports.answer(), 42);
 });
 
 test('the unchanged PEG facade generates and runs executable rules in Wasm', async () => {

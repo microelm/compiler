@@ -1,7 +1,7 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
-64-bit fields. Records leave the tag slot unused; closures store their table index there.
+64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
 Internal values use the same i64 lane, including i32 memory pointers and table indices.
 The arena is shared by internal calls but reset for each host invocation of Elm.
 No pointer crosses either host ABI.
@@ -61,19 +61,22 @@ type alias BootstrapEntry =
     { function : Int, nilTag : Int, consTag : Int }
 
 
-attachBootstrap : Int -> List ConstructorLayout -> BootstrapEntry -> Core.Module -> ( Core.Module, List { name : String, parameters : List String } )
-attachBootstrap allocatorIndex constructors entry mod =
+attachBootstrap : Int -> List ConstructorLayout -> BootstrapEntry -> List Int -> Core.Module -> ( Core.Module, List { name : String, parameters : List String } )
+attachBootstrap allocatorIndex constructors entry staticBytes mod =
     let
         cache =
             memoizeBootstrap mod
 
+        scratchStart =
+            staticStringBase + List.length staticBytes
+
         runtime =
-            attachArena mailboxPages bootstrapArenaPages allocatorIndex constructors { mod | functions = List.reverse cache.functions }
+            attachArena ((scratchStart + 65535) // 65536) bootstrapArenaPages allocatorIndex constructors { mod | functions = List.reverse cache.functions }
 
         endpoints =
             [ { name = "begin", parameters = [ "unitCount" ], locals = [], body = bootstrapBegin }
             , { name = "pushUnit", parameters = [ "unit" ], locals = [], body = bootstrapPushUnit }
-            , { name = "run", parameters = [], locals = [ Type.I32, Type.I32, Type.I64, Type.I64 ], body = bootstrapRun allocatorIndex cache.flags entry }
+            , { name = "run", parameters = [], locals = [ Type.I32, Type.I32, Type.I64, Type.I64 ], body = bootstrapRun allocatorIndex scratchStart cache.flags entry }
             , { name = "resultLen", parameters = [], locals = [], body = [ GlobalGet resultLength ] }
             , { name = "resultAt", parameters = [ "index" ], locals = [], body = bootstrapResultAt }
             ]
@@ -93,6 +96,12 @@ attachBootstrap allocatorIndex constructors entry mod =
         | types = runtime.types ++ List.map (.parameters >> List.length >> signature Type.I32) endpoints
         , functions = runtime.functions ++ functions
         , globals = runtime.globals ++ [ mutableWord unavailable, mutableWord 0, mutableWord unavailable ] ++ List.reverse cache.globals
+        , data =
+            if List.isEmpty staticBytes then
+                runtime.data
+
+            else
+                runtime.data ++ [ { mode = Core.ActiveData 0 [ I32Const staticStringBase ], bytes = staticBytes } ]
         , exports = exports
       }
     , List.map (\endpoint -> { name = endpoint.name, parameters = endpoint.parameters }) endpoints
@@ -166,8 +175,8 @@ mailboxPages =
     (resultBase + resultByteCapacity + 65535) // 65536
 
 
-scratchBase : Int
-scratchBase =
+staticStringBase : Int
+staticStringBase =
     mailboxPages * 65536
 
 
@@ -238,8 +247,8 @@ bootstrapPushUnit =
     ]
 
 
-bootstrapRun : Int -> List Int -> BootstrapEntry -> List Instruction
-bootstrapRun allocatorIndex cacheFlags entry =
+bootstrapRun : Int -> Int -> List Int -> BootstrapEntry -> List Instruction
+bootstrapRun allocatorIndex scratchStart cacheFlags entry =
     let
         width =
             0
@@ -282,7 +291,7 @@ bootstrapRun allocatorIndex cacheFlags entry =
     in
     [ GlobalGet inputLength, LocalTee width, GlobalGet inputReceived, I32Ne, If Type.EmptyBlock [ I32Const unavailable, Return ] []
     , I32Const unavailable, GlobalSet inputLength
-    , I32Const scratchBase, GlobalSet 0
+    , I32Const scratchStart, GlobalSet 0
     ]
         ++ List.concatMap (\flag -> [ I32Const 0, GlobalSet flag ]) cacheFlags
         ++ [ LocalGet width, I64ExtendI32U, int 1, I64Add, int 3, I64Shl, Call allocatorIndex, LocalTee value, I32WrapI64
@@ -471,6 +480,19 @@ utf16Units value =
 
     in
     String.toList value |> List.concatMap units
+
+
+staticStringBytes : String -> List Int
+staticStringBytes value =
+    let
+        units =
+            utf16Units value
+
+        word : Int -> List Int
+        word number =
+            List.map (\shift -> Bitwise.and 255 (Bitwise.shiftRightZfBy shift number)) [ 0, 8, 16, 24 ] ++ [ 0, 0, 0, 0 ]
+    in
+    word (List.length units) ++ List.concatMap word units
 
 
 {-| A string stores its UTF-16 length followed by the code units in value slots.
@@ -2142,30 +2164,31 @@ arenaPages =
 
 bootstrapArenaPages : Int
 bootstrapArenaPages =
-    16384
+    61440
 
 
 allocator : Int -> Int -> Core.Function
 allocator maximumPages index =
     { typeIndex = index
-    , locals = [ Type.I32, Type.I32, Type.I32 ]
+    , locals = [ Type.I32, Type.I64, Type.I32 ]
     , body =
         [ LocalGet 0, int (maximumPages * 65536), I64GtU
         , If Type.EmptyBlock [ Unreachable ] []
         , GlobalGet 0
         , LocalTee 1
+        , I64ExtendI32U
         , LocalGet 0
-        , I32WrapI64
-        , I32Add
+        , I64Add
         , LocalTee 2
-        , I32Const (maximumPages * 65536)
-        , I32GtU
+        , int (maximumPages * 65536)
+        , I64GtU
         , If Type.EmptyBlock [ Unreachable ] []
         , LocalGet 2
-        , I32Const 65535
-        , I32Add
-        , I32Const 16
-        , I32ShrU
+        , int 65535
+        , I64Add
+        , int 16
+        , I64ShrU
+        , I32WrapI64
         , LocalTee 3
         , MemorySize 0
         , I32GtU
@@ -2173,6 +2196,7 @@ allocator maximumPages index =
             [ LocalGet 3, MemorySize 0, I32Sub, MemoryGrow 0, I32Const -1, I32Eq, If Type.EmptyBlock [ Unreachable ] [] ]
             []
         , LocalGet 2
+        , I32WrapI64
         , GlobalSet 0
         , LocalGet 1
         , I64ExtendI32U
@@ -2199,8 +2223,8 @@ field offset =
     { memory = 0, alignment = 3, offset = { high = 0, low = offset } }
 
 
-{-| Layout for modules using open records: field count, sorted values, matching
-field IDs. A closed access still uses its ordinary static value offset.
+{-| Open record offsets fit in the tag for narrow layouts. Negative tags mark
+a wide layout with a trailing field-ID table. Closed reads use static offsets.
 -}
 openRecordRead : { locals : Int, body : List Instruction }
 openRecordRead =
@@ -2216,12 +2240,21 @@ openRecordRead =
 
         read slot =
             [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadField 0
+
+        packed =
+            [ LocalGet width, LocalGet 1, int 1, I64Sub, int 8, I64Mul, I64ShrU, int 255, I64And
+            , LocalTee cursor, I64Eqz, If Type.EmptyBlock [ Unreachable ] []
+            , LocalGet cursor, int 1, I64Sub, LocalSet cursor
+            ]
+                ++ read 0
+                ++ [ Return ]
     in
     { locals = 3
     , body =
         [ LocalGet 0 ]
             ++ loadTag
-            ++ [ LocalTee width, int 8, I64Mul, LocalGet 0, I64Add, LocalSet keys
+            ++ [ LocalTee width, int 0, I64GeS, If Type.EmptyBlock packed []
+               , int 0, LocalGet width, I64Sub, LocalTee width, int 8, I64Mul, LocalGet 0, I64Add, LocalSet keys
                , Loop Type.EmptyBlock
                     ([ LocalGet cursor, LocalGet width, I64GeU, If Type.EmptyBlock [ Unreachable ] [] ]
                         ++ read keys

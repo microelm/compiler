@@ -65,6 +65,7 @@ type alias DataContext =
     , types : TypeContext
     , catalog : Dict String (List ( String, Constructor ))
     , recordKeys : Dict String Int
+    , staticStrings : Dict String Int
     , nextConstructor : Int
     , nextAlias : Int
     , importedQualifiers : Set String
@@ -1053,6 +1054,32 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
+type alias StaticStrings =
+    { offsets : Dict String Int, chunks : List (List Int), next : Int }
+
+
+staticStrings : ExportProfile -> List Source -> StaticStrings
+staticStrings profile sources =
+    let
+        initial =
+            { offsets = Dict.empty, chunks = [], next = CustomRuntime.staticStringBase }
+
+        add : String -> StaticStrings -> StaticStrings
+        add text pool =
+            let
+                bytes =
+                    CustomRuntime.staticStringBytes text
+            in
+            { offsets = Dict.insert text pool.next pool.offsets, chunks = bytes :: pool.chunks, next = pool.next + List.length bytes }
+    in
+    case profile of
+        BootstrapProfile ->
+            List.concatMap .textLiterals sources |> Set.fromList |> Set.toList |> List.foldl add initial
+
+        _ ->
+            initial
+
+
 lower : ExportProfile -> Bool -> Source -> List Source -> Maybe ListModule -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
 lower profile fuseStringSuffix source libraries listModule importedData basics bitwise =
     if List.isEmpty source.definitions then
@@ -1130,6 +1157,9 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
             usesRecords =
                 List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
 
+            pool =
+                staticStrings profile (appSources ++ dataSources ++ (Maybe.map List.singleton core |> Maybe.withDefault []))
+
             recordKeys =
                 if List.any .usesRows appSources then
                     List.concatMap .recordKeys (appSources ++ dataSources ++ (Maybe.map List.singleton core |> Maybe.withDefault []))
@@ -1143,7 +1173,7 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
         in
         checkPipes basics source libraries
             |> Result.andThen (\_ -> baseDataContext allocatorIndex coreTypes tuples basics recordKeys)
-            |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix })
+            |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix, staticStrings = pool.offsets })
             |> Result.andThen
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
@@ -1167,7 +1197,7 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
                                                                         |> Result.andThen
                                                                             (\exports ->
                                                                                 lowerApplication True context operators public source entryLifts functions
-                                                                                    |> Result.map (\( _, groups ) -> assemble usesRecords context (groups ++ dependencyGroups) exports)
+                                                                                    |> Result.map (\( _, groups ) -> assemble usesRecords context (List.concat (List.reverse pool.chunks)) (groups ++ dependencyGroups) exports)
                                                                             )
                                                                 )
                                                     )
@@ -1975,6 +2005,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
                     , types = context
                     , catalog = Dict.empty
                     , recordKeys = recordKeys
+                    , staticStrings = Dict.empty
                     , nextConstructor = allocatorIndex + 1
                     , nextAlias = 0
                     , importedQualifiers = Set.empty
@@ -2211,8 +2242,8 @@ resolveType context expanding isParameter ref =
                                         Err (at name.span ("Unknown type: " ++ other))
 
 
-assemble : Bool -> DataContext -> List (List IndexedFunction) -> ExportPlan -> ( Core.Module, List FunctionExport )
-assemble usesRecords dataContext groups exportPlan =
+assemble : Bool -> DataContext -> List Int -> List (List IndexedFunction) -> ExportPlan -> ( Core.Module, List FunctionExport )
+assemble usesRecords dataContext staticBytes groups exportPlan =
     let
         mod =
             Core.empty
@@ -2248,7 +2279,7 @@ assemble usesRecords dataContext groups exportPlan =
                     )
 
                 BootstrapExport entry ->
-                    CustomRuntime.attachBootstrap dataContext.allocatorIndex constructors entry compiled
+                    CustomRuntime.attachBootstrap dataContext.allocatorIndex constructors entry staticBytes compiled
     in
     ( linkFunctionTable (Dict.fromList generated) wrapped, exports )
 
@@ -2658,7 +2689,12 @@ lowerWithExpected expected functions scope expr =
                 )
 
         StringLiteral value ->
-            Ok { kind = Text, code = CustomRuntime.stringLiteral scope.dataContext.allocatorIndex scope.nextSlot value, localLimit = scope.nextSlot + 1, lifted = [] }
+            case Dict.get value scope.dataContext.staticStrings of
+                Just address ->
+                    Ok (emit Text [ CustomRuntime.int address ])
+
+                Nothing ->
+                    Ok { kind = Text, code = CustomRuntime.stringLiteral scope.dataContext.allocatorIndex scope.nextSlot value, localLimit = scope.nextSlot + 1, lifted = [] }
 
         CharLiteral value ->
             Ok (emit Character [ CustomRuntime.int (Char.toCode value) ])
@@ -3773,9 +3809,21 @@ emitRecord scope items =
         keyed =
             not (Dict.isEmpty keys)
 
+        extended =
+            (Dict.size keys > 6 || width > 255) && List.any (\( field, _, _ ) -> Dict.member field keys) sorted
+
+        position : Int -> ( String, Int, Typed ) -> Int
+        position index ( field, _, _ ) =
+            case Dict.get field keys of
+                Just id ->
+                    List.foldl (\_ factor -> factor * 256) (index + 1) (List.repeat (id - 1) ())
+
+                Nothing ->
+                    0
+
         metadata =
-            if keyed then
-                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int width, CustomRuntime.storeTag ]
+            if extended then
+                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int (0 - width), CustomRuntime.storeTag ]
                     ++ List.concat
                         (List.indexedMap
                             (\index ( field, _, _ ) ->
@@ -3784,12 +3832,19 @@ emitRecord scope items =
                             sorted
                         )
 
+            else if keyed then
+                let
+                    packed =
+                        List.indexedMap position sorted |> List.foldl (+) 0
+                in
+                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int packed, CustomRuntime.storeTag ]
+
             else
                 []
     in
     { kind = Record (Dict.fromList (List.map (Tuple.mapSecond .kind) items))
     , code =
-        [ CustomRuntime.int (8 * (width + 1 + (if keyed then width else 0))), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
+        [ CustomRuntime.int (8 * (width + 1 + (if extended then width else 0))), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
             ++ stores
             ++ metadata
             ++ [ Wasm.LocalGet slot ]

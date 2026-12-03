@@ -26,6 +26,7 @@ type alias Source =
     , usesRecords : Bool
     , usesRows : Bool
     , recordKeys : List String
+    , textLiterals : List String
     , tuples : List ( Name, Int )
     , usesLists : Bool
     , firstPipe : Maybe Span
@@ -357,6 +358,7 @@ type alias State =
     , usesRecords : Bool
     , usesRows : Bool
     , recordKeys : List String
+    , textLiterals : List String
     , recordTypes : List (RecordFrame TypeRef)
     , records : List (RecordFrame Expr)
     , fieldNames : List Name
@@ -402,6 +404,7 @@ initial =
     , usesRecords = False
     , usesRows = False
     , recordKeys = []
+    , textLiterals = []
     , recordTypes = []
     , records = []
     , fieldNames = []
@@ -556,6 +559,7 @@ parseWithTrust trusted source =
                 , usesRecords = state.usesRecords
                 , usesRows = state.usesRows
                 , recordKeys = state.recordKeys
+                , textLiterals = state.textLiterals
                 , usesLists = state.usesLists
                 , firstPipe = state.firstPipe
                 , consOperator = state.consOperator
@@ -965,7 +969,7 @@ action source lines event value offset state =
                     Err "Missing function type"
 
         "fieldName" ->
-            Ok { state | fieldNames = name :: state.fieldNames, recordKeys = name.text :: state.recordKeys }
+            Ok { state | fieldNames = name :: state.fieldNames }
 
         "recordTypeStart" ->
             Ok { state | recordTypes = recordFrame :: state.recordTypes, usesRecords = True }
@@ -981,7 +985,21 @@ action source lines event value offset state =
         "typeField" ->
             case ( state.recordTypes, state.fieldNames ) of
                 ( frame :: frames, field :: names ) ->
-                    popType (\ref -> Ok { state | recordTypes = { frame | fields = ( field, ref ) :: frame.fields } :: frames, fieldNames = names })
+                    popType
+                        (\ref ->
+                            Ok
+                                { state
+                                    | recordTypes = { frame | fields = ( field, ref ) :: frame.fields } :: frames
+                                    , fieldNames = names
+                                    , recordKeys =
+                                        case frame.base of
+                                            Just _ ->
+                                                field.text :: state.recordKeys
+
+                                            Nothing ->
+                                                state.recordKeys
+                                }
+                        )
 
                 _ ->
                     Err "Missing record type field"
@@ -1076,10 +1094,10 @@ action source lines event value offset state =
             push token (BoolLiteral (value == "True")) state
 
         "string" ->
-            decodeLiteral 1 value |> Result.andThen (\chars -> push token (StringLiteral (String.fromList chars)) state)
+            textLiteral 1 value token state
 
         "multilineString" ->
-            decodeLiteral 3 value |> Result.andThen (\chars -> push token (StringLiteral (String.fromList chars)) state)
+            textLiteral 3 value token state
 
         "character" ->
             parseCharacter value |> Result.andThen (\char -> push token (CharLiteral char) state)
@@ -1798,6 +1816,19 @@ decodeUnicode =
                     invalid
     in
     consume 0 0
+
+
+textLiteral : Int -> String -> Span -> State -> Result String State
+textLiteral delimiter value token state =
+    decodeLiteral delimiter value
+        |> Result.andThen
+            (\chars ->
+                let
+                    text =
+                        String.fromList chars
+                in
+                push token (StringLiteral text) { state | textLiterals = text :: state.textLiterals }
+            )
 
 
 parseCharacter : String -> Result String Char
