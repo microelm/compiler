@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringContains, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringTrimLeft, stringWhitespace, stringWords, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -375,6 +375,26 @@ charSortKey slot =
                 ++ [ int 1023, I64And, int 0xDC00, I64Add, I64Or ]
             )
         ]
+    ]
+
+
+charWidth : Int -> List Instruction
+charWidth slot =
+    [ LocalGet slot, int 0x00010000, I64GeU, I64ExtendI32U, int 1, I64Add ]
+
+
+{-| Store UTF-16 at the first field of the given address, reusing the Char slot as scratch.
+-}
+storeCharUnits : Int -> Int -> Int -> List Instruction
+storeCharUnits address char width =
+    [ LocalGet width, int 1, I64Eq
+    , If Type.EmptyBlock [ LocalGet address, I32WrapI64, LocalGet char, storeField 0 ]
+        (charSortKey char
+            ++ [ LocalSet char
+               , LocalGet address, I32WrapI64, LocalGet char, int 16, I64ShrU, storeField 0
+               , LocalGet address, I32WrapI64, LocalGet char, int 0xFFFF, I64And, storeField 1
+               ]
+        )
     ]
 
 
@@ -1018,6 +1038,94 @@ utf16Unit text index =
     [ LocalGet text ] ++ index ++ [ int 1, I64Add, int 8, I64Mul, I64Add ] ++ loadTag
 
 
+{-| Read a Char at a known valid UTF-16 offset. Unlike the stock JS kernels,
+only consume two units for an actual surrogate pair, as in MicroElm's toList.
+-}
+utf16CharAt : { locals : Int, body : List Instruction }
+utf16CharAt =
+    let
+        leading =
+            3
+
+        trailing =
+            4
+    in
+    { locals = 2
+    , body =
+        utf16Unit 0 [ LocalGet 1 ]
+            ++ [ LocalTee leading, int 0xD800, I64Sub, int 0x03FF, I64LeU
+               , LocalGet 1, int 1, I64Add, LocalTee 1, LocalGet 2, I64LtU, I32And
+               , If Type.EmptyBlock
+                    (utf16Unit 0 [ LocalGet 1 ]
+                        ++ [ LocalTee trailing, int 0xDC00, I64Sub, int 0x03FF, I64LeU
+                           , If Type.EmptyBlock
+                                [ LocalGet leading, int 0xD800, I64Sub, int 10, I64Shl
+                                , LocalGet trailing, int 0xDC00, I64Sub, I64Add, int 0x00010000, I64Add, Return
+                                ]
+                                []
+                           ]
+                    )
+                    []
+               , LocalGet leading
+               ]
+    }
+
+
+stringUncons : Int -> Int -> Int -> Int -> Int -> { locals : Int, body : List Instruction }
+stringUncons charAt sliceIndex nothingIndex justIndex pairIndex =
+    let
+        width =
+            1
+
+        head =
+            2
+    in
+    { locals = 2
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee width, I64Eqz, If Type.EmptyBlock [ Call nothingIndex, Return ] []
+               , LocalGet 0, int 0, LocalGet width, Call charAt, LocalTee head
+               ]
+            ++ charWidth head
+            ++ [ LocalGet width, LocalGet 0, Call sliceIndex, Call pairIndex, Call justIndex ]
+    }
+
+
+stringFoldl : Int -> { locals : Int, body : List Instruction }
+stringFoldl charAt =
+    let
+        length =
+            3
+
+        cursor =
+            4
+
+        char =
+            5
+    in
+    { locals = 3
+    , body =
+        [ LocalGet 2 ]
+            ++ loadTag
+            ++ [ LocalSet length
+               , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, LocalGet length, I64GeU, BrIf 1
+                         , LocalGet 0, LocalGet 2, LocalGet cursor, LocalGet length, Call charAt, LocalTee char
+                         , LocalGet 1, LocalGet 0
+                         ]
+                            ++ loadTag
+                            ++ [ I32WrapI64, CallIndirect 3 0, LocalSet 1, LocalGet cursor ]
+                            ++ charWidth char
+                            ++ [ I64Add, LocalSet cursor, Br 0 ]
+                        )
+                    ]
+               , LocalGet 1
+               ]
+    }
+
+
 {-| ECMAScript's WhiteSpace and LineTerminator code points, all in the BMP.
 -}
 stringWhitespace : { locals : Int, body : List Instruction }
@@ -1452,6 +1560,63 @@ stringJoin allocatorIndex nilTag =
     }
 
 
+{-| Count UTF-16 units first so the entire list becomes one string allocation.
+-}
+stringFromList : Int -> Int -> { locals : Int, body : List Instruction }
+stringFromList allocatorIndex nilTag =
+    let
+        node =
+            1
+
+        length =
+            2
+
+        char =
+            3
+
+        width =
+            4
+
+        output =
+            5
+
+        destination =
+            6
+
+        walk visit =
+            [ LocalGet 0, LocalSet node
+            , Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet node ]
+                        ++ loadTag
+                        ++ [ int nilTag, I64Eq, BrIf 1, LocalGet node ]
+                        ++ loadField 0
+                        ++ [ LocalSet char ]
+                        ++ charWidth char
+                        ++ [ LocalSet width ]
+                        ++ visit
+                        ++ [ LocalGet node ]
+                        ++ loadField 1
+                        ++ [ LocalSet node, Br 0 ]
+                    )
+                ]
+            ]
+    in
+    { locals = 6
+    , body =
+        walk [ LocalGet length, LocalGet width, I64Add, LocalSet length ]
+            ++ [ LocalGet length, int (arenaPages * 65536 // 8 - 1), I64GtU, If Type.EmptyBlock [ Unreachable ] []
+               , LocalGet length, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+               , LocalTee output, LocalTee destination, I32WrapI64, LocalGet length, storeTag
+               ]
+            ++ walk
+                (storeCharUnits destination char width
+                    ++ [ LocalGet destination, LocalGet width, int 8, I64Mul, I64Add, LocalSet destination ]
+                )
+            ++ [ LocalGet output ]
+    }
+
+
 stringCons : Int -> { locals : Int, body : List Instruction }
 stringCons allocatorIndex =
     let
@@ -1466,21 +1631,14 @@ stringCons allocatorIndex =
     in
     { locals = 3
     , body =
-        [ LocalGet 0, int 0x00010000, I64LtU, If (Type.ResultBlock Type.I64) [ int 1 ] [ int 2 ], LocalSet width
-        , LocalGet 1
-        ]
+        charWidth 0
+            ++ [ LocalSet width, LocalGet 1 ]
             ++ loadTag
             ++ [ LocalTee tail, LocalGet width, I64Add, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
                , LocalTee output, I32WrapI64, LocalGet width, LocalGet tail, I64Add, storeTag
-               , LocalGet width, int 1, I64Eq
-               , If Type.EmptyBlock [ LocalGet output, I32WrapI64, LocalGet 0, storeField 0 ]
-                    (charSortKey 0
-                        ++ [ LocalSet 0
-                           , LocalGet output, I32WrapI64, LocalGet 0, int 16, I64ShrU, storeField 0
-                           , LocalGet output, I32WrapI64, LocalGet 0, int 0xFFFF, I64And, storeField 1
-                           ]
-                    )
-               , LocalGet output, LocalGet width, int 1, I64Add, int 8, I64Mul, I64Add, I32WrapI64
+               ]
+            ++ storeCharUnits output 0 width
+            ++ [ LocalGet output, LocalGet width, int 1, I64Add, int 8, I64Mul, I64Add, I32WrapI64
                , LocalGet 1, int 8, I64Add, I32WrapI64
                , LocalGet tail, int 8, I64Mul, I32WrapI64, MemoryCopy 0 0
                , LocalGet output

@@ -1711,6 +1711,174 @@ answer = ignore (${call} "text")`;
     }
 });
 
+test('String.fromList writes exact UTF-16 for BMP, supplementary, expanded, and surrogate Chars', async () => {
+    const artifact = await compile(String.raw`module Demo exposing (empty, encoded, roundTrip, large)
+import String as Text exposing (fromList)
+
+empty = String.length (fromList [])
+
+encoded =
+    let
+        dotted = Char.toLower '\u{0130}'
+        high = Char.fromCode 0xD800
+        low = Char.fromCode 0xDC00
+        expected = "\u{0000}🚀i\u{0307}" ++ String.fromChar high ++ "!" ++ String.fromChar low
+    in
+    if Text.fromList ['\u{0000}', '🚀', dotted, high, '!', low] == expected
+        && fromList [high, low] == "\u{10000}"
+    then
+        42
+    else
+        0
+
+roundTrip =
+    if fromList (String.toList "aé\u{10FFFF}") == "aé\u{10FFFF}" then 42 else 0
+
+large count = String.length (fromList (List.repeat count '🚀'))
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const wasm = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(wasm), []);
+    const { exports } = new WebAssembly.Instance(wasm);
+    assert.deepEqual([exports.empty(), exports.encoded(), exports.roundTrip()], [0, 42, 42]);
+    assert.deepEqual([-2147483648, 0, 1, 6000, 1].map(exports.large), [0, 0, 2, 12000, 2]);
+});
+
+test('String.uncons constructs Maybe pairs and consumes only valid surrogate pairs', async () => {
+    const artifact = await compile(String.raw`module Demo exposing (empty, head, malformed)
+import String as Text exposing (uncons)
+
+empty =
+    case uncons "" of
+        Nothing -> 42
+        Just _ -> 0
+
+head =
+    case Text.uncons "\u{10FFFF}é🚀" of
+        Just (character, rest) ->
+            if rest == "é🚀" then Char.toCode character else -1
+        Nothing -> -1
+
+malformed n =
+    let
+        unit = Char.fromCode n
+        rest = if n == 0xD800 then "!" else ""
+    in
+    case String.uncons (String.cons unit rest) of
+        Just (character, remaining) ->
+            if remaining == rest then Char.toCode character else -1
+        Nothing -> -1
+`, '', preludeCore.replace('import List exposing', '-- import List exposing'));
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const wasm = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(wasm), []);
+    const { exports } = new WebAssembly.Instance(wasm);
+    assert.equal(exports.empty(), 42);
+    assert.equal(exports.head(), 0x10ffff);
+    const units = [0, 0xd800, 0xdbff, 0xdc00, 0xdfff];
+    assert.deepEqual(units.map(exports.malformed), units);
+});
+
+test('String.foldl calls capturing closures in UTF-16 character order with polymorphic state', async () => {
+    const artifact = await compileBootstrap(String.raw`module Demo exposing (run)
+
+run : String -> List Int
+run source =
+    let
+        width = String.length source
+        reverse = String.foldl String.cons "" source
+        add : Char -> List Int -> List Int
+        add character codes =
+            let
+                value = width + Char.toCode character
+            in
+            [modBy 256 value, modBy 256 (value // 256), value // 65536] ++ codes
+    in
+    [String.length reverse] ++ String.foldl add [] source ++ [String.foldl (\_ n -> n + 1) 0 source]
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const wasm = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(wasm), []);
+    const { exports } = new WebAssembly.Instance(wasm);
+    for (const text of ['', 'a🚀é', '\0i\u0307\u{10FFFF}', '\uD800!\uDC00\uDBFF', '\uD800🚀']) {
+        writeBootstrapInput(exports, text);
+        assert.equal(exports.run(), 0);
+        // Unlike the stock foldl, MicroElm does not attach a non-low unit to a high surrogate.
+        const characters = Array.from(text);
+        const packed = characters.map(char => text.length + char.codePointAt(0)).reverse()
+            .flatMap(value => [value & 255, (value >> 8) & 255, value >> 16]);
+        assert.deepEqual(readBootstrapResult(exports), [text.length, ...packed, characters.length]);
+    }
+});
+
+test('String.repeat links the upstream body and signed Bitwise shifts without List or Maybe', async () => {
+    const prelude = preludeCore.replace('import List exposing', '-- import List exposing').replace('import Maybe exposing', '-- import Maybe exposing');
+    const source = `module Demo exposing (width, content, wide)
+import String as Text exposing (..)
+
+width n = Text.length (repeat n "é🚀")
+content = if Text.repeat 3 "ab" == "ababab" && String.repeat 8 "" == "" then 42 else 0
+wide = String.length (Text.repeat 4294967299 "🚀") + String.length (Text.repeat 2147483649 "!")
+`;
+    const artifact = await compile(source, '', prelude, coreData.filter(module => module.name !== 'Maybe'));
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const wasm = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(wasm), []);
+    const { exports } = new WebAssembly.Instance(wasm);
+    assert.deepEqual([-2147483648, -1, 0, 1, 5, 16, 3000].map(exports.width), [0, 0, 0, 3, 15, 48, 9000]);
+    assert.equal(exports.content(), 42);
+    assert.equal(exports.wide(), 7);
+
+    const changed = coreData.map(module => module.name === 'String'
+        ? { ...module, source: module.source.replace('repeatHelp n chunk ""', 'repeatHelp n chunk "?"') }
+        : module);
+    const patched = await compile(source, '', prelude, changed);
+    assert.equal(patched.error, null, JSON.stringify(patched.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(patched.bytes));
+    assert.equal(instance.exports.width(0), 1);
+
+    for (const name of ['String.repeatHelp', 'Text.repeatHelp']) {
+        const invalid = await compile(`${source}\nprivate = ${name} 2 "a" ""`);
+        assert.equal(invalid.error?.message, `private: Unknown or unexposed name: ${name}`);
+    }
+});
+
+test('String.fromList, uncons, foldl and repeat validate their projection and load dependencies only on use', async () => {
+    const prelude = preludeCore.replace('import List exposing', '-- import List exposing').replace('import Maybe exposing', '-- import Maybe exposing');
+    const data = coreData.filter(module => !['Maybe', 'Bitwise'].includes(module.name));
+    const demo = body => `module Demo exposing (answer)\nanswer = ${body}`;
+    const unrelated = await compile(demo('String.foldl (\\_ n -> n + 1) 41 "é"'), '', prelude, data);
+    assert.equal(unrelated.error, null, JSON.stringify(unrelated.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(unrelated.bytes));
+    assert.equal(instance.exports.answer(), 42);
+
+    const fromList = demo('String.length (String.fromList [])');
+    const withList = await compile(fromList, listCore, prelude.replace('-- import List exposing', 'import List exposing'), data);
+    assert.equal(withList.error, null, JSON.stringify(withList.error));
+    const noList = await compile(fromList, '', prelude, data);
+    assert.match(noList.error?.message, /require a List import in Prelude\.elm/);
+    const noMaybe = await compile(demo('Maybe.withDefault 0 (Maybe.map (\\_ -> 42) (String.uncons "x"))'), '', prelude, data);
+    assert.match(noMaybe.error?.message, /String\.uncons requires a Maybe import in Prelude\.elm/);
+    const noBitwise = await compile(demo('String.length (String.repeat 2 "x")'), '', prelude, data);
+    assert.match(noBitwise.error?.message, /Bitwise\.elm: Module source was not provided/);
+
+    for (const [name, body] of [
+        ['fromList', 'String.length (String.fromList [])'],
+        ['uncons', 'Maybe.withDefault 0 (Maybe.map (\\_ -> 42) (String.uncons "x"))'],
+        ['foldl', 'String.foldl (\\_ n -> n + 1) 41 "x"'],
+    ]) {
+        const kernel = `Elm.Kernel.String.${name}`;
+        const changed = coreData.map(module => module.name === 'String'
+            ? { ...module, source: module.source.replace(kernel, `${kernel}Changed`) }
+            : module);
+        const invalid = await compile(demo(body), listCore, preludeCore, changed);
+        assert.equal(invalid.error?.stage, 'Core');
+        assert.equal(invalid.error.message, `String.elm: Expected the upstream String kernel binding for ${name}`);
+        const app = await compile(`module String exposing (answer)\nanswer = ${kernel} 0`);
+        assert.equal(app.error?.message, `answer: Unknown or unexposed name: ${kernel}`);
+    }
+});
+
 test('extensible record reads work across different field offsets and preserve extra fields', async () => {
     const source = `module Demo exposing (answer)
 

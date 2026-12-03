@@ -182,15 +182,27 @@ compileFor profile core applicationModules source =
                             |> Result.fromMaybe (coreError name "Module source was not provided")
                             |> Result.andThen (\text -> parser text |> Result.mapError (.message >> coreError name))
 
+                    stringNeeds names =
+                        List.member "String" imports && List.any (referencesCoreValues "String" names) (parsed :: libraries)
+
                     stringListNeeded =
-                        List.member "String" imports && List.any (referencesCoreValues "String" stringListValues) (parsed :: libraries)
+                        stringNeeds stringListValues
+
+                    stringUnconsNeeded =
+                        stringNeeds [ "uncons" ]
+
+                    stringRepeatNeeded =
+                        stringNeeds [ "repeat" ]
+
+                    hasMaybe =
+                        List.member "Maybe" imports
 
                     listModule =
                         if not (stringListNeeded || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
-                            load (readList (List.member "Maybe" imports)) "List" |> Result.map Just
+                            load (readList hasMaybe) "List" |> Result.map Just
 
                         else
                             Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
@@ -203,13 +215,13 @@ compileFor profile core applicationModules source =
                                     load
                                         (case name of
                                             "String" ->
-                                                readString stringListNeeded
+                                                readString stringListNeeded stringUnconsNeeded stringRepeatNeeded
 
                                             "Char" ->
                                                 readChar (List.any (referencesCoreValues "Char" [ "toLower" ]) (parsed :: libraries))
 
                                             _ ->
-                                                readPreludeData (List.member "Maybe" imports) name
+                                                readPreludeData hasMaybe name
                                         )
                                         name
                                 )
@@ -233,14 +245,18 @@ compileFor profile core applicationModules source =
                         else
                             Ok False
                     bitwise =
-                        if List.any (.imports >> List.any (\dependency -> dependency.name.text == "Bitwise")) (parsed :: libraries) then
+                        if stringRepeatNeeded || List.any (.imports >> List.any (\dependency -> dependency.name.text == "Bitwise")) (parsed :: libraries) then
                             load readBitwise "Bitwise"
 
                         else
                             Ok []
                 in
-                Result.map4 (lower profile parsed libraries) listModule dataModules basics bitwise
-                    |> Result.andThen identity
+                if stringUnconsNeeded && not hasMaybe then
+                    Err (problem "Compile" Nothing "String.uncons requires a Maybe import in Prelude.elm")
+
+                else
+                    Result.map4 (lower profile parsed libraries) listModule dataModules basics bitwise
+                        |> Result.andThen identity
             )
         |> Result.andThen
             (\( mod, exports ) ->
@@ -475,6 +491,7 @@ stringListKernels : List ( String, String, String )
 stringListKernels =
     [ ( "lines", "String -> List String", "text" )
     , ( "words", "String -> List String", "text" )
+    , ( "fromList", "List Char -> String", "chars" )
     ]
 
 
@@ -511,8 +528,8 @@ referencesCoreValues moduleName names source =
     List.any needs names
 
 
-readString : Bool -> String -> Result { message : String } PreludeData
-readString withList source =
+readString : Bool -> Bool -> Bool -> String -> Result { message : String } PreludeData
+readString withList withUncons withRepeat source =
     let
         header =
             stockHeader source
@@ -525,6 +542,19 @@ readString withList source =
                     else
                         []
                    )
+                ++ (if withRepeat then
+                        [ "repeat" ]
+
+                    else
+                        []
+                   )
+
+        private =
+            if withRepeat then
+                [ "repeatHelp" ]
+
+            else
+                []
 
         natives =
             [ ( "slice", "Int -> Int -> String -> String", "start end text" )
@@ -533,12 +563,31 @@ readString withList source =
             , ( "length", "String -> Int", "text" )
             , ( "trimLeft", "String -> String", "text" )
             , ( "contains", "String -> String -> Bool", "needle text" )
+            , ( "foldl", "(Char -> b -> b) -> b -> String -> b", "step state text" )
             ]
                 ++ (if withList then
                         stringListKernels
 
                     else
                         []
+                   )
+                ++ (if withUncons then
+                        [ ( "uncons", "String -> Maybe (Char, String)", "text" ) ]
+
+                    else
+                        []
+                   )
+
+        public =
+            pure ++ List.map (\( name, _, _ ) -> name) natives
+
+        projection =
+            "module String exposing (" ++ String.join ", " public ++ ")"
+                ++ (if withRepeat then
+                        "\nimport Bitwise"
+
+                    else
+                        ""
                    )
 
         native ( name, signature, args ) =
@@ -548,17 +597,17 @@ readString withList source =
             else
                 Err { message = "Expected the upstream String kernel binding for " ++ name }
     in
-    if List.take 3 header /= [ "module", "String", "exposing" ] || not (List.all (\name -> List.member name header) (pure ++ List.map (\( name, _, _ ) -> name) natives)) then
+    if List.take 3 header /= [ "module", "String", "exposing" ] || not (List.all (\name -> List.member name header) public) then
         Err { message = "Expected the upstream String module and its exports" }
 
     else if not (List.member "indexes" header && usesKernel "String" "indexes" source && String.contains "\nindexes : String -> String -> List Int\n" source) then
         Err { message = "Expected the upstream String.indexes export and kernel binding" }
 
     else
-        Result.map2 List.append (traverse (stockDeclaration "String" source) pure) (traverse native natives)
+        Result.map2 List.append (traverse (stockDeclaration "String" source) (pure ++ private)) (traverse native natives)
             |> Result.andThen
                 (\bodies ->
-                    Parser.parse (String.join "\n\n" ("module String exposing (..)" :: bodies))
+                    Parser.parse (String.join "\n\n" (projection :: bodies))
                         |> Result.map (\parsed -> { types = [], implementation = Just parsed })
                         |> Result.mapError (\error -> { message = error.message })
                 )
@@ -1084,7 +1133,7 @@ lower profile source libraries listModule importedData basics bitwise =
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
                         (lowerCore base listImports coreLifts appCount listModule)
-                        (lowerPreludeFunctions base dataPlans)
+                        (lowerPreludeFunctions base nativeModules dataPlans)
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
@@ -1748,8 +1797,8 @@ lowerCore dataContext imports liftIndices start core =
                 |> Result.mapError (.message >> coreError "List")
 
 
-lowerPreludeFunctions : DataContext -> List ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
-lowerPreludeFunctions base plans =
+lowerPreludeFunctions : DataContext -> Dict String ModuleExports -> List ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
+lowerPreludeFunctions base nativeModules plans =
     let
         lowerModule plan =
             let
@@ -1768,7 +1817,7 @@ lowerPreludeFunctions base plans =
                 typeImports =
                     case source.name.text of
                         "String" ->
-                            [ "List" ]
+                            [ "List", "Maybe" ]
 
                         "Result" ->
                             [ "Maybe" ]
@@ -1778,7 +1827,14 @@ lowerPreludeFunctions base plans =
 
                 context =
                     restrictTypes (typeImports ++ allowed)
-                        { base | basicsKernel = source.name.text == "Basics", basics = base.basics || charKernel, stringKernel = stringKernel, charKernel = charKernel }
+                        { base | basicsKernel = source.name.text == "Basics", basics = base.basics || charKernel || stringKernel, stringKernel = stringKernel, charKernel = charKernel }
+
+                imports =
+                    if stringKernel then
+                        importedFunctions nativeModules source
+
+                    else
+                        Ok Dict.empty
 
                 public functions =
                     let
@@ -1793,11 +1849,17 @@ lowerPreludeFunctions base plans =
                     else
                         qualified
             in
-            prepareFunctions context plan.start source
+            Result.map2 Tuple.pair (prepareFunctions context plan.start source) imports
                 |> Result.andThen
-                    (\functions ->
-                        traverse (lowerFunction functions plan.lifts context) (Dict.values functions)
-                            |> Result.map (Tuple.pair (public functions))
+                    (\( functions, imported ) ->
+                        Result.map2 Tuple.pair
+                            (if stringKernel then
+                                publicFunctions source functions |> Result.map public
+
+                             else
+                                Ok (public functions)
+                            )
+                            (traverse (lowerFunction (Dict.union functions imported) plan.lifts context) (Dict.values functions))
                     )
                 |> Result.mapError (.message >> coreError source.name.text)
     in
@@ -4702,6 +4764,12 @@ builtinFunction context name =
         stringWhitespaceHelper key helper =
             stringSliceHelper key helper [ runtimeFunction whitespace 1 Boolean CustomRuntime.stringWhitespace ]
 
+        readCharAt =
+            runtimeHelperKey context 45
+
+        charReader =
+            runtimeFunction readCharAt 3 Character CustomRuntime.utf16CharAt
+
         stringChunks helper =
             Maybe.map2 (\nil cons -> helper nil.index cons.index) (Dict.get "[]" context.constructors) (Dict.get "::" context.constructors)
                 |> Maybe.andThen (stringKernel [ Text ] stringList)
@@ -4981,6 +5049,30 @@ builtinFunction context name =
 
         "Elm.Kernel.String.cons" ->
             stringKernel [ Character, Text ] Text (DirectHelper (runtimeHelperKey context 10) (CustomRuntime.stringCons context.allocatorIndex))
+
+        "Elm.Kernel.String.fromList" ->
+            Dict.get "[]" context.constructors
+                |> Maybe.andThen
+                    (\nil ->
+                        stringKernel [ Custom "List" [ Character ] ] Text
+                            (DirectHelper (runtimeHelperKey context 44) (CustomRuntime.stringFromList context.allocatorIndex nil.tag))
+                    )
+
+        "Elm.Kernel.String.uncons" ->
+            Maybe.map3 (\nothing just pair -> CustomRuntime.stringUncons readCharAt slice nothing.index just.index pair.index)
+                (Dict.get "Nothing" context.constructors)
+                (Dict.get "Just" context.constructors)
+                (Dict.get "(,)" context.constructors)
+                |> Maybe.andThen
+                    (\helper -> stringKernel [ Text ] (Custom "Maybe" [ Custom "(,)" [ Character, Text ] ]) (stringSliceHelper 46 helper [ charReader ]))
+
+        "Elm.Kernel.String.foldl" ->
+            let
+                accumulator =
+                    Parameter "b"
+            in
+            stringKernel [ Function [ Character, accumulator ] accumulator, accumulator, Text ] accumulator
+                (LinkedHelper (runtimeHelperKey context 47) (CustomRuntime.stringFoldl readCharAt) [ charReader ])
 
         "Elm.Kernel.String.length" ->
             stringKernel [ Text ] Integer (Direct CustomRuntime.loadTag)
