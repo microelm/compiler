@@ -1385,6 +1385,97 @@ answer =
     assert.equal(exports.answer(), 2233);
 });
 
+test('upstream List.sort and List.sortBy use stable comparable ordering in Wasm', async () => {
+    const artifact = await compile(String.raw`module Demo exposing (sorted, intKeys, textKeys, tupleKeys, empty, singleton)
+
+sorted = List.foldl (\n acc -> acc * 10 + n) 0 (List.sort [5, 1, 4, 1, 3])
+
+intKeys =
+    List.sortBy Tuple.second [(1, 2), (2, -1), (3, 2), (4, -1), (5, 0), (6, 2)]
+        |> List.foldl (\item acc -> acc * 10 + Tuple.first item) 0
+
+textKeys =
+    List.sortBy .key
+        [ { key = "z", value = 1 }, { key = "🚀", value = 2 }, { key = "a", value = 3 }
+        , { key = "z", value = 4 }, { key = "\u{E000}", value = 5 }, { key = "a", value = 6 }
+        ]
+        |> List.foldl (\item acc -> acc * 10 + item.value) 0
+
+orderedBy : (a -> comparable) -> List a -> List a
+orderedBy key values = List.sortBy key values
+
+tupleKeys =
+    orderedBy Tuple.second [(1, (0, "z")), (2, (0, "a")), (3, (-1, "z")), (4, (0, "a"))]
+        |> List.foldl (\item acc -> acc * 10 + Tuple.first item) 0
+
+emptyInts : List Int
+emptyInts = []
+
+empty = List.length (List.sort emptyInts)
+singleton = List.foldl (+) 0 (List.sort [42])
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance, module } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.deepEqual(artifact.exports.map(item => instance.exports[item.name]()), [11345, 245136, 361425, 3241, 0, 42]);
+});
+
+test('List.sort orders thousands of mixed line offsets in the bootstrap ABI', async () => {
+    const artifact = await compileBootstrap(String.raw`module Demo exposing (run)
+
+run : String -> List Int
+run source =
+    let
+        bareCarriageReturns =
+            String.indexes "\u{000D}" source
+                |> List.filter (\offset -> String.slice (offset + 1) (offset + 2) source /= "\n")
+    in
+    (String.indexes "\n" source ++ bareCarriageReturns)
+        |> List.sort
+        |> List.map ((+) 1)
+        |> (::) 0
+        |> List.concatMap (\offset -> [modBy 256 offset, offset // 256])
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance, module } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    const source = '🦊\nabc\r42\r\n'.repeat(2049) + 'x\r';
+    const expected = [0];
+    for (const match of source.matchAll(/\r\n|\r|\n/g)) {
+        expected.push(match.index + match[0].length);
+    }
+    writeBootstrapInput(instance.exports, source);
+    assert.equal(instance.exports.run(), 0);
+    assert.deepEqual(readBootstrapResult(instance.exports), expected.flatMap(offset => [offset & 255, offset >>> 8]));
+});
+
+test('List sorting respects trusted custom definitions and does not require Basics', async () => {
+    const source = `module Demo exposing (answer)
+import List exposing (sort)
+
+answer =
+    case sort [3, 1, 2] of
+        first :: _ -> first
+        [] -> 42
+`;
+    const prelude = 'module Prelude exposing (..)\nimport List exposing (List, (::))';
+    const stock = await compile(source, listCore, prelude, []);
+    assert.equal(stock.error, null, JSON.stringify(stock.error));
+    const custom = await compile(source, customList + '\nsort : List a -> List a\nsort xs = []', prelude, []);
+    assert.equal(custom.error, null, JSON.stringify(custom.error));
+    for (const [artifact, answer] of [[stock, 1], [custom, 42]]) {
+        const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+        assert.equal(instance.exports.answer(), answer);
+    }
+
+    const kernel = 'Elm.Kernel.List.sortBy';
+    const app = await compile(`module Demo exposing (answer)\nanswer = ${kernel} 0`);
+    assert.match(app.error?.message, /Unknown or unexposed name: Elm\.Kernel\.List\.sortBy/);
+    const customKernel = await compile(source, customList + `\nsort xs = ${kernel} xs`, prelude, []);
+    assert.equal(customKernel.error?.stage, 'Core');
+    assert.match(customKernel.error?.message, /Unknown or unexposed name: Elm\.Kernel\.List\.sortBy/);
+});
+
 test('the upstream List append and head preserve element type and order', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

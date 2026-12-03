@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listSortBy, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringPattern, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -731,6 +731,154 @@ comparisonDescriptor allocatorIndex =
         , LocalGet 4, I32WrapI64, LocalGet 2, storeField 1
         , LocalGet 4, I32WrapI64, LocalGet 3, storeField 2
         , int -1, LocalGet 4, I64Sub
+        ]
+    }
+
+
+{-| Stable bottom-up merge sort over two scratch buffers of (key, value) pairs.
+Cache each key once and take from the left run on ties. Cursors are byte offsets.
+-}
+listSortBy : Int -> Int -> Int -> Int -> { locals : Int, body : List Instruction }
+listSortBy allocatorIndex nilTag consIndex compareIndex =
+    let
+        keyFunction =
+            0
+
+        input =
+            1
+
+        witness =
+            2
+
+        node =
+            3
+
+        size =
+            4
+
+        source =
+            5
+
+        target =
+            6
+
+        width =
+            7
+
+        output =
+            8
+
+        left =
+            9
+
+        right =
+            10
+
+        middle =
+            11
+
+        end =
+            12
+
+        entryBytes =
+            16
+
+        at buffer offset =
+            [ LocalGet buffer, LocalGet offset, I64Add ]
+
+        advance offset =
+            [ LocalGet offset, int entryBytes, I64Add, LocalSet offset ]
+
+        isNil slot =
+            [ LocalGet slot ] ++ loadTag ++ [ int nilTag, I64Eq ]
+
+        nextNode =
+            [ LocalGet node ] ++ loadField 1 ++ [ LocalSet node ]
+
+        until body =
+            Block Type.EmptyBlock [ Loop Type.EmptyBlock (body ++ [ Br 0 ]) ]
+
+        measure =
+            until (isNil node ++ [ BrIf 1 ] ++ advance size ++ nextNode)
+
+        decorate =
+            until
+                ([ LocalGet output, LocalGet size, I64GeU, BrIf 1 ]
+                    ++ at source output
+                    ++ [ I32WrapI64, LocalGet keyFunction, LocalGet node ]
+                    ++ loadField 0
+                    ++ [ LocalGet keyFunction ]
+                    ++ loadTag
+                    ++ [ I32WrapI64, CallIndirect 2 0, storeTag ]
+                    ++ at source output
+                    ++ [ I32WrapI64, LocalGet node ]
+                    ++ loadField 0
+                    ++ [ storeField 0 ]
+                    ++ advance output
+                    ++ nextNode
+                )
+
+        bound start limit =
+            [ LocalGet start, LocalGet width, I64Add, LocalTee limit, LocalGet size, I64GtU
+            , If Type.EmptyBlock [ LocalGet size, LocalSet limit ] []
+            ]
+
+        takeLeft =
+            [ LocalGet right, LocalGet end, I64GeU
+            , If (Type.ResultBlock Type.I32)
+                [ I32Const 1 ]
+                [ LocalGet left, LocalGet middle, I64LtU
+                , If (Type.ResultBlock Type.I32)
+                    (at source left ++ loadTag ++ at source right ++ loadTag ++ [ LocalGet witness, Call compareIndex, int 0, I64LeS ])
+                    [ I32Const 0 ]
+                ]
+            ]
+
+        readEntry offset =
+            at source offset ++ [ I32WrapI64 ] ++ advance offset
+
+        mergeRuns =
+            until
+                ([ LocalGet output, LocalGet size, I64GeU, BrIf 1, LocalGet output, LocalSet left ]
+                    ++ bound left middle
+                    ++ bound middle end
+                    ++ [ LocalGet middle, LocalSet right
+                       , until
+                            ([ LocalGet output, LocalGet end, I64GeU, BrIf 1 ]
+                                ++ at target output
+                                ++ [ I32WrapI64 ]
+                                ++ takeLeft
+                                ++ [ If (Type.ResultBlock Type.I32) (readEntry left) (readEntry right)
+                                   , I32Const entryBytes, MemoryCopy 0 0
+                                   ]
+                                ++ advance output
+                            )
+                       ]
+                )
+
+        mergePasses =
+            until
+                [ LocalGet width, LocalGet size, I64GeU, BrIf 1, int 0, LocalSet output
+                , mergeRuns
+                , LocalGet source, LocalGet target, LocalSet source, LocalSet target
+                , LocalGet width, int 2, I64Mul, LocalSet width
+                ]
+
+        rebuild =
+            until
+                ([ LocalGet size, I64Eqz, BrIf 1, LocalGet size, int entryBytes, I64Sub, LocalSet size ]
+                    ++ at source size
+                    ++ loadField 0
+                    ++ [ LocalGet node, Call consIndex, LocalSet node ]
+                )
+    in
+    { locals = 10
+    , body =
+        [ LocalGet input, LocalSet node, measure
+        , LocalGet size, int entryBytes, I64LeU, If Type.EmptyBlock [ LocalGet input, Return ] []
+        , LocalGet size, int 2, I64Mul, Call allocatorIndex, LocalTee source, LocalGet size, I64Add, LocalSet target
+        , LocalGet input, LocalSet node, decorate
+        , int entryBytes, LocalSet width, mergePasses, rebuild, LocalGet node
         ]
     }
 

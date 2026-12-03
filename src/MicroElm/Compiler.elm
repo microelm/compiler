@@ -71,6 +71,7 @@ type alias DataContext =
     , basics : Bool
     , basicsQualifier : Maybe String
     , basicsKernel : Bool
+    , listKernel : Bool
     , stringKernel : Bool
     , charKernel : Bool
     , jsArrayKernel : Bool
@@ -250,10 +251,14 @@ compileFor profile core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "isEmpty", "length", "map", "range", "repeat", "reverse", "singleton" ]
+    [ "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "isEmpty", "length", "map", "range", "repeat", "reverse", "singleton", "sort", "sortBy" ]
 
 
-readList : Bool -> String -> Result { message : String } ( Bool, Source )
+type alias ListModule =
+    { source : Source, stock : Bool, usesMaybe : Bool }
+
+
+readList : Bool -> String -> Result { message : String } ListModule
 readList hasMaybe source =
     let
         parse =
@@ -269,6 +274,9 @@ readList hasMaybe source =
             else
                 List.filter (\helper -> helper /= "head" && helper /= "filterMap") listHelpers
 
+        sortBySignature =
+            "sortBy : (a -> comparable) -> List a -> List a"
+
         private =
             if hasMaybe then
                 [ "foldrHelper", "maybeCons", "rangeHelp", "repeatHelp" ]
@@ -278,7 +286,7 @@ readList hasMaybe source =
     in
     if not (String.contains "\nimport Elm.Kernel.List\n" source) then
         -- Continue accepting an explicit trusted list implementation supplied by the caller.
-        parse source |> Result.map (Tuple.pair False)
+        parse source |> Result.map (\parsed -> { source = parsed, stock = False, usesMaybe = False })
 
     else if List.take 3 header /= [ "module", "List", "exposing" ] || not (List.all (\name -> List.member name header) ("(::)" :: helpers)) then
         Err { message = "Expected the upstream List module and its exports" }
@@ -286,21 +294,26 @@ readList hasMaybe source =
     else if not (String.contains "\ninfix right 5 (::) = cons\n" source && usesKernel "List" "cons" source) then
         Err { message = "Expected the upstream (::) fixity and kernel binding" }
 
+    else if not (usesKernel "List" "sortBy" source && String.contains ("\n" ++ sortBySignature ++ "\n") source) then
+        Err { message = "Expected the upstream List.sortBy signature and kernel binding" }
+
     else
-        traverse (stockDeclaration "List" source) (private ++ helpers)
+        traverse (stockDeclaration "List" source) (private ++ List.filter (\helper -> helper /= "sortBy") helpers)
             |> Result.andThen
                 (\bodies ->
-                    -- Wasm supplies the list constructors and the body of the native cons function.
                     parse
                         (String.join "\n\n"
                             ("module List exposing (..)"
                                 :: "type List a = Nil | Cons a (List a)"
                                 :: "infix right 5 (::) = cons"
                                 :: "cons : a -> List a -> List a\ncons head tail = Cons head tail"
+                                :: (sortBySignature ++ "\nsortBy key xs = Elm.Kernel.List.sortBy key xs")
+                                -- The projected sort body uses identity even without Basics in Prelude.
+                                :: "identity : a -> a\nidentity x =\n  x"
                                 :: bodies
                             )
                         )
-                        |> Result.map (Tuple.pair hasMaybe)
+                        |> Result.map (\parsed -> { source = parsed, stock = True, usesMaybe = hasMaybe })
                 )
 
 
@@ -919,7 +932,7 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : ExportProfile -> Source -> List Source -> Maybe ( Bool, Source ) -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
+lower : ExportProfile -> Source -> List Source -> Maybe ListModule -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
 lower profile source libraries listModule importedData basics bitwise =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
@@ -930,10 +943,10 @@ lower profile source libraries listModule importedData basics bitwise =
                 source :: libraries
 
             core =
-                Maybe.map Tuple.second listModule
+                Maybe.map .source listModule
 
             listImports =
-                if Maybe.map Tuple.first listModule == Just True then
+                if Maybe.map .usesMaybe listModule == Just True then
                     List.filter (\decl -> decl.name.text == "Maybe") coreTypes
 
                 else
@@ -1012,7 +1025,7 @@ lower profile source libraries listModule importedData basics bitwise =
             |> Result.andThen
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
-                        (lowerCore base listImports coreLifts appCount core)
+                        (lowerCore base listImports coreLifts appCount listModule)
                         (lowerPreludeFunctions base dataPlans)
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
@@ -1609,16 +1622,16 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
         independent
 
 
-lowerCore : DataContext -> List CustomType -> Dict Int Int -> Int -> Maybe Source -> Result Error ( Functions, List (List IndexedFunction) )
+lowerCore : DataContext -> List CustomType -> Dict Int Int -> Int -> Maybe ListModule -> Result Error ( Functions, List (List IndexedFunction) )
 lowerCore dataContext imports liftIndices start core =
     case core of
         Nothing ->
             Ok ( Dict.empty, [] )
 
-        Just source ->
+        Just { source, stock } ->
             let
                 scope =
-                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports)) { dataContext | basics = False }
+                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports)) { dataContext | basics = False, listKernel = stock }
 
                 checked =
                     case source.imports of
@@ -1807,6 +1820,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
                     , basics = basics
                     , basicsQualifier = Just "Basics"
                     , basicsKernel = False
+                    , listKernel = False
                     , stringKernel = False
                     , charKernel = False
                     , jsArrayKernel = False
@@ -4775,6 +4789,28 @@ builtinFunction context name =
         "Elm.Kernel.JsArray.appendN" ->
             jsArray [ Integer, array, array ] array
                 (DirectHelper (runtimeHelperKey context 25) (CustomRuntime.arrayAppend context.allocatorIndex))
+
+        "Elm.Kernel.List.sortBy" ->
+            if context.listKernel then
+                Maybe.map2
+                    (\nil cons ->
+                        let
+                            list =
+                                Custom "List" [ element ]
+                        in
+                        { params = [ Function [ element ] (Parameter "comparable"), list ]
+                        , kind = list
+                        , environment = []
+                        , invocation =
+                            OrderedHelper (runtimeHelperKey context 34)
+                                (CustomRuntime.listSortBy context.allocatorIndex nil.tag cons.index (runtimeHelperKey context 5))
+                        }
+                    )
+                    (Dict.get "[]" context.constructors)
+                    (Dict.get "::" context.constructors)
+
+            else
+                Nothing
 
         "Elm.Kernel.String.slice" ->
             stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.vectorSlice context.allocatorIndex))
