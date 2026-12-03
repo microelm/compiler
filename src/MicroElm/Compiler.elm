@@ -181,8 +181,12 @@ compileWithModules core applicationModules source =
                                 )
                             |> Result.andThen
                                 (\decls ->
-                                    if List.member "Basics" imports && List.any referencesLogBase (parsed :: libraries) then
-                                        load readLogBase "Basics" |> Result.map (\decl -> decl :: decls)
+                                    let
+                                        needed =
+                                            List.filter (\name -> List.any (referencesBasics name) (parsed :: libraries)) basicsBodies
+                                    in
+                                    if List.member "Basics" imports && not (List.isEmpty needed) then
+                                        load (readBasicsBodies needed) "Basics" |> Result.map (\decl -> decl :: decls)
 
                                     else
                                         Ok decls
@@ -214,7 +218,7 @@ compileWithModules core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "foldl", "foldr", "isEmpty", "length", "map", "reverse", "singleton" ]
+    [ "drop", "foldl", "foldr", "isEmpty", "length", "map", "reverse", "singleton" ]
 
 
 readList : String -> Result { message : String } Source
@@ -303,8 +307,13 @@ stockDeclaration moduleName source name =
             missing
 
 
-referencesLogBase : Source -> Bool
-referencesLogBase source =
+basicsBodies : List String
+basicsBodies =
+    [ "logBase", "max" ]
+
+
+referencesBasics : String -> Source -> Bool
+referencesBasics symbol source =
     let
         qualifier =
             source.imports
@@ -314,24 +323,32 @@ referencesLogBase source =
                 |> Maybe.withDefault "Basics"
 
         implicit =
-            not (List.any (.name >> .text >> (==) "logBase") source.definitions)
+            not (List.any (.name >> .text >> (==) symbol) source.definitions)
 
         needs name =
-            name.text == qualifier ++ ".logBase" || (implicit && name.text == "logBase")
+            name.text == qualifier ++ "." ++ symbol || (implicit && name.text == symbol)
     in
     List.any (\definition -> List.any needs (Bindings.free definition.params definition.body)) source.definitions
 
 
-readLogBase : String -> Result { message : String } PreludeData
-readLogBase source =
-    if not (List.member "logBase" (stockHeader source)) then
-        Err { message = "Expected the upstream Basics.logBase export" }
+readBasicsBodies : List String -> String -> Result { message : String } PreludeData
+readBasicsBodies names source =
+    let
+        declaration name =
+            if not (List.member name (stockHeader source)) then
+                Err { message = "Expected the upstream Basics." ++ name ++ " export" }
+
+            else
+                stockDeclaration "Basics" source name
+    in
+    if List.member "max" names && not (usesKernel "Utils" "gt" source) then
+        Err { message = "Expected the upstream gt kernel binding" }
 
     else
-        stockDeclaration "Basics" source "logBase"
+        traverse declaration names
             |> Result.andThen
-                (\body ->
-                    Parser.parse ("module Basics exposing (logBase)\n\n" ++ body)
+                (\bodies ->
+                    Parser.parse (String.join "\n\n" (("module Basics exposing (" ++ String.join ", " names ++ ")") :: bodies))
                         |> Result.map (\parsed -> { types = [], implementation = Just parsed })
                         |> Result.mapError (\error -> { message = error.message })
                 )
@@ -977,7 +994,7 @@ preludeExports basics types sources context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "ceiling", "compare", "floor", "logBase", "modBy", "not", "remainderBy", "toFloat" ]
+    [ "ceiling", "compare", "floor", "modBy", "not", "remainderBy", "toFloat" ] ++ basicsBodies
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -4153,6 +4170,25 @@ builtinFunction context name =
                                         [ Wasm.LocalGet 2, Wasm.LocalGet 0, Wasm.I64Add ]
                                         [ Wasm.LocalGet 2 ]
                                     ]
+                                ]
+                            }
+                    }
+
+            else
+                Nothing
+
+        "gt" ->
+            if context.basicsKernel then
+                Just
+                    { params = List.repeat 2 (Parameter "comparable")
+                    , kind = Boolean
+                    , environment = []
+                    , invocation =
+                        OrderedHelper (runtimeHelperKey context 26)
+                            { locals = 0
+                            , body =
+                                [ Wasm.LocalGet 0, Wasm.LocalGet 1, Wasm.LocalGet 2, Wasm.Call (runtimeHelperKey context 5)
+                                , CustomRuntime.int 0, Wasm.I64GtS, Wasm.I64ExtendI32U
                                 ]
                             }
                     }

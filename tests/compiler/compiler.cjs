@@ -955,6 +955,31 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('unchanged upstream Array runs tree operations on the native kernel', async () => {
+    const artifact = await compile(`module Demo exposing (answer, maximum)
+import Array
+
+answer index =
+    let
+        initial = Array.initialize 70 (\\n -> n)
+        changed = Array.set 32 99 initial
+        mapped = Array.indexedMap (\\i n -> i + n) changed
+        cut = Array.slice 30 36 mapped
+        joined = Array.append cut (Array.fromList [8, 9])
+    in
+    case Array.get index joined of
+        Just n -> n
+        Nothing -> -1
+
+maximum n = if max "z" "a" == "z" then max n 42 else -1
+`, listCore, preludeCore, coreData, [{ name: 'Array', source: readCore('Array.elm') }]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance, module } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.deepEqual(Array.from({ length: 10 }, (_, i) => instance.exports.answer(i - 1)), [-1, 60, 62, 131, 66, 68, 70, 8, 9, -1]);
+    assert.deepEqual([41, 43].map(instance.exports.maximum), [42, 43]);
+});
+
 test('Elm.JsArray maps, slices, and appends without changing its inputs', async () => {
     const { exports } = await instantiate(`module Demo exposing (mapped, chunk)
 import Elm.JsArray as Array
