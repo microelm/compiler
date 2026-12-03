@@ -16,6 +16,7 @@ type alias State =
     , solutions : Dict String Kind
     , comparisons : List ( Bool, Kind )
     , projections : List Projection
+    , appends : List Kind
     }
 
 
@@ -25,7 +26,7 @@ type alias Projection =
 
 initial : State
 initial =
-    { next = 0, solutions = Dict.empty, comparisons = [], projections = [] }
+    { next = 0, solutions = Dict.empty, comparisons = [], projections = [], appends = [] }
 
 
 type alias Infer a =
@@ -256,9 +257,6 @@ infer env expr =
                         FloatDivide ->
                             Just Floating
 
-                        Append ->
-                            Just Text
-
                         _ ->
                             Nothing
             in
@@ -274,7 +272,14 @@ infer env expr =
                             (\first ->
                                 infer env right
                                     |> andThen (unify first)
-                                    |> andThen (\_ -> inferComparison operator first)
+                                    |> andThen
+                                        (\_ ->
+                                            if operator == Append then
+                                                \state -> Just ( first, { state | appends = first :: state.appends } )
+
+                                            else
+                                                inferComparison operator first
+                                        )
                             )
 
         If condition yes no ->
@@ -336,7 +341,27 @@ requireComparison allowBool kind state =
 
 solveDeferred : Infer ()
 solveDeferred =
-    solveProjections |> andThen (\_ -> solveComparisons)
+    solveProjections |> andThen (\_ -> solveAppends) |> andThen (\_ -> solveComparisons)
+
+
+solveAppends : Infer ()
+solveAppends state =
+    let
+        check kind current =
+            case normalize current kind of
+                Text ->
+                    succeed () current
+
+                Custom "List" [ _ ] ->
+                    succeed () current
+
+                Parameter _ ->
+                    unify Text kind current
+
+                _ ->
+                    Nothing
+    in
+    (collect check state.appends |> andThen (\_ -> succeed ())) state
 
 
 solveProjections : Infer ()

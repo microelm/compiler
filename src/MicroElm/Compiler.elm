@@ -160,7 +160,7 @@ compileWithModules core applicationModules source =
                             Ok Nothing
 
                         else if List.member "List" imports then
-                            load readList "List" |> Result.map Just
+                            load (readList (List.member "Maybe" imports)) "List" |> Result.map Just
 
                         else
                             Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
@@ -218,30 +218,37 @@ compileWithModules core applicationModules source =
 
 listHelpers : List String
 listHelpers =
-    [ "drop", "foldl", "foldr", "isEmpty", "length", "map", "reverse", "singleton" ]
+    [ "append", "drop", "foldl", "foldr", "head", "isEmpty", "length", "map", "reverse", "singleton" ]
 
 
-readList : String -> Result { message : String } Source
-readList source =
+readList : Bool -> String -> Result { message : String } ( Bool, Source )
+readList hasMaybe source =
     let
         parse =
             Parser.parseCore >> Result.mapError (\error -> { message = error.message })
 
         header =
             stockHeader source
+
+        helpers =
+            if hasMaybe then
+                listHelpers
+
+            else
+                List.filter ((/=) "head") listHelpers
     in
     if not (String.contains "\nimport Elm.Kernel.List\n" source) then
         -- Continue accepting an explicit trusted list implementation supplied by the caller.
-        parse source
+        parse source |> Result.map (Tuple.pair False)
 
-    else if List.take 3 header /= [ "module", "List", "exposing" ] || not (List.all (\name -> List.member name header) ("(::)" :: listHelpers)) then
+    else if List.take 3 header /= [ "module", "List", "exposing" ] || not (List.all (\name -> List.member name header) ("(::)" :: helpers)) then
         Err { message = "Expected the upstream List module and its exports" }
 
     else if not (String.contains "\ninfix right 5 (::) = cons\n" source && usesKernel "List" "cons" source) then
         Err { message = "Expected the upstream (::) fixity and kernel binding" }
 
     else
-        traverse (stockDeclaration "List" source) ("foldrHelper" :: listHelpers)
+        traverse (stockDeclaration "List" source) ("foldrHelper" :: helpers)
             |> Result.andThen
                 (\bodies ->
                     -- Wasm supplies the list constructors and the body of the native cons function.
@@ -254,6 +261,7 @@ readList source =
                                 :: bodies
                             )
                         )
+                        |> Result.map (Tuple.pair hasMaybe)
                 )
 
 
@@ -784,8 +792,8 @@ coreError name message =
     problem "Core" Nothing (name ++ ".elm: " ++ message)
 
 
-lower : Source -> List Source -> Maybe Source -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
-lower source libraries core importedData basics bitwise =
+lower : Source -> List Source -> Maybe ( Bool, Source ) -> List PreludeData -> Bool -> List NativeFunction -> Result Error ( Core.Module, List FunctionExport )
+lower source libraries listModule importedData basics bitwise =
     if List.isEmpty source.definitions then
         Err (problem "Compile" Nothing "Define at least one function or integer value")
 
@@ -793,6 +801,16 @@ lower source libraries core importedData basics bitwise =
         let
             appSources =
                 source :: libraries
+
+            core =
+                Maybe.map Tuple.second listModule
+
+            listImports =
+                if Maybe.map Tuple.first listModule == Just True then
+                    List.filter (.name >> .text >> (==) "Maybe") coreTypes
+
+                else
+                    []
 
             appCount =
                 List.sum (List.map (.definitions >> List.length) appSources)
@@ -856,7 +874,7 @@ lower source libraries core importedData basics bitwise =
             |> Result.andThen
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
-                        (lowerCore base coreLifts appCount core)
+                        (lowerCore base listImports coreLifts appCount core)
                         (lowerPreludeFunctions base dataPlans)
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
@@ -1404,8 +1422,8 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
     List.foldl (visit Set.empty) ( defaults, Dict.empty ) (Dict.keys candidates) |> Tuple.first
 
 
-lowerCore : DataContext -> Dict Int Int -> Int -> Maybe Source -> Result Error ( Functions, List (List IndexedFunction) )
-lowerCore dataContext liftIndices start core =
+lowerCore : DataContext -> List CustomType -> Dict Int Int -> Int -> Maybe Source -> Result Error ( Functions, List (List IndexedFunction) )
+lowerCore dataContext imports liftIndices start core =
     case core of
         Nothing ->
             Ok ( Dict.empty, [] )
@@ -1413,7 +1431,7 @@ lowerCore dataContext liftIndices start core =
         Just source ->
             let
                 scope =
-                    restrictTypes source.customTypes { dataContext | basics = False }
+                    restrictTypes (source.customTypes ++ imports) { dataContext | basics = False }
 
                 checked =
                     case source.imports of
@@ -4527,21 +4545,36 @@ lowerBinary functions scope span operator left right =
                 Err (at span (symbol ++ " requires a Basics import in Prelude.elm"))
 
         append () =
-            let
-                finish a b =
-                    let
-                        value =
-                            combine Text
-                                (\first second -> first ++ second ++ CustomRuntime.appendStrings scope.dataContext.allocatorIndex scope.nextSlot)
-                                a
-                                b
-                    in
-                    { value | localLimit = max value.localLimit (scope.nextSlot + 5) }
-            in
-            -- shortcut: support String only until the encoder needs List append or appendable inference.
-            Result.map2 finish
-                (lowerAs Text functions scope left)
-                (lowerAs Text functions scope right)
+            lowerExpr functions scope left
+                |> Result.andThen
+                    (\a ->
+                        case a.kind of
+                            Text ->
+                                lowerAs Text functions scope right
+                                    |> Result.map
+                                        (\b ->
+                                            let
+                                                value =
+                                                    combine Text
+                                                        (\first second -> first ++ second ++ CustomRuntime.appendStrings scope.dataContext.allocatorIndex scope.nextSlot)
+                                                        a
+                                                        b
+                                            in
+                                            { value | localLimit = max value.localLimit (scope.nextSlot + 5) }
+                                        )
+
+                            Custom "List" [ _ ] ->
+                                Dict.get "List.append" functions
+                                    |> Result.fromMaybe (at span "List append requires the upstream List.append function")
+                                    |> Result.andThen
+                                        (\function ->
+                                            lowerAs a.kind functions scope right
+                                                |> Result.map (\b -> combine b.kind (\first second -> first ++ second ++ [ Wasm.Call function.index ]) a b)
+                                        )
+
+                            _ ->
+                                Err (at left.span ("Expected String or List, got " ++ Kind.text a.kind))
+                    )
 
         logical shortValue () =
             let

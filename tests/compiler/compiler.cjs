@@ -955,6 +955,25 @@ get index = Array.unsafeGet index value
     assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
+test('the upstream List append and head preserve element type and order', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+
+repeat : List a -> List a
+repeat items = items ++ items
+
+answer n =
+    let
+        values = [] ++ repeat [n, 2] ++ [3]
+    in
+    case List.head values of
+        Just value -> value + List.foldl (\\digit acc -> acc * 10 + digit) 0 values
+        Nothing -> 0
+`);
+    assert.equal(exports.answer(4), 42427);
+    const { error } = await compile('module Demo exposing (answer)\nanswer = List.length ([1] ++ ["x"])');
+    assert.equal(error?.stage, 'Compile');
+});
+
 test('String.indexes returns ascending UTF-16 offsets for non-overlapping matches', async () => {
     const { exports } = await instantiate(`module Demo exposing (matches, empty, missing)
 
