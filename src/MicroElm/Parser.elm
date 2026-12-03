@@ -24,6 +24,8 @@ type alias Source =
     , customTypes : List CustomType
     , aliases : List TypeAlias
     , usesRecords : Bool
+    , usesRows : Bool
+    , recordKeys : List String
     , tuples : List ( Name, Int )
     , usesLists : Bool
     , firstPipe : Maybe Span
@@ -53,7 +55,7 @@ type alias TypeAlias =
 
 type TypeRef
     = TypeRef Name (List TypeRef)
-    | RecordType Span (List ( Name, TypeRef ))
+    | RecordType Span (Maybe Name) (List ( Name, TypeRef ))
     | FunctionType Span (List TypeRef) TypeRef
 
 
@@ -215,7 +217,7 @@ TypeExpr      <- TypeAtom {typeRefStart} (H1 TypeAtom {typeArg})* {typeRefEnd}
 ArrowType     <- TypeExpr (Gap '->' {typeRefStart} Gap ArrowPart (Gap '->' Gap ArrowPart)* {arrowEnd})?
 ArrowPart     <- (TypeExpr / {expectedSignatureType}) {typeArg}
 TypeAtom      <- '(' Gap ArrowType Gap TypeTuple? ')' / RecordType / <(ModuleName / Name)> {simpleType}
-RecordType    <- <'{'> {recordTypeStart} Gap (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
+RecordType    <- <'{'> {recordTypeStart} Gap (<Name> Gap '|' {rowBase} Gap)? (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
 TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
 LocalBinding  <- (<Name> {localName} (H1 LocalParam)* / Destructured {localPattern} / {expectedBinding}) H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
@@ -344,6 +346,8 @@ type alias State =
     , typeFrames : List ( TypeRef, List TypeRef )
     , aliases : List TypeAlias
     , usesRecords : Bool
+    , usesRows : Bool
+    , recordKeys : List String
     , recordTypes : List (RecordFrame TypeRef)
     , records : List (RecordFrame Expr)
     , fieldNames : List Name
@@ -387,6 +391,8 @@ initial =
     , typeFrames = []
     , aliases = []
     , usesRecords = False
+    , usesRows = False
+    , recordKeys = []
     , recordTypes = []
     , records = []
     , fieldNames = []
@@ -532,6 +538,8 @@ parseWithTrust trusted source =
                 , tuples = List.reverse state.tuples
                 , aliases = List.reverse state.aliases
                 , usesRecords = state.usesRecords
+                , usesRows = state.usesRows
+                , recordKeys = state.recordKeys
                 , usesLists = state.usesLists
                 , firstPipe = state.firstPipe
                 , consOperator = state.consOperator
@@ -902,7 +910,7 @@ action source lines event value offset state =
                 ( ref, [] ) :: rest ->
                     Ok { state | typeFrames = rest, types = ref :: state.types }
 
-                ( RecordType _ _, _ ) :: _ ->
+                ( RecordType _ _ _, _ ) :: _ ->
                     Err "A record type cannot take type arguments"
 
                 ( FunctionType _ _ _, _ ) :: _ ->
@@ -924,10 +932,18 @@ action source lines event value offset state =
                     Err "Missing function type"
 
         "fieldName" ->
-            Ok { state | fieldNames = name :: state.fieldNames }
+            Ok { state | fieldNames = name :: state.fieldNames, recordKeys = name.text :: state.recordKeys }
 
         "recordTypeStart" ->
             Ok { state | recordTypes = recordFrame :: state.recordTypes, usesRecords = True }
+
+        "rowBase" ->
+            case state.recordTypes of
+                frame :: rest ->
+                    Ok { state | recordTypes = { frame | base = Just name } :: rest, usesRows = True }
+
+                [] ->
+                    Err "Missing extensible record"
 
         "typeField" ->
             case ( state.recordTypes, state.fieldNames ) of
@@ -940,7 +956,7 @@ action source lines event value offset state =
         "recordTypeEnd" ->
             case state.recordTypes of
                 frame :: rest ->
-                    Ok { state | recordTypes = rest, types = RecordType { start = frame.start, end = offset } (List.reverse frame.fields) :: state.types }
+                    Ok { state | recordTypes = rest, types = RecordType { start = frame.start, end = offset } frame.base (List.reverse frame.fields) :: state.types }
 
                 [] ->
                     Err "Missing record type"
@@ -1940,7 +1956,7 @@ typeSpan ref =
         TypeRef name _ ->
             name.span
 
-        RecordType span _ ->
+        RecordType span _ _ ->
             span
 
         FunctionType span _ _ ->

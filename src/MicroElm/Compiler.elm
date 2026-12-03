@@ -64,6 +64,7 @@ type alias DataContext =
     { constructors : Dict String Constructor
     , types : TypeContext
     , catalog : Dict String (List ( String, Constructor ))
+    , recordKeys : Dict String Int
     , nextConstructor : Int
     , nextAlias : Int
     , importedQualifiers : Set String
@@ -502,7 +503,7 @@ readPreludeData name source =
                     [ "map", "withDefault" ]
 
                 "Result" ->
-                    [ "map", "andThen" ]
+                    [ "map", "andThen", "mapError" ]
 
                 "Tuple" ->
                     [ "first", "mapBoth", "mapFirst", "mapSecond", "pair", "second" ]
@@ -911,9 +912,20 @@ lower source libraries listModule importedData basics bitwise =
 
             usesRecords =
                 List.any .usesRecords appSources || (Maybe.map .usesRecords core == Just True)
+
+            recordKeys =
+                if List.any .usesRows appSources then
+                    List.concatMap .recordKeys (appSources ++ dataSources ++ (Maybe.map List.singleton core |> Maybe.withDefault []))
+                        |> Set.fromList
+                        |> Set.toList
+                        |> List.indexedMap (\index field -> ( field, index + 1 ))
+                        |> Dict.fromList
+
+                else
+                    Dict.empty
         in
         checkPipes basics source libraries
-            |> Result.andThen (\_ -> baseDataContext allocatorIndex coreTypes tuples basics)
+            |> Result.andThen (\_ -> baseDataContext allocatorIndex coreTypes tuples basics recordKeys)
             |> Result.andThen
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
@@ -1652,8 +1664,8 @@ registerConstructors declarations context =
     }
 
 
-baseDataContext : Int -> List CustomType -> List CustomType -> Bool -> Result Error DataContext
-baseDataContext allocatorIndex coreTypes tuples basics =
+baseDataContext : Int -> List CustomType -> List CustomType -> Bool -> Dict String Int -> Result Error DataContext
+baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
     let
         variants =
             List.map (\decl -> ( decl.name.text, typeInfo "" decl )) (coreTypes ++ tuples) |> Dict.fromList
@@ -1677,6 +1689,7 @@ baseDataContext allocatorIndex coreTypes tuples basics =
                     { constructors = Dict.empty
                     , types = context
                     , catalog = Dict.empty
+                    , recordKeys = recordKeys
                     , nextConstructor = allocatorIndex + 1
                     , nextAlias = 0
                     , importedQualifiers = Set.empty
@@ -1738,7 +1751,7 @@ declareTypes prefix source outer =
 
                 result =
                     case alias_.body of
-                        RecordType _ fields ->
+                        RecordType _ Nothing fields ->
                             checkConstructor alias_.name constructors
                                 |> Result.andThen (\_ -> resolveRecordFields resolveRef fields)
                                 |> Result.map
@@ -1815,9 +1828,21 @@ resolveType context expanding isParameter ref =
             resolveType context expanding isParameter
     in
     case ref of
-        RecordType _ fields ->
+        RecordType _ row fields ->
             resolveRecordFields resolveRef fields
-                |> Result.map (Dict.fromList >> Record)
+                |> Result.andThen
+                    (\items ->
+                        case row of
+                            Nothing ->
+                                Ok (Record (Dict.fromList items))
+
+                            Just name ->
+                                if isParameter name.text then
+                                    Ok (OpenRecord (Parameter name.text) (Dict.fromList items))
+
+                                else
+                                    Err (at name.span ("Expected a type variable for record extension: " ++ name.text))
+                    )
 
         FunctionType _ params result ->
             Result.map2 Function (traverse resolveRef params) (resolveRef result)
@@ -2560,7 +2585,7 @@ lowerCall expected functions scope name args target =
             arity =
                 List.length target.params
 
-            invoke resultContext applied =
+            invoke applyingResult resultContext applied =
                 let
                     specialize solutions =
                         Kind.constrain target.kind resultContext solutions |> Maybe.withDefault solutions
@@ -2594,20 +2619,28 @@ lowerCall expected functions scope name args target =
                                 |> Result.map
                                     (\witness ->
                                         let
+                                            kind =
+                                                if applyingResult then
+                                                    -- The remaining arguments can still specialize any unbound parameters.
+                                                    Kind.mapParameters (\param -> Dict.get param substitutions |> Maybe.withDefault (Parameter param)) target.kind
+
+                                                else
+                                                    Kind.instantiate substitutions target.kind
+
                                             value =
-                                                emitCall scope.nextSlot (Kind.instantiate substitutions target.kind) (List.concat target.environment) (witness.code ++ callSuffix target target.environment) values
+                                                emitCall scope.nextSlot kind (List.concat target.environment) (witness.code ++ callSuffix target target.environment) values
                                         in
                                         linkDirectHelper scope.dataContext target { value | lifted = value.lifted ++ witness.lifted }
                                     )
                         )
         in
         if count <= arity then
-            invoke expected args
+            invoke False expected args
 
         else
             case target.kind of
                 Function _ _ ->
-                    invoke Unresolved (List.take arity args)
+                    invoke True Unresolved (List.take arity args)
                         |> Result.andThen (applyReturned expected functions scope name (List.drop arity args))
 
                 _ ->
@@ -3052,19 +3085,33 @@ lowerField functions scope base field =
     lowerExpr functions scope base
         |> Result.andThen
             (\value ->
-                recordFields base.span value.kind
-                    |> Result.andThen
-                        (\fields ->
-                            lookupField field fields
-                                |> Result.map
-                                    (\kind ->
-                                        let
-                                            index =
-                                                fieldIndex field.text fields
-                                        in
-                                        { value | kind = kind, code = value.code ++ CustomRuntime.loadField index }
-                                    )
-                        )
+                case value.kind of
+                    OpenRecord _ fields ->
+                        Result.map2
+                            (\kind id ->
+                                let
+                                    key =
+                                        runtimeHelperKey scope.dataContext 30
+
+                                    helper =
+                                        CustomRuntime.openRecordRead
+                                in
+                                { value
+                                    | kind = kind
+                                    , code = value.code ++ [ CustomRuntime.int id, Wasm.Call key ]
+                                    , lifted = indexedFunction key 2 { kind = kind, code = helper.body, localLimit = 2 + helper.locals, lifted = [] } :: value.lifted
+                                }
+                            )
+                            (lookupField field fields)
+                            (Dict.get field.text scope.dataContext.recordKeys |> Result.fromMaybe (at field.span "Missing record field key"))
+
+                    _ ->
+                        recordFields base.span value.kind
+                            |> Result.andThen
+                                (\fields ->
+                                    lookupField field fields
+                                        |> Result.map (\kind -> { value | kind = kind, code = value.code ++ CustomRuntime.loadField (fieldIndex field.text fields) })
+                                )
             )
 
 
@@ -3188,18 +3235,45 @@ emitRecord scope items =
             [ Wasm.LocalGet slot, Wasm.I32WrapI64 ] ++ value.code ++ [ CustomRuntime.storeField index ]
 
         -- Assign canonical offsets, but evaluate the field expressions in source order.
-        stores =
+        sorted =
             items
                 |> List.indexedMap (\order ( name, value ) -> ( name, order, value ))
                 |> List.sortBy (\( name, _, _ ) -> name)
+
+        stores =
+            sorted
                 |> List.indexedMap (\index ( _, order, value ) -> ( order, ( index, value ) ))
                 |> List.sortBy Tuple.first
                 |> List.concatMap (Tuple.second >> store)
+
+        width =
+            List.length items
+
+        keys =
+            scope.dataContext.recordKeys
+
+        keyed =
+            not (Dict.isEmpty keys)
+
+        metadata =
+            if keyed then
+                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int width, CustomRuntime.storeTag ]
+                    ++ List.concat
+                        (List.indexedMap
+                            (\index ( field, _, _ ) ->
+                                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int (Dict.get field keys |> Maybe.withDefault 0), CustomRuntime.storeField (width + index) ]
+                            )
+                            sorted
+                        )
+
+            else
+                []
     in
     { kind = Record (Dict.fromList (List.map (Tuple.mapSecond .kind) items))
     , code =
-        [ CustomRuntime.int (8 * (List.length items + 1)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
+        [ CustomRuntime.int (8 * (width + 1 + (if keyed then width else 0))), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
             ++ stores
+            ++ metadata
             ++ [ Wasm.LocalGet slot ]
     , localLimit = List.foldl (Tuple.second >> .localLimit >> max) (slot + 1) items
     , lifted = List.concatMap (Tuple.second >> .lifted) items
@@ -4160,6 +4234,9 @@ closeCallbackKind kind =
 
         Record fields ->
             Record (Dict.map (\_ -> closeCallbackKind) fields)
+
+        OpenRecord row fields ->
+            OpenRecord row (Dict.map (\_ -> closeCallbackKind) fields)
 
         Function params result ->
             Function (List.map closeCallbackKind params) (closeCallbackKind result)

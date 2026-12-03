@@ -12,6 +12,7 @@ type Kind
     | Character
     | Custom String (List Kind)
     | Record (Dict String Kind)
+    | OpenRecord Kind (Dict String Kind)
     | Function (List Kind) Kind
     | Parameter String
     | Rigid String
@@ -95,8 +96,34 @@ constrain template actual substitutions =
             pairedFields fields args
                 |> Maybe.andThen (List.foldl (\( _, field, arg ) -> Maybe.andThen (constrain field arg)) (Just substitutions))
 
+        ( OpenRecord (Parameter row) fields, Record args ) ->
+            constrainFields fields args substitutions
+                |> Maybe.andThen (constrain (Parameter row) actual)
+
+        ( OpenRecord row fields, OpenRecord actualRow args ) ->
+            constrainFields fields args substitutions
+                |> Maybe.andThen
+                    (case row of
+                        Parameter _ ->
+                            constrain row actual
+
+                        _ ->
+                            constrain row actualRow
+                    )
+
         _ ->
             merge template actual |> Maybe.map (always substitutions)
+
+
+constrainFields : Dict String Kind -> Dict String Kind -> Dict String Kind -> Maybe (Dict String Kind)
+constrainFields required provided substitutions =
+    Dict.foldl
+        (\name field ->
+            Maybe.andThen
+                (\known -> Dict.get name provided |> Maybe.andThen (\actual -> constrain field actual known))
+        )
+        (Just substitutions)
+        required
 
 
 comparable : Kind -> Bool
@@ -150,6 +177,21 @@ mapParameters replace kind =
         Record fields ->
             Record (Dict.map (\_ -> mapParameters replace) fields)
 
+        OpenRecord row fields ->
+            let
+                mapped =
+                    Dict.map (\_ -> mapParameters replace) fields
+            in
+            case mapParameters replace row of
+                Record rest ->
+                    Record (Dict.union mapped rest)
+
+                OpenRecord tail rest ->
+                    OpenRecord tail (Dict.union mapped rest)
+
+                tail ->
+                    OpenRecord tail mapped
+
         Function params result ->
             Function (List.map (mapParameters replace) params) (mapParameters replace result)
 
@@ -168,6 +210,9 @@ parameters kind =
 
         Record fields ->
             List.foldl (parameters >> Set.union) Set.empty (Dict.values fields)
+
+        OpenRecord row fields ->
+            List.foldl (parameters >> Set.union) (parameters row) (Dict.values fields)
 
         Function params result ->
             List.foldl (parameters >> Set.union) (parameters result) params
@@ -190,6 +235,9 @@ isResolved kind =
 
         Record fields ->
             List.all isResolved (Dict.values fields)
+
+        OpenRecord row fields ->
+            isResolved row && List.all isResolved (Dict.values fields)
 
         Function params result ->
             List.all isResolved (result :: params)
@@ -234,6 +282,9 @@ text kind =
 
             else
                 "{ " ++ String.join ", " (List.map (\( name, field ) -> name ++ " : " ++ text field) (Dict.toList fields)) ++ " }"
+
+        OpenRecord row fields ->
+            "{ " ++ text row ++ " | " ++ String.join ", " (List.map (\( name, field ) -> name ++ " : " ++ text field) (Dict.toList fields)) ++ " }"
 
         Custom name args ->
             let

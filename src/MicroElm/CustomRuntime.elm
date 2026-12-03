@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringSplit, stringStartsWith, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, loadField, loadTag, naturalLog, openRecordRead, storeField, storeTag, stringChars, stringCons, stringIndexes, stringJoin, stringLiteral, stringSplit, stringStartsWith, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Records leave the tag slot unused; closures store their table index there.
@@ -1225,6 +1225,41 @@ int value =
 field : Int -> MemArg
 field offset =
     { memory = 0, alignment = 3, offset = { high = 0, low = offset } }
+
+
+{-| Layout for modules using open records: field count, sorted values, matching
+field IDs. A closed access still uses its ordinary static value offset.
+-}
+openRecordRead : { locals : Int, body : List Instruction }
+openRecordRead =
+    let
+        width =
+            2
+
+        keys =
+            3
+
+        cursor =
+            4
+
+        read slot =
+            [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadField 0
+    in
+    { locals = 3
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee width, int 8, I64Mul, LocalGet 0, I64Add, LocalSet keys
+               , Loop Type.EmptyBlock
+                    ([ LocalGet cursor, LocalGet width, I64GeU, If Type.EmptyBlock [ Unreachable ] [] ]
+                        ++ read keys
+                        ++ [ LocalGet 1, I64Eq, If Type.EmptyBlock (read 0 ++ [ Return ]) []
+                           , LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0
+                           ]
+                    )
+               , Unreachable
+               ]
+    }
 
 
 loadTag : List Instruction

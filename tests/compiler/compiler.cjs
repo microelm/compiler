@@ -1127,27 +1127,46 @@ answer = if ${replace} "a" "b" "a" == "b" then 42 else 0
     }
 });
 
-test('the unchanged PEG grammar parser produces executable rules in Wasm', async () => {
+test('extensible record reads work across different field offsets and preserve extra fields', async () => {
+    const source = `module Demo exposing (answer)
+
+get : { r | count : Int } -> Int
+get record = record.count
+
+keep : { r | count : Int } -> { r | count : Int }
+keep record = record
+
+answer n =
+    get { z = 99, count = n } + get { count = 2, a = False } + (keep { count = 1, extra = 3 }).extra
+`;
+    const { exports } = await instantiate(source);
+    assert.equal(exports.answer(37), 42);
+    for (const record of ['{ extra = 3 }', '{ count = "invalid", extra = 3 }']) {
+        const { error } = await compile(source.slice(0, source.indexOf('answer n =')) + `answer = get ${record}`);
+        assert.equal(error?.stage, 'Compile');
+    }
+});
+
+test('the unchanged PEG facade generates and runs executable rules in Wasm', async () => {
     const modules = [
-        ...['Peg.PegInPeg', 'Peg.Parse', 'Peg.Rule'].map(name => ({ name, source: fs.readFileSync(path.join(__dirname, '../../deps/elm-peg/src', name.replace('.', '/') + '.elm'), 'utf8') })),
+        ...['Peg', 'Peg.PegInPeg', 'Peg.Parse', 'Peg.Rule'].map(name => ({ name, source: fs.readFileSync(path.join(__dirname, '../../deps/elm-peg/src', name.replace('.', '/') + '.elm'), 'utf8') })),
         ...['Array', 'Dict'].map(name => ({ name, source: readCore(`${name}.elm`) })),
     ];
     const artifact = await compile(String.raw`module Demo exposing (run)
-import Peg.PegInPeg as Grammar
-import Peg.Parse as Peg
+import Peg
 
-capture : String -> String -> Int -> Result String Int
-capture label value state =
-    if label == "take" && value == "abc" then Ok (state + 2) else Err "wrong capture"
+capture : String -> String -> Int -> Int -> Result String Int
+capture label value offset state =
+    if label == "take" && value == "abc" && offset == 3 then Ok (state + 2) else Err "wrong capture"
 
 run mode =
     let
         source = if mode == 2 then "start <- (" else "start <- < [a-c]+ > {take} '\\n' !."
         input = if mode == 1 then "abc?" else "abc\n"
     in
-    case Grammar.fromString source of
+    case Peg.fromString source of
         Ok grammar ->
-            case Peg.parse grammar 40 capture (\_ _ state -> (True, state)) input of
+            case Peg.parseLocated grammar 40 capture (\_ _ _ state -> (True, state)) input of
                 Ok value -> value
                 Err error -> 0 - (error.position + 1)
 
