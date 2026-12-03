@@ -851,6 +851,31 @@ readBitwise source =
         Err { message = "Expected the upstream Bitwise export list" }
 
 
+readSet : String -> Result Error Source
+readSet source =
+    parseSource source
+        |> Result.mapError (inModule "Set")
+        |> Result.andThen
+            (\parsed ->
+                case parsed.exports of
+                    Only values ->
+                        if parsed.name.text == "Set" && List.any (\value -> value.text == "map") values then
+                            -- shortcut: Set.map needs two independent comparison witnesses.
+                            Ok
+                                { parsed
+                                    | exports = Only (List.filter (\value -> value.text /= "map") values)
+                                    , definitions = List.filter (\definition -> definition.name.text /= "map") parsed.definitions
+                                    , signatures = List.filter (\( name, _ ) -> name.text /= "map") parsed.signatures
+                                }
+
+                        else
+                            Err (coreError "Set" "Expected the upstream Set module and its exports")
+
+                    All ->
+                        Err (coreError "Set" "Expected the upstream Set module and its exports")
+            )
+
+
 parseSource : String -> Result Error Source
 parseSource source =
     Parser.parse source
@@ -882,14 +907,20 @@ loadImports trusted core inputs entry =
                         name =
                             dependency.name
 
+                        loadCore reader =
+                            core
+                                |> List.filter (\moduleSource -> moduleSource.name == name.text)
+                                |> List.head
+                                |> Maybe.map .source
+                                |> Result.fromMaybe (coreError name.text "Module source was not provided")
+                                |> Result.andThen reader
+
                         load =
                             (if name.text == "Elm.JsArray" then
-                                core
-                                    |> List.filter (\moduleSource -> moduleSource.name == "Elm.JsArray")
-                                    |> List.head
-                                    |> Maybe.map .source
-                                    |> Result.fromMaybe (coreError "Elm.JsArray" "Module source was not provided")
-                                    |> Result.andThen readJsArray
+                                loadCore readJsArray
+
+                             else if name.text == "Set" then
+                                loadCore readSet
 
                              else
                                 Dict.get name.text supplied
@@ -935,7 +966,7 @@ loadImports trusted core inputs entry =
         Err (problem "Compile" Nothing "Duplicate supplied module name")
 
     else
-        case List.filter (\item -> Set.member item.name trusted || item.name == "Elm.JsArray") inputs |> List.head of
+        case List.filter (\item -> Set.member item.name trusted || item.name == "Elm.JsArray" || item.name == "Set") inputs |> List.head of
             Just item ->
                 Err (problem "Compile" Nothing ("Supply " ++ item.name ++ " as a trusted core module, not an application module"))
 
@@ -1279,9 +1310,13 @@ moduleDataScope base latest modules source =
                                     [] ->
                                         Ok (bindType name.text identity selected scope)
                     in
-                    Dict.get name.text public
-                        |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose type " ++ name.text))
-                        |> Result.andThen attach
+                    if item.name.text == "Basics" && Dict.member "Basics" modules && not selection.open && List.member name.text [ "Bool", "Int", "Float" ] then
+                        Ok scope
+
+                    else
+                        Dict.get name.text public
+                            |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose type " ++ name.text))
+                            |> Result.andThen attach
 
                 selectedTypes =
                     if item.all then

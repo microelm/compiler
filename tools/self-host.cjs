@@ -10,13 +10,13 @@ const read = file => fs.readFileSync(path.join(repo, file), 'utf8');
 const modules = (root, names) => names.map(name => ({ name, source: read(`${root}/${name.replaceAll('.', '/')}.elm`) }));
 const core = {
     prelude: read('src/core/Prelude.elm'),
-    modules: modules('src/core', ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'String', 'Tuple']),
+    modules: modules('src/core', ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'Set', 'String', 'Tuple']),
 };
 const closure = [
     ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.CustomRuntime', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
         'Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type']),
     ...modules('deps/elm-peg/src', ['Peg', 'Peg.Parse', 'Peg.PegInPeg', 'Peg.Rule']),
-    ...modules('src/core', ['Array', 'Dict', 'Set']),
+    ...modules('src/core', ['Array', 'Dict']),
 ];
 const entry = read('src/MicroElm/Bootstrap.elm');
 

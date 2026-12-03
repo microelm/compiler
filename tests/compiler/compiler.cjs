@@ -16,7 +16,7 @@ cons : a -> List a -> List a
 cons head tail = Cons head tail
 `;
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'Maybe', 'Result', 'Set', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
 
 function requestCompilation(port, request, list, prelude, data) {
     return new Promise(resolve => {
@@ -1759,6 +1759,25 @@ run mode =
     assert.equal(artifact.error, null, JSON.stringify(artifact.error));
     const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
     assert.deepEqual([0, 1, 2].map(instance.exports.run), [42, -4, -99]);
+});
+
+test('the upstream Set projection runs ordered set operations in Wasm', async () => {
+    const libraries = [{ name: 'Dict', source: readCore('Dict.elm') }];
+    const artifact = await compile(`module Demo exposing (answer)
+import Set
+
+answer =
+    let
+        values = Set.union (Set.fromList [ "z", "a", "z" ]) (Set.singleton "b")
+        kept = Set.diff values (Set.singleton "z")
+    in
+    case Set.toList kept of
+        ["a", "b"] -> if Set.member "a" kept then 42 else 0
+        _ -> 0
+`, listCore, preludeCore, coreData, libraries);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.answer(), 42);
 });
 
 test('unchanged upstream Array runs tree operations on the native kernel', async () => {
