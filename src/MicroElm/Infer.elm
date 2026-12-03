@@ -12,7 +12,12 @@ type alias Signature =
 
 
 type alias State =
-    { next : Int, solutions : Dict String Kind }
+    { next : Int, solutions : Dict String Kind, comparisons : List ( Bool, Kind ) }
+
+
+initial : State
+initial =
+    { next = 0, solutions = Dict.empty, comparisons = [] }
 
 
 type alias Infer a =
@@ -28,7 +33,7 @@ of the signature, which the caller instantiates independently at every call.
 -}
 signature : (Name -> Maybe Signature) -> Definition -> Maybe Signature
 signature global definition =
-    collect (always fresh) definition.params { next = 0, solutions = Dict.empty }
+    collect (always fresh) definition.params initial
         |> Maybe.andThen
             (\( params, state ) ->
                 let
@@ -38,7 +43,7 @@ signature global definition =
                         , constructor = always Nothing
                         }
                 in
-                infer environment definition.body state
+                (infer environment definition.body |> andThen (\body -> solveComparisons |> andThen (\_ -> succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -62,6 +67,7 @@ localSignature outer binding =
                         in
                         infer env binding.value
                             |> andThen (unify result)
+                            |> andThen (\_ -> solveComparisons)
                             |> andThen
                                 (\_ state ->
                                     let
@@ -87,7 +93,7 @@ localSignature outer binding =
                                 )
                     )
     in
-    (collect (always fresh) binding.params |> andThen solve) { next = 0, solutions = Dict.empty }
+    (collect (always fresh) binding.params |> andThen solve) initial
         |> Maybe.map Tuple.first
 
 
@@ -224,38 +230,57 @@ infer env expr =
 
 
 inferComparison : Operator -> Kind -> Infer Kind
-inferComparison operator kind state =
+inferComparison operator kind =
+    requireComparison (operator == Equal || operator == NotEqual) kind
+        |> andThen (\_ -> succeed Boolean)
+
+
+requireComparison : Bool -> Kind -> Infer ()
+requireComparison allowBool kind state =
+    Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
+
+
+solveComparisons : Infer ()
+solveComparisons state =
     let
-        resolved =
-            normalize state kind
+        check ( allowBool, kind ) current =
+            case normalize current kind of
+                Parameter _ ->
+                    -- shortcut: unconstrained operands still default to Int instead of inferring a new constraint.
+                    unify Integer kind current
+
+                resolved ->
+                    if Kind.comparable resolved || (allowBool && resolved == Boolean) then
+                        succeed () current
+
+                    else
+                        Nothing
     in
-    case resolved of
-        Parameter _ ->
-            -- shortcut: infer constrained metavariables instead of defaulting unknown operands to Int.
-            (unify Integer kind |> andThen (\_ -> succeed Boolean)) state
-
-        _ ->
-            if Kind.comparable resolved || (resolved == Boolean && (operator == Equal || operator == NotEqual)) then
-                succeed Boolean state
-
-            else
-                Nothing
+    (collect check (List.reverse state.comparisons) |> andThen (\_ -> succeed ())) state
 
 
 inferLet : Environment -> List Binding -> Expr -> Infer Kind
 inferLet env bindings body =
     let
         byName =
-            List.map (\binding -> ( binding.name.text, binding )) bindings |> Dict.fromList
-
-        valuesOnly binding =
-            List.isEmpty binding.params && binding.pattern == Nothing
+            List.concatMap (\binding -> List.map (\name -> ( name.text, binding )) (Bindings.bindingNames binding)) bindings
+                |> Dict.fromList
 
         initialize binding current =
+            let
+                bind kind =
+                    case binding.pattern of
+                        Just pattern ->
+                            inferPattern current kind pattern
+
+                        Nothing ->
+                            succeed (Dict.singleton binding.name.text kind)
+            in
             infer current binding.value
-                |> andThen (\kind -> succeed { current | locals = Dict.insert binding.name.text kind current.locals })
+                |> andThen bind
+                |> andThen (\locals -> succeed { current | locals = Dict.union locals current.locals })
     in
-    if List.all valuesOnly bindings then
+    if List.all (.params >> List.isEmpty) bindings then
         case Bindings.order byName bindings of
             Ok ordered ->
                 List.foldl (\binding -> andThen (initialize binding)) (succeed env) ordered
@@ -319,7 +344,7 @@ inferField env base field =
 
 inferCall : Environment -> Signature -> List Expr -> Infer Kind
 inferCall env target args =
-    if (List.isEmpty args && not (List.isEmpty target.params)) || List.any (Kind.parameters >> Set.member "comparable") (target.result :: target.params) then
+    if List.isEmpty args && not (List.isEmpty target.params) then
         fail
 
     else
@@ -337,10 +362,21 @@ instantiateSignature target =
         |> andThen
             (\variables ->
                 let
+                    substitutions =
+                        Dict.fromList (List.map2 Tuple.pair names variables)
+
                     instantiate =
-                        Kind.instantiate (Dict.fromList (List.map2 Tuple.pair names variables))
+                        Kind.instantiate substitutions
+
+                    instance_ =
+                        { params = List.map instantiate target.params, result = instantiate target.result }
                 in
-                succeed { params = List.map instantiate target.params, result = instantiate target.result }
+                case Dict.get "comparable" substitutions of
+                    Just comparable ->
+                        requireComparison False comparable |> andThen (\_ -> succeed instance_)
+
+                    Nothing ->
+                        succeed instance_
             )
 
 

@@ -547,6 +547,35 @@ inspect rule =
     assert.deepEqual([0, 1, 0].map(instance.exports.score), [5, 65, 5]);
 });
 
+test('unchanged upstream Dict executes ordered lookups, removal, and merge in Wasm', async () => {
+    const artifact = await compile(`module Demo exposing (lookup, removal, merged)
+import Dict
+
+lookup key =
+    let
+        values = Dict.fromList [("key1", 7), ("key2", 9), ("key1", 42)]
+    in
+    case Dict.get ("key" ++ String.fromInt key) values of
+        Just value -> value
+        Nothing -> -1
+
+removal key =
+    Dict.foldl (\\_ digit total -> total * 10 + digit) 0 (Dict.remove key (Dict.fromList [(-4, 7), (0, 9), (3, 2)]))
+
+left key value total = total * 10 + value
+both key a b total = total * 10 + a + b
+right key value total = total * 10 + value
+
+merged = Dict.merge left both right (Dict.fromList [("c", 3), ("a", 1)]) (Dict.fromList [("b", 2), ("c", 1)]) 0
+`, listCore, preludeCore, coreData, [{ name: 'Dict', source: readCore('Dict.elm') }]);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    const { lookup, removal, merged } = instance.exports;
+    assert.deepEqual([1, 2, 3].map(lookup), [42, 9, -1]);
+    assert.deepEqual([-4, 0, 3, 42].map(removal), [92, 72, 79, 792]);
+    assert.equal(merged(), 124);
+});
+
 test('the unchanged Wasm.Core.Bytes encoder emits exact Wasm wire bytes', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../src/Wasm/Core/Bytes.elm'), 'utf8');
     const name = 'a'.repeat(128) + 'é😀';
