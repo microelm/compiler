@@ -70,6 +70,7 @@ type alias DataContext =
     , basics : Bool
     , basicsQualifier : Maybe String
     , stringKernel : Bool
+    , jsArrayKernel : Bool
     , allocatorIndex : Int
     }
 
@@ -139,7 +140,7 @@ compileWithModules core applicationModules source =
         |> Result.andThen
             (\imports ->
                 parseSource source
-                    |> Result.andThen (\entry -> loadImports (Set.fromList ("Bitwise" :: imports)) applicationModules entry |> Result.map (Tuple.pair entry))
+                    |> Result.andThen (\entry -> loadImports (Set.fromList ("Bitwise" :: imports)) core.modules applicationModules entry |> Result.map (Tuple.pair entry))
                     |> Result.map (Tuple.pair imports)
             )
         |> Result.andThen
@@ -291,6 +292,41 @@ stockDeclaration moduleName source name =
 
         _ ->
             missing
+
+
+readJsArray : String -> Result Error Source
+readJsArray source =
+    let
+        header =
+            stockHeader source
+
+        supported =
+            [ ( "empty", "JsArray a", [] )
+            , ( "singleton", "a -> JsArray a", [ "value" ] )
+            , ( "length", "JsArray a -> Int", [ "array" ] )
+            , ( "unsafeGet", "Int -> JsArray a -> a", [ "index", "array" ] )
+            ]
+
+        project ( name, signature, params ) =
+            if List.member name header && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n" ++ name ++ " =\n    Elm.Kernel.JsArray." ++ name ++ "\n") source then
+                Ok (name ++ " : " ++ signature ++ "\n" ++ String.join " " (name :: params ++ [ "=", "Elm.Kernel.JsArray." ++ name ] ++ params))
+
+            else
+                Err (coreError "Elm.JsArray" ("Expected the upstream export and kernel binding for " ++ name))
+
+        projectedModule declarations =
+            String.join "\n\n"
+                ("module Elm.JsArray exposing (JsArray, empty, singleton, length, unsafeGet)"
+                    :: "type JsArray a = JsArray a"
+                    :: declarations
+                )
+    in
+    if List.take 3 header /= [ "module", "Elm.JsArray", "exposing" ] || not (String.contains "\ntype JsArray a\n    = JsArray a\n" source) then
+        Err (coreError "Elm.JsArray" "Expected the upstream Elm.JsArray module and opaque type")
+
+    else
+        traverse project supported
+            |> Result.andThen (projectedModule >> parseSource >> Result.mapError (.message >> coreError "Elm.JsArray"))
 
 
 readString : String -> Result { message : String } PreludeData
@@ -578,8 +614,8 @@ inModule name error =
     { error | message = name ++ ".elm: " ++ error.message }
 
 
-loadImports : Set String -> List { name : String, source : String } -> Source -> Result Error (List Source)
-loadImports trusted inputs entry =
+loadImports : Set String -> List { name : String, source : String } -> List { name : String, source : String } -> Source -> Result Error (List Source)
+loadImports trusted core inputs entry =
     let
         supplied =
             Dict.fromList (List.map (\item -> ( item.name, item.source )) inputs)
@@ -599,10 +635,20 @@ loadImports trusted inputs entry =
                             dependency.name
 
                         load =
-                            Dict.get name.text supplied
-                                |> Result.fromMaybe (at name.span ("Missing module: " ++ name.text))
-                                |> located
-                                |> Result.andThen (\text -> parseSource text |> Result.mapError (inModule name.text))
+                            (if name.text == "Elm.JsArray" then
+                                core
+                                    |> List.filter (\moduleSource -> moduleSource.name == "Elm.JsArray")
+                                    |> List.head
+                                    |> Maybe.map .source
+                                    |> Result.fromMaybe (coreError "Elm.JsArray" "Module source was not provided")
+                                    |> Result.andThen readJsArray
+
+                             else
+                                Dict.get name.text supplied
+                                    |> Result.fromMaybe (at name.span ("Missing module: " ++ name.text))
+                                    |> located
+                                    |> Result.andThen (\text -> parseSource text |> Result.mapError (inModule name.text))
+                            )
                                 |> Result.andThen
                                     (\parsed ->
                                         if parsed.name.text == name.text then
@@ -641,7 +687,7 @@ loadImports trusted inputs entry =
         Err (problem "Compile" Nothing "Duplicate supplied module name")
 
     else
-        case List.filter (\item -> Set.member item.name trusted) inputs |> List.head of
+        case List.filter (\item -> Set.member item.name trusted || item.name == "Elm.JsArray") inputs |> List.head of
             Just item ->
                 Err (problem "Compile" Nothing ("Supply " ++ item.name ++ " as a trusted core module, not an application module"))
 
@@ -1152,6 +1198,7 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
             plan.source
     in
     moduleDataScope base latest modules source
+        |> Result.map (\context -> { context | jsArrayKernel = source.name.text == "Elm.JsArray" })
         |> Result.andThen (declareTypes (source.name.text ++ ".") source)
         |> Result.andThen
             (\context ->
@@ -1451,6 +1498,7 @@ baseDataContext allocatorIndex coreTypes tuples basics =
                     , basics = basics
                     , basicsQualifier = Just "Basics"
                     , stringKernel = False
+                    , jsArrayKernel = False
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -3902,6 +3950,38 @@ builtinFunction context name =
             else
                 Nothing
 
+        jsArray params kind invocation =
+            if context.jsArrayKernel then
+                Just { params = params, kind = kind, environment = [], invocation = invocation }
+
+            else
+                Nothing
+
+        element =
+            Parameter "a"
+
+        array =
+            Custom "Elm.JsArray.JsArray" [ element ]
+
+        createArray length =
+            let
+                store =
+                    if length == 0 then
+                        []
+
+                    else
+                        [ Wasm.LocalGet length, Wasm.I32WrapI64, Wasm.LocalGet 0, CustomRuntime.storeField 0 ]
+            in
+            DirectHelper (runtimeHelperKey context (11 + length))
+                { locals = 1
+                , body =
+                    [ CustomRuntime.int (8 * (length + 1)), Wasm.Call context.allocatorIndex
+                    , Wasm.LocalTee length, Wasm.I32WrapI64, CustomRuntime.int length, CustomRuntime.storeTag
+                    ]
+                        ++ store
+                        ++ [ Wasm.LocalGet length ]
+                }
+
         localName =
             case context.basicsQualifier of
                 Just qualifier ->
@@ -3954,6 +4034,29 @@ builtinFunction context name =
 
             else
                 Nothing
+
+        "Elm.Kernel.JsArray.empty" ->
+            jsArray [] array (createArray 0)
+
+        "Elm.Kernel.JsArray.singleton" ->
+            jsArray [ element ] array (createArray 1)
+
+        "Elm.Kernel.JsArray.length" ->
+            jsArray [ array ] Integer (Direct CustomRuntime.loadTag)
+
+        "Elm.Kernel.JsArray.unsafeGet" ->
+            jsArray [ Integer, array ] element
+                (DirectHelper (runtimeHelperKey context 13)
+                    { locals = 0
+                    , body =
+                        [ Wasm.LocalGet 0, Wasm.LocalGet 1 ]
+                            ++ CustomRuntime.loadTag
+                            ++ [ Wasm.I64GeU, Wasm.If Type.EmptyBlock [ Wasm.Unreachable ] []
+                               , Wasm.LocalGet 1, Wasm.LocalGet 0, CustomRuntime.int 8, Wasm.I64Mul, Wasm.I64Add
+                               ]
+                            ++ CustomRuntime.loadField 0
+                    }
+                )
 
         "Elm.Kernel.String.slice" ->
             stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.stringSlice context.allocatorIndex))
@@ -4111,7 +4214,11 @@ equalityPlan scope span visiting left right kind =
                 tests visiting (Dict.values fields)
 
             Custom owner args ->
-                custom owner args
+                if owner == "Elm.JsArray.JsArray" then
+                    Err (at span "Equality is not available for Elm.JsArray")
+
+                else
+                    custom owner args
 
             _ ->
                 Err (at span ("Unsupported equality for " ++ Kind.text kind))

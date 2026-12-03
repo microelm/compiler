@@ -15,7 +15,7 @@ cons : a -> List a -> List a
 cons head tail = Cons head tail
 `;
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Bitwise', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Elm.JsArray', 'Maybe', 'Result', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
 
 function compile(source, list = listCore, prelude = preludeCore, data = coreData, applicationModules) {
     return new Promise(resolve => {
@@ -930,6 +930,29 @@ answer n =
     const { error } = await compile("module Demo exposing (answer)\nanswer =\n    case 65 of\n        'A' -> 42\n        _ -> 0");
     assert.equal(error?.stage, 'Compile');
     assert.match(error.message, /Expected Char, got Int/);
+});
+
+test('unchanged Elm.JsArray links opaque Wasm arrays through trusted kernel bindings', async () => {
+    const source = `module Demo exposing (answer, get)
+import Elm.JsArray as Array exposing (JsArray)
+
+value : JsArray Int
+value = Array.singleton 42
+
+answer = Array.length Array.empty + Array.unsafeGet 0 value
+get index = Array.unsafeGet index value
+`;
+    const { exports } = await instantiate(source);
+    assert.equal(exports.answer(), 42);
+    assert.throws(() => exports.get(-1), WebAssembly.RuntimeError);
+    assert.throws(() => exports.get(1), WebAssembly.RuntimeError);
+
+    const missing = await compile(source, listCore, preludeCore, coreData.filter(module => module.name !== 'Elm.JsArray'));
+    assert.equal(missing.error?.stage, 'Core');
+    const hidden = await compile('module Demo exposing (answer)\nimport Elm.JsArray exposing (JsArray(..))\nanswer = 0');
+    assert.match(hidden.error?.message, /does not expose constructors of JsArray/);
+    const kernel = await compile('module Elm.JsArray exposing (answer)\nanswer = Elm.Kernel.JsArray.length 0');
+    assert.match(kernel.error?.message, /Unknown or unexposed name: Elm.Kernel.JsArray.length/);
 });
 
 test('Float division and rounding use f64 internally without widening the host ABI', async () => {

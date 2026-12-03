@@ -128,13 +128,13 @@ async function init() {
         return;
     }
     const loadCore = async name => {
-        const response = await fetch(`core/${name}.elm`);
+        const response = await fetch(`core/${name.replaceAll('.', '/')}.elm`);
         if (!response.ok) throw new Error(`Could not load core/${name}.elm (${response.status}).`);
         return response.text();
     };
     const [prelude, modules] = await Promise.all([
         loadCore('Prelude'),
-        Promise.all(['Basics', 'Bitwise', 'List', 'Maybe', 'Result', 'String', 'Tuple'].map(async name => ({ name, source: await loadCore(name) }))),
+        Promise.all(['Basics', 'Bitwise', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'String', 'Tuple'].map(async name => ({ name, source: await loadCore(name) }))),
     ]);
     const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
     let pendingSource;
