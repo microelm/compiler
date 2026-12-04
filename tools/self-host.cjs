@@ -99,7 +99,8 @@ async function main() {
     const second = machine(secondArtifact, 'generation 1 rebuilding the compiler');
     console.log(`Generation 1 emitted generation 2 (${secondArtifact.bytes.length} bytes).`);
     verify(second, 'generation 2');
-    console.log('Generation 2 passes the same execution fixtures.');
+    assert.equal(Buffer.compare(Buffer.from(firstArtifact.bytes), Buffer.from(secondArtifact.bytes)), 0, 'Generation 2 differs from generation 1');
+    console.log('Generation 2 is byte-identical and passes the same execution fixtures.');
 }
 
 main().catch(problem => {
