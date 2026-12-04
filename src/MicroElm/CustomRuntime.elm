@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -175,9 +175,19 @@ mailboxPages =
     (resultBase + resultByteCapacity + 65535) // 65536
 
 
+appendCacheBase : Int
+appendCacheBase =
+    mailboxPages * 65536
+
+
+appendCacheEntries : Int
+appendCacheEntries =
+    8192
+
+
 staticStringBase : Int
 staticStringBase =
-    mailboxPages * 65536
+    appendCacheBase + 32 * appendCacheEntries
 
 
 packedInput : MemArg
@@ -292,6 +302,7 @@ bootstrapRun allocatorIndex scratchStart cacheFlags entry =
     [ GlobalGet inputLength, LocalTee width, GlobalGet inputReceived, I32Ne, If Type.EmptyBlock [ I32Const unavailable, Return ] []
     , I32Const unavailable, GlobalSet inputLength
     , I32Const scratchStart, GlobalSet 0
+    , I32Const appendCacheBase, I32Const 0, I32Const (32 * appendCacheEntries), MemoryFill 0
     ]
         ++ List.concatMap (\flag -> [ I32Const 0, GlobalSet flag ]) cacheFlags
         ++ [ LocalGet width, I64ExtendI32U, int 1, I64Add, int 3, I64Shl, Call allocatorIndex, LocalTee value, I32WrapI64
@@ -567,6 +578,48 @@ appendStrings allocatorIndex slot =
         ++ [ LocalGet leftBytes, I32WrapI64, I32Add ]
         ++ payload right
         ++ [ LocalGet rightBytes, I32WrapI64, MemoryCopy 0 0, LocalGet result ]
+
+
+{-| Reuse repeated concatenations of immutable strings within one bootstrap run.
+PEG often builds the same error text while backtracking against a literal.
+-}
+appendStringsCached : Int -> Int -> List Instruction
+appendStringsCached allocatorIndex slot =
+    let
+        right =
+            slot + 1
+
+        result =
+            slot + 4
+
+        row =
+            slot + 5
+
+        key wordSlot multiplier =
+            [ LocalGet wordSlot, int 3, I64ShrU, int multiplier, I64Mul ]
+
+        read index wordSlot =
+            [ LocalGet row ] ++ loadField index ++ [ LocalGet wordSlot, I64Eq ]
+
+        write index wordSlot =
+            [ LocalGet row, I32WrapI64, LocalGet wordSlot, storeField index ]
+
+        miss =
+            [ LocalGet slot, LocalGet right ]
+                ++ appendStrings allocatorIndex slot
+                ++ [ LocalSet result ]
+                ++ write 0 slot
+                ++ write 1 right
+                ++ write 2 result
+                ++ [ LocalGet result ]
+    in
+    [ LocalSet right, LocalSet slot ]
+        ++ key slot 31
+        ++ key right 131
+        ++ [ I64Xor, int (appendCacheEntries - 1), I64And, int 32, I64Mul, int appendCacheBase, I64Add, LocalSet row ]
+        ++ read 0 slot
+        ++ read 1 right
+        ++ [ I32And, If (Type.ResultBlock Type.I64) ([ LocalGet row ] ++ loadField 2) miss ]
 
 
 {-| Format a signed i64 as decimal, using an unsigned magnitude so even the minimum fits.
@@ -2189,7 +2242,15 @@ allocator maximumPages index =
         , int 16
         , I64ShrU
         , I32WrapI64
-        , LocalTee 3
+        ]
+            ++ (if maximumPages > arenaPages then
+                    -- Grow the bootstrap arena in 2 MiB batches instead of one page at a time.
+                    [ I32Const 31, I32Add, I32Const -32, I32And ]
+
+                else
+                    []
+               )
+            ++ [ LocalTee 3
         , MemorySize 0
         , I32GtU
         , If Type.EmptyBlock

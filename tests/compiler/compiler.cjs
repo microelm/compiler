@@ -902,12 +902,16 @@ run input =
     let
         label = "🚀!"
         joined = label ++ input
+        again = label ++ input
     in
-    if String.startsWith label joined then [String.length label, String.length joined] else []
+    if joined == again && String.startsWith label joined && String.dropLeft 3 joined == input then
+        [String.length label, String.length joined]
+    else
+        []
 `);
     assert.equal(artifact.error, null, JSON.stringify(artifact.error));
     const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
-    for (const input of ['', 'a'.repeat(240), '🚀', 'x']) {
+    for (const input of ['', 'a'.repeat(240), '🚀', 'x', 'y']) {
         writeBootstrapInput(instance.exports, input);
         assert.equal(instance.exports.run(), 0);
         assert.deepEqual(readBootstrapResult(instance.exports), [3, 3 + input.length]);

@@ -5719,13 +5719,17 @@ lowerBinary functions scope span operator left right =
                                     |> Result.map
                                         (\b ->
                                             let
+                                                ( locals, instructions ) =
+                                                    if Dict.isEmpty scope.dataContext.staticStrings then
+                                                        ( 5, CustomRuntime.appendStrings scope.dataContext.allocatorIndex scope.nextSlot )
+
+                                                    else
+                                                        ( 6, CustomRuntime.appendStringsCached scope.dataContext.allocatorIndex scope.nextSlot )
+
                                                 value =
-                                                    combine Text
-                                                        (\first second -> first ++ second ++ CustomRuntime.appendStrings scope.dataContext.allocatorIndex scope.nextSlot)
-                                                        a
-                                                        b
+                                                    combine Text (\first second -> first ++ second ++ instructions) a b
                                             in
-                                            { value | localLimit = max value.localLimit (scope.nextSlot + 5) }
+                                            { value | localLimit = max value.localLimit (scope.nextSlot + locals) }
                                         )
 
                             Custom "List" [ _ ] ->
