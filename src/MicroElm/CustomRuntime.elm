@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, compareValues, comparisonDescriptor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -95,7 +95,7 @@ attachBootstrap allocatorIndex constructors entry staticBytes mod =
     ( { runtime
         | types = runtime.types ++ List.map (.parameters >> List.length >> signature Type.I32) endpoints
         , functions = runtime.functions ++ functions
-        , globals = runtime.globals ++ [ mutableWord unavailable, mutableWord 0, mutableWord unavailable ] ++ List.reverse cache.globals
+        , globals = runtime.globals ++ [ mutableWord unavailable, mutableWord 0, mutableWord unavailable, mutableWord 0 ] ++ List.reverse cache.globals
         , data =
             if List.isEmpty staticBytes then
                 runtime.data
@@ -137,9 +137,11 @@ memoizeBootstrap mod =
                                 wrapped =
                                     { function
                                         | body =
-                                            [ GlobalGet ready
+                                            [ GlobalGet ready, I32Eqz, I32Eqz
+                                            , GlobalGet compactCacheFloor, I32Eqz
+                                            , GlobalGet ready, GlobalGet compactCacheFloor, I32LeU, I32Or, I32And
                                             , If (Type.ResultBlock Type.I64) [ GlobalGet stored ]
-                                                (function.body ++ [ GlobalSet stored, I32Const 1, GlobalSet ready, GlobalGet stored ])
+                                                (function.body ++ [ GlobalSet stored, GlobalGet 0, GlobalSet ready, GlobalGet stored ])
                                             ]
                                     }
                             in
@@ -151,7 +153,7 @@ memoizeBootstrap mod =
                 _ ->
                     { cache | functions = function :: cache.functions }
     in
-    List.foldl add { next = resultLength + 1, functions = [], globals = [], flags = [] } (List.map2 Tuple.pair mod.types mod.functions)
+    List.foldl add { next = compactCacheFloor + 1, functions = [], globals = [], flags = [] } (List.map2 Tuple.pair mod.types mod.functions)
 
 
 -- The packed mailbox is preallocated; the rest of the regular arena is still grown on demand.
@@ -185,6 +187,11 @@ appendCacheEntries =
     8192
 
 
+clearAppendCache : List Instruction
+clearAppendCache =
+    [ I32Const appendCacheBase, I32Const 0, I32Const (32 * appendCacheEntries), MemoryFill 0 ]
+
+
 staticStringBase : Int
 staticStringBase =
     appendCacheBase + 32 * appendCacheEntries
@@ -214,6 +221,11 @@ inputReceived =
 resultLength : Int
 resultLength =
     3
+
+
+compactCacheFloor : Int
+compactCacheFloor =
+    4
 
 
 unavailable : Int
@@ -302,8 +314,9 @@ bootstrapRun allocatorIndex scratchStart cacheFlags entry =
     [ GlobalGet inputLength, LocalTee width, GlobalGet inputReceived, I32Ne, If Type.EmptyBlock [ I32Const unavailable, Return ] []
     , I32Const unavailable, GlobalSet inputLength
     , I32Const scratchStart, GlobalSet 0
-    , I32Const appendCacheBase, I32Const 0, I32Const (32 * appendCacheEntries), MemoryFill 0
+    , I32Const 0, GlobalSet compactCacheFloor
     ]
+        ++ clearAppendCache
         ++ List.concatMap (\flag -> [ I32Const 0, GlobalSet flag ]) cacheFlags
         ++ [ LocalGet width, I64ExtendI32U, int 1, I64Add, int 3, I64Shl, Call allocatorIndex, LocalTee value, I32WrapI64
     , LocalGet width, I64ExtendI32U, storeTag

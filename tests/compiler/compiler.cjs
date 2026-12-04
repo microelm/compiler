@@ -895,6 +895,41 @@ normal value = value
     assert.match(incompatible.error.message, /standard List layout/);
 });
 
+test('bootstrap parser checkpoints retain recursive results and discard temporary values', async () => {
+    const libraries = [{ name: 'MicroElm.Compiler', source: `module MicroElm.Compiler exposing (parseSource, Item(..))
+
+type Item = Item { original : String, changed : String } (List Item)
+
+parseSource : String -> List Item
+parseSource input =
+    let
+        changed = input ++ "🚀"
+    in
+    [ Item { original = input, changed = changed } [Item { original = changed, changed = "inside" } []] ]
+` }];
+    const artifact = await compileBootstrap(`module Demo exposing (run)
+import MicroElm.Compiler exposing (Item(..), parseSource)
+
+run : String -> List Int
+run input =
+    case (parseSource input, parseSource (input ++ "x")) of
+        ( [Item first [Item child []]], [Item second _] ) ->
+            if child.original == first.changed && child.changed == "inside" then
+                [String.length first.original, String.length first.changed, String.length second.changed]
+            else []
+        _ -> []
+`, libraries);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    for (const input of ['', 'a'.repeat(320), '🚀', 'x']) {
+        // Keep byte outputs in range even when allocation patterns differ.
+        const wire = input.slice(0, 100);
+        writeBootstrapInput(instance.exports, wire);
+        assert.equal(instance.exports.run(), 0);
+        assert.deepEqual(readBootstrapResult(instance.exports), [wire.length, wire.length + 2, wire.length + 3]);
+    }
+});
+
 test('bootstrap string literals survive scratch resets and dynamic string allocation', async () => {
     const artifact = await compileBootstrap(`module Demo exposing (run)
 run : String -> List Int

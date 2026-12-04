@@ -66,6 +66,7 @@ type alias DataContext =
     , catalog : Dict String (List ( String, Constructor ))
     , recordKeys : Dict String Int
     , staticStrings : Dict String Int
+    , compactParses : Bool
     , nextConstructor : Int
     , nextAlias : Int
     , importedQualifiers : Set String
@@ -1173,7 +1174,7 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
         in
         checkPipes basics source libraries
             |> Result.andThen (\_ -> baseDataContext allocatorIndex coreTypes tuples basics recordKeys)
-            |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix, staticStrings = pool.offsets })
+            |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix, staticStrings = pool.offsets, compactParses = profile == BootstrapProfile })
             |> Result.andThen
                 (\base ->
                     Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
@@ -1622,7 +1623,13 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
             plan.source
     in
     moduleDataScope base latest modules source
-        |> Result.map (\context -> { context | jsArrayKernel = source.name.text == "Elm.JsArray" })
+        |> Result.map
+            (\context ->
+                { context
+                    | jsArrayKernel = source.name.text == "Elm.JsArray"
+                    , compactParses = context.compactParses && source.name.text == "MicroElm.Compiler"
+                }
+            )
         |> Result.andThen (declareTypes (source.name.text ++ ".") source)
         |> Result.andThen
             (\context ->
@@ -2006,6 +2013,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
                     , catalog = Dict.empty
                     , recordKeys = recordKeys
                     , staticStrings = Dict.empty
+                    , compactParses = False
                     , nextConstructor = allocatorIndex + 1
                     , nextAlias = 0
                     , importedQualifiers = Set.empty
@@ -2578,6 +2586,14 @@ lowerFunction functions liftIndices dataContext { index, definition, signature }
                     }
                     definition.body
             )
+        |> Result.andThen
+            (\body ->
+                if dataContext.compactParses && definition.name.text == "parseSource" then
+                    compactParseResult dataContext definition.name.span index body
+
+                else
+                    Ok body
+            )
         |> Result.map (\body -> indexedFunction index paramCount body :: body.lifted)
         |> Result.mapError (\error -> { error | message = definition.name.text ++ ": " ++ error.message })
 
@@ -3025,7 +3041,7 @@ runtimeHelperKey context helper =
 
 generatedKey : Int -> Int -> Int
 generatedKey slot family =
-    -(6 * slot + family)
+    -(7 * slot + family)
 
 
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
@@ -5465,6 +5481,195 @@ equalityWitness scope span kind =
         in
         equalityPlan { scope | locals = locals } span site 0 [ Wasm.LocalGet 1 ] [ Wasm.LocalGet 2 ] kind { entries = [], lifted = [] }
             |> Result.map finish
+
+
+{-| Keep a parsed module but discard its PEG scratch. The result is a closed,
+acyclic Elm value; a layout-directed copy writes final pointer addresses before
+moving the compact block back to the checkpoint.
+-}
+compactParseResult : DataContext -> Span -> Int -> Typed -> Result Error Typed
+compactParseResult context span site body =
+    let
+        mark =
+            body.localLimit
+
+        end =
+            mark + 1
+
+        saved =
+            mark + 2
+
+        finish : ( Maybe Int, EqualityGraph ) -> Typed
+        finish ( copier, graph ) =
+            let
+                copy =
+                    case copier of
+                        Nothing ->
+                            []
+
+                        Just key ->
+                            [ Wasm.LocalGet mark, Wasm.LocalGet end, Wasm.LocalGet mark, Wasm.I64Sub, Wasm.Call key ]
+
+                cursor =
+                    [ Wasm.GlobalGet 0, Wasm.I64ExtendI32U ]
+
+                bytes =
+                    cursor ++ [ Wasm.LocalGet end, Wasm.I64Sub ]
+            in
+            { body
+                | code =
+                    cursor ++ [ Wasm.LocalSet mark ] ++ body.code
+                        ++ cursor ++ [ Wasm.LocalSet end ]
+                        ++ copy ++ [ Wasm.LocalSet saved ]
+                        ++ [ Wasm.LocalGet mark, Wasm.I32WrapI64, Wasm.LocalGet end, Wasm.I32WrapI64 ]
+                        ++ bytes ++ [ Wasm.I32WrapI64, Wasm.MemoryCopy 0 0, Wasm.LocalGet mark ]
+                        ++ bytes ++ [ Wasm.I64Add, Wasm.I32WrapI64, Wasm.GlobalSet 0 ]
+                        ++ [ Wasm.GlobalGet CustomRuntime.compactCacheFloor, Wasm.I32Eqz
+                           , Wasm.If Type.EmptyBlock [ Wasm.LocalGet mark, Wasm.I32WrapI64, Wasm.GlobalSet CustomRuntime.compactCacheFloor ] []
+                           ]
+                        ++ CustomRuntime.clearAppendCache ++ [ Wasm.LocalGet saved ]
+                , localLimit = saved + 1
+                , lifted = body.lifted ++ graph.lifted
+            }
+    in
+    copyLayout context span site 0 body.kind { entries = [], lifted = [] }
+        |> Result.map finish
+
+
+copyLayout : DataContext -> Span -> Int -> Int -> Kind -> EqualityGraph -> Result Error ( Maybe Int, EqualityGraph )
+copyLayout context span site depth kind graph =
+    let
+        clone : List Instruction -> List Instruction -> List Instruction
+        clone words children =
+            words
+                ++ [ CustomRuntime.int 8, Wasm.I64Mul, Wasm.LocalTee 4, Wasm.Call context.allocatorIndex
+                   , Wasm.LocalTee 3, Wasm.I32WrapI64, Wasm.LocalGet 0, Wasm.I32WrapI64
+                   , Wasm.LocalGet 4, Wasm.I32WrapI64, Wasm.MemoryCopy 0 0
+                   ]
+                ++ children
+                ++ [ Wasm.LocalGet 3, Wasm.LocalGet 2, Wasm.I64Sub ]
+
+        fields : List Kind -> EqualityGraph -> Result Error ( List Instruction, EqualityGraph )
+        fields kinds start =
+            let
+                child : ( Int, Kind ) -> ( List (List Instruction), EqualityGraph ) -> Result Error ( List (List Instruction), EqualityGraph )
+                child ( index, field ) ( reversed, current ) =
+                    copyLayout context span site (depth + 1) field current
+                        |> Result.map
+                            (\( definition, next ) ->
+                                case definition of
+                                    Nothing ->
+                                        ( reversed, next )
+
+                                    Just key ->
+                                        ( ([ Wasm.LocalGet 3, Wasm.I32WrapI64, Wasm.LocalGet 0 ]
+                                            ++ CustomRuntime.loadField index
+                                            ++ [ Wasm.LocalGet 1, Wasm.LocalGet 2, Wasm.Call key, CustomRuntime.storeField index ]
+                                           )
+                                            :: reversed
+                                        , next
+                                        )
+                            )
+            in
+            List.indexedMap Tuple.pair kinds
+                |> List.foldl (\item -> Result.andThen (child item)) (Ok ( [], start ))
+                |> Result.map (Tuple.mapFirst (List.reverse >> List.concat))
+
+        object : (EqualityGraph -> Result Error ( List Instruction, EqualityGraph )) -> Result Error ( Maybe Int, EqualityGraph )
+        object build =
+            case List.filter (\( previous, _ ) -> previous == kind) graph.entries |> List.head of
+                Just ( _, key ) ->
+                    Ok ( Just key, graph )
+
+                Nothing ->
+                    let
+                        index =
+                            List.length graph.entries
+
+                        key =
+                            generatedKey (site * 4096 + index) 6
+                    in
+                    if index >= 4096 || depth >= 128 then
+                        Err (at span "Parser compaction needs a finite type layout")
+
+                    else
+                        build { graph | entries = ( kind, key ) :: graph.entries }
+                            |> Result.map
+                                (\( code, next ) ->
+                                    let
+                                        helper =
+                                            indexedFunction key 3
+                                                { kind = kind
+                                                , code =
+                                                    [ Wasm.LocalGet 0, Wasm.LocalGet 1, Wasm.I64LtU, Wasm.If Type.EmptyBlock [ Wasm.LocalGet 0, Wasm.Return ] [] ]
+                                                        ++ code
+                                                , localLimit = 5
+                                                , lifted = []
+                                                }
+                                    in
+                                    ( Just key, { next | lifted = helper :: next.lifted } )
+                                )
+
+        custom : List Kind -> EqualityGraph -> Result Error ( List Instruction, EqualityGraph )
+        custom args start =
+            let
+                branch : ( String, Constructor ) -> ( List ( Int, List Instruction ), EqualityGraph ) -> Result Error ( List ( Int, List Instruction ), EqualityGraph )
+                branch ( _, constructor ) ( reversed, current ) =
+                    let
+                        kinds =
+                            patternFields constructor args
+                    in
+                    fields kinds current
+                        |> Result.map (\( body, next ) -> ( ( constructor.tag, clone [ CustomRuntime.int (1 + List.length kinds) ] body ) :: reversed, next ))
+
+                dispatch : ( Int, List Instruction ) -> List Instruction -> List Instruction
+                dispatch ( label, thenCopy ) rest =
+                    [ Wasm.LocalGet 0 ] ++ CustomRuntime.loadTag ++ [ CustomRuntime.int label, Wasm.I64Eq, Wasm.If (Type.ResultBlock Type.I64) thenCopy rest ]
+            in
+            List.foldl (\item -> Result.andThen (branch item)) (Ok ( [], start )) (namedConstructors context kind)
+                |> Result.map (Tuple.mapFirst (List.foldl dispatch [ Wasm.Unreachable ]))
+    in
+    case kind of
+        Integer ->
+            Ok ( Nothing, graph )
+
+        Boolean ->
+            Ok ( Nothing, graph )
+
+        Unit ->
+            Ok ( Nothing, graph )
+
+        Character ->
+            Ok ( Nothing, graph )
+
+        Floating ->
+            Ok ( Nothing, graph )
+
+        Text ->
+            object (\current -> Ok ( clone ([ Wasm.LocalGet 0 ] ++ CustomRuntime.loadTag ++ [ CustomRuntime.int 1, Wasm.I64Add ]) [], current ))
+
+        Record layout ->
+            let
+                width =
+                    Dict.size layout
+
+                words =
+                    [ Wasm.LocalGet 0 ] ++ CustomRuntime.loadTag
+                        ++ [ CustomRuntime.int 0, Wasm.I64LtS
+                           , Wasm.If (Type.ResultBlock Type.I64) [ CustomRuntime.int (2 * width + 1) ] [ CustomRuntime.int (width + 1) ]
+                           ]
+            in
+            object (\current -> fields (Dict.values layout) current |> Result.map (Tuple.mapFirst (clone words)))
+
+        Custom owner args ->
+            if owner == "Elm.JsArray.JsArray" then
+                Err (at span "Parser compaction does not support native arrays in its result")
+
+            else
+                object (custom args)
+
+        _ ->
+            Err (at span ("Parser compaction does not support " ++ Kind.text kind))
 
 
 lowerStructuralEquality : Scope -> Span -> Instruction -> Typed -> Typed -> Result Error Typed

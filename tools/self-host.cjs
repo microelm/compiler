@@ -55,6 +55,14 @@ const fixtures = [
     { name: 'module and UTF-16', entry: 'module Demo exposing (answer)\nimport Token\nanswer n = if String.length Token.word == 2 then n + 2 else 0',
         libs: [{ name: 'Token', source: 'module Token exposing (word)\nword : String\nword = "🚀"' }], input: [40, -2], expected: [42, 0] },
     { name: 'parse diagnostic', entry: 'module Demo exposing (answer)\nanswer = String.length "🚀" +', libs: [], expected: null },
+    ...[
+        ['bitwise', 'secondByte', [42 * 256, -1], [42, 255]],
+        ['closures', 'answer', [40], [42]],
+        ['destructuring', 'answer', [40], [42]],
+        ['higher-order', 'score', [41, -21], [42, -42]],
+        ['records', 'score', [20, -20], [42, 0]],
+        ['text-literals', 'answer', [[]], [42]],
+    ].map(([name, exported, input, expected]) => ({ name, exported, input, expected, libs: [], entry: read(`src/examples/workbench/${name}.txt`) })),
 ];
 
 async function main() {
@@ -74,15 +82,22 @@ async function main() {
             if (fixture.expected === null) {
                 assert.notEqual(reference.error, null);
             } else {
-                const outputs = fixture.input.map(machine(result, `${label}: ${fixture.name}`).answer);
-                assert.deepEqual(outputs, fixture.expected);
+                const actual = machine(result, `${label}: ${fixture.name}`);
+                const baseline = machine(reference, `Workbench: ${fixture.name}`);
+                const name = fixture.exported || 'answer';
+                const run = wasm => fixture.input.map(args => wasm[name](...(Array.isArray(args) ? args : [args])));
+                assert.deepEqual(Object.keys(actual), Object.keys(baseline), `${label}: ${fixture.name} exports`);
+                assert.deepEqual(run(baseline), fixture.expected, `Workbench: ${fixture.name}`);
+                assert.deepEqual(run(actual), fixture.expected, `${label}: ${fixture.name}`);
             }
         });
     };
     verify(first, 'generation 1');
     console.log('Generation 1 passes the execution fixtures.');
 
-    const second = machine(compileInWasm(first, entry, closure, true), 'generation 1 rebuilding the compiler');
+    const secondArtifact = compileInWasm(first, entry, closure, true);
+    const second = machine(secondArtifact, 'generation 1 rebuilding the compiler');
+    console.log(`Generation 1 emitted generation 2 (${secondArtifact.bytes.length} bytes).`);
     verify(second, 'generation 2');
     console.log('Generation 2 passes the same execution fixtures.');
 }
