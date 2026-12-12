@@ -233,7 +233,7 @@ compileFor profile core applicationModules source =
                                 (\decls ->
                                     let
                                         needed =
-                                            List.filter (\name -> List.any (referencesBasics name) (parsed :: libraries)) basicsBodies
+                                            List.filter (\name -> List.any (referencesBasics name) (parsed :: libraries)) (Dict.values basicsOperators ++ basicsBodies)
                                     in
                                     if List.member "Basics" imports && not (List.isEmpty needed) then
                                         loadCoreSource modules (readBasicsBodies needed) "Basics" |> Result.map (\decl -> decl :: decls)
@@ -401,6 +401,11 @@ stockDeclaration moduleName source name =
             missing
 
 
+basicsOperators : Dict String String
+basicsOperators =
+    Dict.fromList [ ( "apR", "(|>)" ), ( "apL", "(<|)" ), ( "composeR", "(>>)" ), ( "composeL", "(<<)" ) ]
+
+
 basicsBodies : List String
 basicsBodies =
     [ "always", "identity", "logBase", "max" ]
@@ -428,12 +433,19 @@ referencesBasics symbol source =
 readBasicsBodies : List String -> String -> Result { message : String } PreludeData
 readBasicsBodies names source =
     let
+        implementation name =
+            Dict.toList basicsOperators
+                |> List.filter (\( _, symbol ) -> symbol == name)
+                |> List.head
+                |> Maybe.map Tuple.first
+                |> Maybe.withDefault name
+
         declaration name =
             if not (List.member name (stockHeader source)) then
                 Err { message = "Expected the upstream Basics." ++ name ++ " export" }
 
             else
-                stockDeclaration "Basics" source name
+                stockDeclaration "Basics" source (implementation name)
     in
     if List.member "max" names && not (usesKernel "Utils" "gt" source) then
         Err { message = "Expected the upstream gt kernel binding" }
@@ -442,7 +454,7 @@ readBasicsBodies names source =
         traverse declaration names
             |> Result.andThen
                 (\bodies ->
-                    Parser.parse (String.join "\n\n" (("module Basics exposing (" ++ String.join ", " names ++ ")") :: bodies))
+                    Parser.parse (String.join "\n\n" (("module Basics exposing (" ++ String.join ", " (List.map implementation names) ++ ")") :: bodies))
                         |> Result.map (\parsed -> { types = [], implementation = Just parsed })
                         |> Result.mapError (\error -> { message = error.message })
                 )
@@ -1895,18 +1907,27 @@ lowerPreludeFunctions base nativeModules plans =
                     else
                         Ok Dict.empty
 
+                public : Functions -> Functions
                 public functions =
                     let
-                        qualified =
-                            Dict.toList functions
-                                |> List.map (Tuple.mapFirst (\name -> source.name.text ++ "." ++ name))
-                                |> Dict.fromList
-                    in
-                    if context.basicsKernel then
-                        Dict.union qualified (Dict.map (\_ function -> { function | implicit = True }) functions)
+                        expose : String -> TopFunction -> Functions -> Functions
+                        expose name function visible =
+                            let
+                                qualified =
+                                    Dict.insert (source.name.text ++ "." ++ name) function visible
+                            in
+                            if context.basicsKernel then
+                                case Dict.get name basicsOperators of
+                                    Just operator ->
+                                        Dict.insert operator { function | implicit = True } visible
 
-                    else
-                        qualified
+                                    Nothing ->
+                                        Dict.insert name { function | implicit = True } qualified
+
+                            else
+                                qualified
+                    in
+                    Dict.foldl expose Dict.empty functions
             in
             Result.map2 Tuple.pair (prepareFunctions context plan.start source) imports
                 |> Result.andThen

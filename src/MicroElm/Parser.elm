@@ -250,7 +250,7 @@ IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
 Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (NegativeLiteral / Atom) {callArg})* {callEnd}
 NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / OperatorRef)>) {callStart}
-OperatorRef   <- '(+)' / '(-)' / '(*)' / '(::)'
+OperatorRef   <- '(+)' / '(-)' / '(*)' / '(::)' / '(|>)' / '(<|)' / '(>>)' / '(<<)'
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*
 FieldSuffix   <- '.' <Name> {fieldAccess}

@@ -2541,6 +2541,20 @@ test('Bitwise loads on explicit import, including from a dependency, and validat
     assert.match(unimported.error.message, /Unknown or unexposed name: Bitwise.and/);
 });
 
+test('pipe and composition values link the private Basics implementations without exposing their names', async () => {
+    const { exports } = await instantiate(`module Demo exposing (forward, backward, compose, reverseCompose)
+inc n = n + 1
+double n = n * 2
+forward n = Maybe.withDefault 0 (Maybe.map2 (|>) (Just n) (Just inc))
+backward n = (<|) inc n
+compose n = (>>) inc double n
+reverseCompose n = (<<) inc double n
+`);
+    assert.deepEqual([exports.forward(20), exports.backward(20), exports.compose(20), exports.reverseCompose(20)], [21, 21, 42, 41]);
+    const hidden = await compile('module Demo exposing (answer)\nanswer = (|>) 1 (apR 1)');
+    assert.match(hidden.error?.message, /Unknown name: apR/);
+});
+
 test('pipes apply named functions with Elm grouping and multiline layout', async () => {
     const example = await instantiate(read('workbench/pipes.txt'));
     assert.equal(example.exports.answer(42 * 256), 42);
