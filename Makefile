@@ -37,6 +37,9 @@ $(BUILD_DIR)/%: $(SRC)/%
 self-host: $(BUILD_DIR)/MicroElm/Workbench.js
 	node tools/self-host.cjs $(BUILD_DIR)/MicroElm/Workbench.js
 
+test-compat: $(BUILD_DIR)/MicroElm/Workbench.js
+	ELM="$(ELM)" node tests/compat/compare.cjs $<
+
 test-wasm:
 	@tmp=$$(mktemp -d)
 	trap 'rm -rf "$$tmp"' EXIT
@@ -54,7 +57,7 @@ clean:
 	@rm -rf elm-stuff
 	rm -rf $(BUILD_DIR)
 
-.PHONY: clean run build self-host test-wasm test-compiler
+.PHONY: clean run build self-host test-wasm test-compiler test-compat
 
 MKDIR_P ?= mkdir -p
 CP ?= cp -f

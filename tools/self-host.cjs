@@ -5,13 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { encodeRequest, decodeResponse } = require('./bootstrap-protocol.cjs');
 
-const repo = path.resolve(__dirname, '..');
-const read = file => fs.readFileSync(path.join(repo, file), 'utf8');
-const modules = (root, names) => names.map(name => ({ name, source: read(`${root}/${name.replaceAll('.', '/')}.elm`) }));
-const core = {
-    prelude: read('src/core/Prelude.elm'),
-    modules: modules('src/core', ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'Set', 'String', 'Tuple']),
-};
+const { read, modules, core, request } = require('./workbench.cjs');
 const closure = [
     ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.CustomRuntime', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
         'Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type']),
@@ -21,11 +15,7 @@ const closure = [
 const entry = read('src/MicroElm/Bootstrap.elm');
 
 function stock(Elm, source, libraries, bootstrap) {
-    return new Promise(resolve => {
-        const worker = Elm.MicroElm.Workbench.init({ flags: core });
-        worker.ports.compiled.subscribe(resolve);
-        worker.ports[bootstrap ? 'compileBootstrapModules' : 'compileModules'].send({ entry: source, modules: libraries });
-    });
+    return request(Elm, bootstrap ? 'compileBootstrapModules' : 'compileModules', { entry: source, modules: libraries });
 }
 
 function machine(artifact, label) {

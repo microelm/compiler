@@ -10,6 +10,14 @@ Run `make run` and open <http://127.0.0.1:8888/>. Choose an example, click **Com
 
 `make build` produces a static site in `build.nosync/`. `make test-compiler test-wasm` (Node 24) exercises the PEG engine, compiles source examples, and calls the resulting Wasm exports.
 
+## Compile a pinned Elm project
+
+Run `make build`, then from the directory containing an application `elm.json` run `node /path/to/microelm/tools/compile.cjs Example example.wasm`. The entry is a module name, not a path. Its public functions must take and return `Int`. Imported modules can use richer Elm types. Scheduling, rendering and I/O belong in the host, not the pure compiler.
+
+The offline loader expects Elm 0.19.1, the bundled `elm/core` 1.0.5 projection, and other pinned sources in `$ELM_HOME/0.19.1/packages` (default `~/.elm`). It follows reachable imports, including private modules within a package, and exposes only direct dependencies' public modules. It does not install packages, solve version constraints, support conflicting module identities, or load JS kernels. Stock `Browser`/`Platform` entry points and port declarations are not yet MicroElm targets.
+
+`make test-compat` compares a pure [application module](tests/compat/src/Example.elm) with stock `elm make`, not with another build of MicroElm. The stock-only worker sends results via a port. The test uses an isolated copy of the Elm registry and cached core/json packages plus the unchanged [elm-community/maybe-extra 5.3.0](https://github.com/elm-community/maybe-extra/tree/5.3.0) sources and [license](deps/maybe-extra/LICENSE). It also checks that both compilers reject invalid programs. `make self-host` separately checks a byte-identical compiler rebuild.
+
 ## Compiler stages
 
 1. [`MicroElm.Parser`](src/MicroElm/Parser.elm) runs the vendored Elm PEG engine and builds a source AST with half-open UTF-16 spans. It handles module headers, exports, comments, optional type signatures, arithmetic, full calls, integer comparisons, `if … then … else`, local values and functions in `let … in`, and custom types with constructor patterns in `case`.
