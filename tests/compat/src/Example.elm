@@ -1,7 +1,13 @@
-module Example exposing (score)
+module Example exposing (score, rank)
 
 import Array
 import Maybe.Extra as Extra
+import Ranking
+
+
+rank : Int -> Int
+rank n =
+    Ranking.score n
 
 
 score : Int -> Int

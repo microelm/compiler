@@ -803,12 +803,10 @@ instantiateSignature target =
                     instance_ =
                         { params = List.map instantiate target.params, result = instantiate target.result }
                 in
-                case Dict.get "comparable" substitutions of
-                    Just comparable ->
-                        requireComparison False comparable |> after (succeed instance_)
-
-                    Nothing ->
-                        succeed instance_
+                Dict.toList substitutions
+                    |> List.filter (Tuple.first >> Kind.isComparableName)
+                    |> collect (Tuple.second >> requireComparison False)
+                    |> after (succeed instance_)
             )
 
 

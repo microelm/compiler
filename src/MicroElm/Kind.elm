@@ -1,4 +1,4 @@
-module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isResolved, mapParameters, merge, parameters, rigidify, text)
+module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isComparableName, isResolved, mapParameters, merge, parameters, rigidify, text)
 
 import Dict exposing (Dict)
 import Set exposing (Set)
@@ -67,7 +67,7 @@ constrain : Kind -> Kind -> Dict String Kind -> Maybe (Dict String Kind)
 constrain template actual substitutions =
     case ( template, actual ) of
         ( Parameter parameter, _ ) ->
-            if parameter == "comparable" && not (comparableWithHoles True actual) then
+            if isComparableName parameter && not (comparableWithHoles True actual) then
                 Nothing
 
             else
@@ -127,6 +127,11 @@ constrainFields required provided substitutions =
         required
 
 
+isComparableName : String -> Bool
+isComparableName =
+    String.startsWith "comparable"
+
+
 comparable : Kind -> Bool
 comparable =
     comparableWithHoles False
@@ -141,8 +146,11 @@ comparableWithHoles allowHoles kind =
         Unresolved ->
             allowHoles
 
+        Rigid name ->
+            isComparableName name
+
         _ ->
-            List.member kind [ Integer, Text, Character, Rigid "comparable" ]
+            List.member kind [ Integer, Text, Character ]
 
 
 pairedFields : Dict String Kind -> Dict String Kind -> Maybe (List ( String, Kind, Kind ))

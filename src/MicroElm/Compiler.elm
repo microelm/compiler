@@ -932,13 +932,7 @@ readSet source =
                 case parsed.exports of
                     Only values ->
                         if parsed.name.text == "Set" && List.any (\value -> value.text == "map") values then
-                            -- shortcut: Set.map needs two independent comparison witnesses.
-                            Ok
-                                { parsed
-                                    | exports = Only (List.filter (\value -> value.text /= "map") values)
-                                    , definitions = List.filter (\definition -> definition.name.text /= "map") parsed.definitions
-                                    , signatures = List.filter (\( name, _ ) -> name.text /= "map") parsed.signatures
-                                }
+                            Ok parsed
 
                         else
                             Err (coreError "Set" "Expected the upstream Set module and its exports")
@@ -1708,7 +1702,7 @@ prepareFunctions dataContext start source =
         |> Result.andThen
             (\definitions ->
                 validateSignatures "signature"
-                    (\name -> name == "comparable" || isOrdinaryTypeVariable name)
+                    (\name -> Kind.isComparableName name || isOrdinaryTypeVariable name)
                     dataContext.types
                     (\name -> Dict.get name definitions |> Maybe.map (Tuple.second >> .params >> List.length))
                     source.signatures
@@ -3224,7 +3218,47 @@ linkDirectHelper context target value =
 
 needsComparison : Signature -> Bool
 needsComparison signature =
-    List.any (Kind.parameters >> Set.member "comparable") (signature.result :: signature.params)
+    List.any (Kind.parameters >> Set.toList >> List.any Kind.isComparableName) (signature.result :: signature.params)
+
+
+comparisonNames : Set String -> List String
+comparisonNames names =
+    Set.toList names |> List.filter Kind.isComparableName
+
+
+{-| Keep one hidden argument even for multiple constrained variables. Only
+multi-witness calls need a vector, indexed in the signature's sorted name order.
+-}
+comparisonArguments : Scope -> Span -> List Kind -> Dict String Kind -> Result Error Witness
+comparisonArguments scope span kinds substitutions =
+    let
+        names =
+            List.foldl (\kind acc -> Set.union (Kind.parameters kind) acc) Set.empty kinds |> comparisonNames
+
+        slot =
+            scope.nextSlot
+
+        store : Int -> Witness -> List Instruction
+        store index part =
+            [ Wasm.LocalGet slot, Wasm.I32WrapI64 ] ++ part.code ++ [ CustomRuntime.storeField index ]
+
+        pack : List Witness -> Witness
+        pack parts =
+            case parts of
+                [ single ] ->
+                    single
+
+                _ ->
+                    { code =
+                        [ CustomRuntime.int (8 * (1 + List.length parts)), Wasm.Call scope.dataContext.allocatorIndex, Wasm.LocalSet slot ]
+                            ++ List.concat (List.indexedMap store parts)
+                            ++ [ Wasm.LocalGet slot ]
+                    , localLimit = slot + 1
+                    , lifted = List.concatMap .lifted parts
+                    }
+    in
+    traverse (\key -> comparisonWitness scope span (Dict.get key substitutions |> Maybe.withDefault Unresolved)) names
+        |> Result.map pack
 
 
 comparisonSlot : String
@@ -3301,10 +3335,28 @@ comparisonWitness scope span kind =
         Character ->
             Ok (single (CustomRuntime.int 2))
 
-        Rigid "comparable" ->
-            Dict.get comparisonSlot scope.locals
-                |> Maybe.map (.index >> Wasm.LocalGet >> single)
-                |> Result.fromMaybe (at span "Missing comparison witness")
+        Rigid name ->
+            let
+                names =
+                    comparisonNames scope.enclosingTypes
+            in
+            case Dict.get comparisonSlot scope.locals of
+                Just slot ->
+                    if not (List.member name names) then
+                        unsupported
+
+                    else if List.length names == 1 then
+                        Ok (single (Wasm.LocalGet slot.index))
+
+                    else
+                        Ok
+                            { code = Wasm.LocalGet slot.index :: CustomRuntime.loadField (List.length (List.filter (\key -> key < name) names))
+                            , lifted = []
+                            , localLimit = 0
+                            }
+
+                Nothing ->
+                    unsupported
 
         Custom "List" [ item ] ->
             case Dict.get "[]" scope.dataContext.constructors of
@@ -3328,7 +3380,7 @@ witnessArgument : Scope -> Name -> CallTarget -> Dict String Kind -> Result Erro
 witnessArgument scope name target substitutions =
     let
         resolveWitness () =
-            comparisonWitness scope name.span (Dict.get "comparable" substitutions |> Maybe.withDefault Unresolved)
+            comparisonArguments scope name.span (target.kind :: target.params) substitutions
     in
     case target.invocation of
         DirectOrdered _ ->
@@ -3494,7 +3546,7 @@ checkArgumentsWith initial specialize functions scope name params args =
                                 Kind.instantiate substitutions template
 
                             wanted =
-                                if template == Parameter "comparable" && specialized == Unresolved then
+                                if specialized == Unresolved && needsComparison { params = [], result = template } then
                                     template
 
                                 else
@@ -4828,9 +4880,7 @@ functionValue expected scope name index params result captures =
 
         witness =
             if needsComparison { params = params, result = result } then
-                Maybe.andThen (Dict.get "comparable") substitutions
-                    |> Maybe.withDefault Unresolved
-                    |> comparisonWitness scope name.span
+                comparisonArguments { scope | nextSlot = scope.nextSlot + 1 } name.span (result :: params) (Maybe.withDefault Dict.empty substitutions)
 
             else if needsEquality { params = params, result = result } then
                 Maybe.andThen (Dict.get equalityType) substitutions

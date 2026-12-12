@@ -17,7 +17,7 @@ function fixture(tmp) {
     fs.mkdirSync(packages, { recursive: true });
     fs.copyFileSync(path.join(original, 'registry.dat'), path.join(packages, 'registry.dat'));
     for (const [id, pin] of Object.entries(require('./elm.json').dependencies.direct)) {
-        const source = id === 'elm-community/maybe-extra' ? path.resolve(__dirname, '../../deps/maybe-extra') : path.join(original, id, pin);
+        const source = id.startsWith('elm-community/') ? path.resolve(__dirname, '../../deps', id.split('/')[1]) : path.join(original, id, pin);
         fs.cpSync(source, path.join(packages, id, pin), { recursive: true });
     }
     const root = path.join(tmp, 'project');
@@ -26,7 +26,40 @@ function fixture(tmp) {
     return root;
 }
 
-test('pinned Elm project agrees with stock Elm 0.19.1', { timeout: 60000 }, async t => {
+test('offline resolver follows package-private and indirect imports only within their owners', async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'microelm-project-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const cache = path.join(home, '0.19.1/packages');
+    function write(file, source) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, source);
+    }
+    function pkg(name, exposed, deps) {
+        const dir = path.join(cache, name, '1.0.0');
+        write(path.join(dir, 'elm.json'), JSON.stringify({
+            type: 'package', name, version: '1.0.0', 'exposed-modules': { Public: [exposed] }, dependencies: deps,
+        }));
+        return path.join(dir, 'src');
+    }
+    const first = pkg('test/first', 'Api', { 'test/second': '1.0.0 <= v < 2.0.0' });
+    const second = pkg('test/second', 'Base', {});
+    write(path.join(first, 'Api.elm'), 'module Api exposing (add)\nimport Internal\nadd n = Internal.inc n');
+    write(path.join(first, 'Internal.elm'), 'module Internal exposing (inc)\nimport Base\ninc n = n + Base.delta');
+    write(path.join(second, 'Base.elm'), 'module Base exposing (delta)\ndelta = 2');
+    write(path.join(home, 'elm.json'), JSON.stringify({
+        ...require('./elm.json'), dependencies: { direct: { 'elm/core': '1.0.5', 'test/first': '1.0.0' }, indirect: { 'test/second': '1.0.0' } },
+    }));
+    const build = name => {
+        write(path.join(home, 'src/Entry.elm'), `module Entry exposing (answer)\nimport ${name}\nanswer = ${name}.add 40`);
+        return compileProject(Elm, home, 'Entry', home);
+    };
+    const { instance } = await WebAssembly.instantiate(await build('Api'));
+    assert.equal(instance.exports.answer(), 42);
+    await assert.rejects(build('Internal'), /unexposed module: Internal/);
+    await assert.rejects(build('Base'), /unexposed module: Base/);
+});
+
+test('pinned Elm project agrees with stock Elm 0.19.1', async t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'microelm-compat-'));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const root = fixture(home);
@@ -38,17 +71,17 @@ test('pinned Elm project agrees with stock Elm 0.19.1', { timeout: 60000 }, asyn
         return result;
     }
     const compile = () => compileProject(Elm, root, 'Example', home);
-    await t.test('elm-community/maybe-extra: polymorphic callbacks and arrays', async () => {
+    await t.test('maybe-extra and dict-extra: callbacks, arrays and independent key types', async () => {
         const result = stock();
         assert.equal(result.status, 0, result.stderr);
-        const inputs = [-2147483648, -1, 0, 40, 1000000];
+        const inputs = [-2147483648, -1, 0, 1, 2, 10, 40, 1000000];
         const oracle = require(path.join(root, 'oracle.js')).Elm.Oracle.init({ flags: inputs });
         const expected = await new Promise(resolve => oracle.ports.results.subscribe(resolve));
         const binary = new WebAssembly.Module(await compile());
         assert.deepEqual(WebAssembly.Module.imports(binary), []);
         const { exports } = new WebAssembly.Instance(binary);
-        assert.deepEqual(Object.keys(exports), ['score']);
-        assert.deepEqual(inputs.map(n => [n, exports.score(n)]), expected);
+        assert.deepEqual(Object.keys(exports).sort(), ['rank', 'score']);
+        assert.deepEqual(inputs.map(n => [n, exports.score(n), exports.rank(n)]), expected);
     });
     for (const [label, body, title, diagnostic] of [
         ['package visibility', 'import Elm.JsArray\nscore n = n', 'MODULE NOT FOUND', /unexposed module: Elm.JsArray/],
@@ -56,7 +89,7 @@ test('pinned Elm project agrees with stock Elm 0.19.1', { timeout: 60000 }, asyn
         ['syntax error', 'score n = n +', 'MISSING EXPRESSION', /Expected an expression/],
     ]) {
         await t.test(`both reject ${label}`, async () => {
-            fs.writeFileSync(path.join(root, 'src/Example.elm'), `module Example exposing (score)\n${body}\n`);
+            fs.writeFileSync(path.join(root, 'src/Example.elm'), `module Example exposing (score, rank)\n${body}\nrank n = n\n`);
             const result = stock();
             assert.equal(result.status, 1);
             const report = JSON.parse(result.stderr);

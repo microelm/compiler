@@ -1264,6 +1264,35 @@ characters n = if n < 0 then check '🚀' '\\u{E000}' else check 'a' 'a'
     assert.deepEqual([-1, 0].map(exports.characters), [-1, 0]);
 });
 
+test('independent comparable constraints survive forwarding, callbacks and partial applications', async () => {
+    const { exports } = await instantiate(`module Demo exposing (direct, callback, partial)
+rank : comparable2 -> comparable2 -> comparable1 -> comparable1 -> Int
+rank a b c d =
+    if a < b && c < d then 42 else 0
+
+swap : comparable -> comparable -> comparable1 -> comparable1 -> Int
+swap a b c d = rank c d a b
+
+apply : (String -> String -> Int -> Int -> Int) -> Int
+apply f = f "a" "z" 2 10
+
+direct = swap [ 2 ] [ 10 ] "a" "z"
+callback = apply rank
+partial n =
+    let
+        test : String -> String -> Int
+        test = rank n 10
+    in
+    test "a" "z"
+`);
+    assert.deepEqual([exports.direct(), exports.callback(), exports.partial(2), exports.partial(12)], [42, 42, 42, 0]);
+    const invalid = await compile(`module Demo exposing (answer)
+choose : comparable1 -> comparable2 -> Int
+choose a b = if b < b then 0 else 1
+answer = choose 1 True`);
+    assert.match(invalid.error?.message, /Expected comparable2, got Bool/);
+});
+
 test('an imported comparable function gets a witness from the caller', async () => {
     const artifact = await compile(`module Demo exposing (answer)
 import Keys
