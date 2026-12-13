@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -1418,6 +1418,51 @@ utf16CharAt =
                     )
                     []
                , LocalGet leading
+               ]
+    }
+
+
+{-| Read an optional ASCII sign and at least one decimal digit directly
+from the UTF-16 buffer. Accumulate in the same i64 lane as Elm arithmetic.
+-}
+stringToInt : Int -> Int -> { locals : Int, body : List Instruction }
+stringToInt nothingIndex justIndex =
+    let
+        length =
+            1
+
+        cursor =
+            2
+
+        sign =
+            3
+
+        digit =
+            4
+
+        total =
+            5
+
+        reject =
+            If Type.EmptyBlock [ Call nothingIndex, Return ] []
+    in
+    { locals = 5
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee length, I64Eqz, reject ]
+            ++ utf16Unit 0 [ int 0 ]
+            ++ [ LocalTee sign, int 45, I64Eq, LocalGet sign, int 43, I64Eq, I32Or
+               , I64ExtendI32U, LocalTee cursor, LocalGet length, I64Eq, reject
+               , Loop Type.EmptyBlock
+                    (utf16Unit 0 [ LocalGet cursor ]
+                        ++ [ int 48, I64Sub, LocalTee digit, int 9, I64GtU, reject
+                           , LocalGet total, int 10, I64Mul, LocalGet digit, I64Add, LocalSet total
+                           , LocalGet cursor, int 1, I64Add, LocalTee cursor, LocalGet length, I64LtU, BrIf 0
+                           ]
+                    )
+               , int 0, LocalGet total, I64Sub, LocalGet total, LocalGet sign, int 45, I64Eq, Select
+               , Call justIndex
                ]
     }
 

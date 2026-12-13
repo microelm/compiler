@@ -2012,6 +2012,24 @@ large count = String.length (fromList (List.repeat count '🚀'))
     assert.deepEqual([-2147483648, 0, 1, 6000, 1].map(exports.large), [0, 0, 2, 12000, 2]);
 });
 
+test('String.toInt accepts signed decimal digits and rejects malformed UTF-16 input', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(`module Demo exposing (normalize)
+import String as Text exposing (toInt)
+normalize text =
+    case toInt text of
+        Just n -> Text.fromInt n
+        Nothing -> "invalid"
+`);
+    const parse = text => invoke(exports, metadata[0], [text]);
+    for (const text of ['0', '-0', '+00042', '-123', '4294967295', '9007199254740991', '0'.repeat(5000) + '42']) {
+        assert.equal(parse(text), String(BigInt(text)));
+    }
+    for (const text of ['', '+', '-', '--1', '+-2', ' 1', '1 ', '42\\n', '1.0', '1e3', '0x10', '3_4', '１２', '٣', '1🚀', '\\ud800', '1\\0']) {
+        assert.equal(parse(text), 'invalid', JSON.stringify(text));
+    }
+});
+
 test('String.uncons constructs Maybe pairs and consumes only valid surrogate pairs', async () => {
     const artifact = await compile(String.raw`module Demo exposing (empty, head, malformed)
 import String as Text exposing (uncons)
@@ -2132,6 +2150,7 @@ test('String.fromList, uncons, foldl and repeat validate their projection and lo
 
     for (const [name, body] of [
         ['fromList', 'String.length (String.fromList [])'],
+        ['toInt', 'Maybe.withDefault 0 (String.toInt "42")'],
         ['uncons', 'Maybe.withDefault 0 (Maybe.map (\\_ -> 42) (String.uncons "x"))'],
         ['foldl', 'String.foldl (\\_ n -> n + 1) 41 "x"'],
     ]) {

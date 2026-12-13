@@ -200,20 +200,18 @@ compileFor profile core applicationModules source =
                     stringNeeds names =
                         List.member "String" imports && List.any (referencesCoreValues "String" names) (parsed :: libraries)
 
-                    stringListNeeded =
-                        stringNeeds stringListValues
-
-                    stringUnconsNeeded =
-                        stringNeeds [ "uncons" ]
-
-                    stringRepeatNeeded =
-                        stringNeeds [ "repeat" ]
+                    strings =
+                        { lists = stringNeeds stringListValues
+                        , uncons = stringNeeds [ "uncons" ]
+                        , toInt = stringNeeds [ "toInt" ]
+                        , repeat = stringNeeds [ "repeat", "pad", "padLeft", "padRight" ]
+                        }
 
                     hasMaybe =
                         List.member "Maybe" imports
 
                     listModule =
-                        if not (stringListNeeded || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
+                        if not (strings.lists || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
@@ -230,7 +228,7 @@ compileFor profile core applicationModules source =
                                     loadCoreSource modules
                                         (case name of
                                             "String" ->
-                                                readString stringListNeeded stringUnconsNeeded stringRepeatNeeded
+                                                readString strings
 
                                             "Char" ->
                                                 readChar (List.any (referencesCoreValues "Char" [ "toLower" ]) (parsed :: libraries))
@@ -260,13 +258,16 @@ compileFor profile core applicationModules source =
                         else
                             Ok False
                     bitwise =
-                        if stringRepeatNeeded || List.any (.imports >> List.any (\dependency -> dependency.name.text == "Bitwise")) (parsed :: libraries) then
+                        if strings.repeat || List.any (.imports >> List.any (\dependency -> dependency.name.text == "Bitwise")) (parsed :: libraries) then
                             loadCoreSource modules readBitwise "Bitwise"
 
                         else
                             Ok []
                 in
-                if stringUnconsNeeded && not hasMaybe then
+                if strings.toInt && not hasMaybe then
+                    Err (problem "Compile" Nothing "String.toInt requires a Maybe import in Prelude.elm")
+
+                else if strings.uncons && not hasMaybe then
                     Err (problem "Compile" Nothing "String.uncons requires a Maybe import in Prelude.elm")
 
                 else
@@ -572,12 +573,14 @@ readJsArray source =
 
 stringListBodies : List String
 stringListBodies =
-    [ "replace", "split", "join" ]
+    [ "replace", "split", "join", "concat" ]
 
 
 stringListKernels : List ( String, String, String )
 stringListKernels =
-    [ ( "lines", "String -> List String", "text" )
+    [ ( "indexes", "String -> String -> List Int", "needle text" )
+    , ( "indices", "String -> String -> List Int", "needle text" )
+    , ( "lines", "String -> List String", "text" )
     , ( "words", "String -> List String", "text" )
     , ( "fromList", "List Char -> String", "chars" )
     ]
@@ -616,36 +619,38 @@ referencesCoreValues moduleName names source =
     List.any needs names
 
 
-readString : Bool -> Bool -> Bool -> String -> Result { message : String } PreludeData
-readString withList withUncons withRepeat source =
+readString : { lists : Bool, uncons : Bool, toInt : Bool, repeat : Bool } -> String -> Result { message : String } PreludeData
+readString needs source =
     let
         header =
             stockHeader source
 
         pure =
-            [ "dropLeft", "fromChar", "isEmpty" ]
-                ++ (if withList then
+            [ "dropLeft", "dropRight", "left", "right", "fromChar", "isEmpty" ]
+                ++ (if needs.lists then
                         stringListBodies
 
                     else
                         []
                    )
-                ++ (if withRepeat then
-                        [ "repeat" ]
+                ++ (if needs.repeat then
+                        [ "repeat", "pad", "padLeft", "padRight" ]
 
                     else
                         []
                    )
 
         private =
-            if withRepeat then
+            if needs.repeat then
                 [ "repeatHelp" ]
 
             else
                 []
 
         natives =
-            [ ( "slice", "Int -> Int -> String -> String", "start end text" )
+            [ ( "fromInt", "Int -> String", "value" )
+            , ( "append", "String -> String -> String", "leftText rightText" )
+            , ( "slice", "Int -> Int -> String -> String", "start end text" )
             , ( "startsWith", "String -> String -> Bool", "prefix text" )
             , ( "cons", "Char -> String -> String", "char text" )
             , ( "length", "String -> Int", "text" )
@@ -653,13 +658,19 @@ readString withList withUncons withRepeat source =
             , ( "contains", "String -> String -> Bool", "needle text" )
             , ( "foldl", "(Char -> b -> b) -> b -> String -> b", "step state text" )
             ]
-                ++ (if withList then
+                ++ (if needs.lists then
                         stringListKernels
 
                     else
                         []
                    )
-                ++ (if withUncons then
+                ++ (if needs.toInt then
+                        [ ( "toInt", "String -> Maybe Int", "text" ) ]
+
+                    else
+                        []
+                   )
+                ++ (if needs.uncons then
                         [ ( "uncons", "String -> Maybe (Char, String)", "text" ) ]
 
                     else
@@ -671,7 +682,7 @@ readString withList withUncons withRepeat source =
 
         projection =
             "module String exposing (" ++ String.join ", " public ++ ")"
-                ++ (if withRepeat then
+                ++ (if needs.repeat then
                         "\nimport Bitwise"
 
                     else
@@ -679,8 +690,30 @@ readString withList withUncons withRepeat source =
                    )
 
         native ( name, signature, args ) =
-            if usesKernel "String" name source && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n") source then
-                Ok (name ++ " : " ++ signature ++ "\n" ++ name ++ " " ++ args ++ " = Elm.Kernel.String." ++ name ++ " " ++ args)
+            let
+                kernel =
+                    case name of
+                        "fromInt" ->
+                            "fromNumber"
+
+                        "indices" ->
+                            "indexes"
+
+                        _ ->
+                            name
+
+                declaration =
+                    name ++ " : " ++ signature
+
+                binding =
+                    "\n" ++ name ++ " =\n  Elm.Kernel.String." ++ kernel ++ "\n"
+            in
+            if String.contains binding source && String.contains ("\n" ++ declaration ++ "\n") source then
+                if name == "append" then
+                    Ok (declaration ++ "\nappend x y = x ++ y")
+
+                else
+                    Ok (declaration ++ "\n" ++ name ++ " " ++ args ++ " = Elm.Kernel.String." ++ kernel ++ " " ++ args)
 
             else
                 Err { message = "Expected the upstream String kernel binding for " ++ name }
@@ -5830,6 +5863,13 @@ builtinFunction context name =
                             (DirectHelper (runtimeHelperKey context 44) (CustomRuntime.stringFromList context.allocatorIndex nil.tag))
                     )
 
+        "Elm.Kernel.String.toInt" ->
+            Maybe.map2 (\nothing just -> CustomRuntime.stringToInt nothing.index just.index)
+                (Dict.get "Nothing" context.constructors)
+                (Dict.get "Just" context.constructors)
+                |> Maybe.andThen
+                    (\helper -> stringKernel [ Text ] (Custom "Maybe" [ Integer ]) (DirectHelper (runtimeHelperKey context 83) helper))
+
         "Elm.Kernel.String.uncons" ->
             Maybe.map3 (\nothing just pair -> CustomRuntime.stringUncons readCharAt slice nothing.index just.index pair.index)
                 (Dict.get "Nothing" context.constructors)
@@ -5881,24 +5921,15 @@ builtinFunction context name =
         "String.length" ->
             primitive "String" Text Integer (Direct CustomRuntime.loadTag)
 
-        "String.fromInt" ->
-            primitive "String" Integer Text (DirectHelper (runtimeHelperKey context 2) (CustomRuntime.formatInt context.allocatorIndex))
+        "Elm.Kernel.String.fromNumber" ->
+            stringKernel [ Integer ] Text (DirectHelper (runtimeHelperKey context 2) (CustomRuntime.formatInt context.allocatorIndex))
 
-        "String.indexes" ->
-            if Set.member "String" context.importedQualifiers then
-                Nothing
-
-            else
-                Maybe.map2
-                    (\nil cons ->
-                        { params = [ Text, Text ]
-                        , kind = Custom "List" [ Integer ]
-                        , environment = []
-                        , invocation = DirectHelper (runtimeHelperKey context 27) (CustomRuntime.stringIndexes nil.index cons.index)
-                        }
-                    )
-                    (Dict.get "[]" context.constructors)
-                    (Dict.get "::" context.constructors)
+        "Elm.Kernel.String.indexes" ->
+            Maybe.map2 (\nil cons -> CustomRuntime.stringIndexes nil.index cons.index)
+                (Dict.get "[]" context.constructors)
+                (Dict.get "::" context.constructors)
+                |> Maybe.andThen
+                    (\helper -> stringKernel [ Text, Text ] (Custom "List" [ Integer ]) (DirectHelper (runtimeHelperKey context 27) helper))
 
         "String.toList" ->
             Maybe.map2 (\nil cons -> CustomRuntime.stringChars nil.index cons.index)
