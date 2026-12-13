@@ -719,9 +719,32 @@ inferLet env bindings body =
                         in
                         inferAs { scope | locals = Dict.union (parameterBindings binding.params params) nested } result binding.value
                             |> after (succeed { scope | locals = nested })
+
+                    -- Independent bindings can be instantiated afresh at each use.
+                    -- Captures must instead share the enclosing inference variables.
+                    independent =
+                        if List.any (\ref -> Dict.member ref.text scope.locals) (Bindings.free binding.params binding.value) then
+                            Nothing
+
+                        else
+                            localSignature { scope | locals = Dict.empty } binding
                 in
-                collect (always fresh) binding.params
-                    |> andThen (\params -> fresh |> andThen (check params))
+                case independent of
+                    Just scheme ->
+                        succeed
+                            { scope
+                                | global =
+                                    \ref ->
+                                        if ref.text == name then
+                                            Just scheme
+
+                                        else
+                                            scope.global ref
+                            }
+
+                    Nothing ->
+                        collect (always fresh) binding.params
+                            |> andThen (\params -> fresh |> andThen (check params))
     in
     case Bindings.order byName bindings of
         Ok ordered ->

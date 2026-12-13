@@ -3511,6 +3511,26 @@ test('rejects unresolved export parameters and unsupported inferred result types
     }
 });
 
+test('independent let functions and lambdas generalize without generalizing captures', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    for (const binding of ['ident x = x', 'ident = \\x -> x']) {
+        const { metadata, exports } = await instantiate(`module Demo exposing (greet)
+greet name =
+    let
+        ${binding}
+    in
+    if ident True then ident ("Hello " ++ name) else ""`);
+        assert.equal(invoke(exports, metadata[0], ['Elm']), 'Hello Elm');
+    }
+    const invalid = await compile(`module Demo exposing (bad)
+bad input =
+    let
+        saved = \\_ -> input
+    in
+    if saved () then saved () + 1 else 0`);
+    assert.equal(invalid.error?.stage, 'Compile');
+});
+
 test('local lambda inference and fresh annotation variables do not specialize sibling calls', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 answer : Int -> Int

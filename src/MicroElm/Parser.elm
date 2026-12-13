@@ -1378,11 +1378,16 @@ action source lines event value offset state =
                         Just bindingName ->
                             let
                                 ( params, expanded ) =
-                                    if layout.pendingPattern == Nothing then
-                                        expandParameters (List.reverse layout.params) expr
+                                    case ( layout.pendingPattern, layout.params, expr.node ) of
+                                        -- Give f = \x -> ... the same generalization and captures as f x = ...
+                                        ( Nothing, [], Lambda _ names body ) ->
+                                            ( names, body )
 
-                                    else
-                                        ( [], expr )
+                                        ( Nothing, _, _ ) ->
+                                            expandParameters (List.reverse layout.params) expr
+
+                                        _ ->
+                                            ( [], expr )
                             in
                             Ok
                                 { state

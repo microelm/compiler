@@ -12,7 +12,7 @@ All 54 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 | Milestone | Passing probes |
 | --- | ---: |
 | 2. Numbers | 18 / 18 |
-| 3. Type inference | 6 / 8 |
+| 3. Type inference | 7 / 8 |
 | 4. Structural polymorphism | 1 / 5 |
 | 5. Syntax and application | 2 / 5 |
 | 6. Pure core APIs | 14 / 18 |
@@ -47,7 +47,7 @@ All 54 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 | Inferred export result | Pass |
 | Inferred Float parameter | Pass |
 | Inferred numeric constraint | Gap: run: Expected Int, got Float |
-| Generalized let lambda | Gap: run: Lambda needs an expected function type |
+| Generalized let lambda | Pass |
 | Standalone local lambda | Pass |
 | Local polymorphic annotation | Pass |
 | Annotated mutual recursion | Pass |
