@@ -2687,6 +2687,36 @@ remainder divisor dividend = B.remainderBy divisor dividend
     assert.throws(() => exports.remainder(0, 5), WebAssembly.RuntimeError);
 });
 
+test('portable trigonometry reduces large angles and preserves quadrants and signed zero', async () => {
+    const { exports } = await instantiate(`module Demo exposing (s, c, t, arcs, arcc, arct, angle, radius, vertical)
+import Basics as B exposing (atan2)
+s x = B.sin x
+c x = cos x
+t x = tan x
+arcs x = asin x
+arcc x = acos x
+arct x = atan x
+angle y x = atan2 y x
+radius x y = Tuple.first (toPolar (x, y))
+vertical r a = Tuple.second (fromPolar (r, a))
+`);
+    const close = (actual, expected, label) => {
+        if (expected === 0 || !Number.isFinite(expected)) assert.equal(actual, expected, label);
+        else assert.ok(Math.abs(actual - expected) <= Math.abs(expected) * 1e-14, label + ': ' + actual + ' vs ' + expected);
+    };
+    const values = [0, -0, Number.MIN_VALUE, -1e-200, -0.75, 0.1, 0.9999999999999999, -1, 1,
+        Math.PI / 4, Math.PI / 2, -Math.PI, 3 * Math.PI / 2, 1e8, -1e25, 1e150, 1e300,
+        Number.MAX_VALUE, -Infinity, Infinity, NaN];
+    for (const x of values) {
+        for (const [fn, op] of [['s','sin'], ['c','cos'], ['t','tan'], ['arcs','asin'], ['arcc','acos'], ['arct','atan']]) {
+            close(exports[fn](x), Math[op](x), op + '(' + x + ')');
+        }
+        for (const y of values) close(exports.angle(y,x), Math.atan2(y,x), 'atan2(' + y + ',' + x + ')');
+    }
+    assert.equal(exports.radius(3, 4), 5);
+    close(exports.vertical(10, Math.PI / 6), 5, 'fromPolar');
+});
+
 test('Basics.logBase links portable Wasm only when the application references it', async () => {
     const source = `module Demo exposing (scaled, tiny, special, depth)
 import Basics as B exposing (logBase)

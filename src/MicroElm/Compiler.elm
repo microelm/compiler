@@ -6,6 +6,7 @@ import MicroElm.ByteRuntime as ByteRuntime
 import MicroElm.CustomRuntime as CustomRuntime
 import MicroElm.Decimal as Decimal
 import MicroElm.FloatText as FloatText
+import MicroElm.Trigonometry as Trig
 import MicroElm.Infer as Infer exposing (Signature)
 import MicroElm.Kind as Kind exposing (Kind(..))
 import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Source, Span, TypeAlias, TypeExposure, TypeRef(..))
@@ -448,7 +449,7 @@ basicsOperators =
 
 basicsBodies : List String
 basicsBodies =
-    [ "abs", "always", "clamp", "degrees", "identity", "logBase", "max", "min", "negate", "never", "radians", "turns" ]
+    [ "abs", "always", "clamp", "degrees", "identity", "logBase", "max", "min", "negate", "never", "radians", "turns", "toPolar", "fromPolar" ]
 
 
 referencesBasics : Source -> List String
@@ -471,7 +472,10 @@ referencesBasics source =
                 || (Set.member symbol references && not (List.any (\definition -> definition.name.text == symbol) source.definitions))
     in
     List.filter needed (Dict.values basicsOperators ++ basicsBodies)
-        ++ (if needed "degrees" || needed "turns" then
+        ++ (if needed "toPolar" then
+                [ "(*)", "(+)" ]
+
+            else if needed "degrees" || needed "turns" || needed "fromPolar" then
                 [ "(*)" ]
 
             else
@@ -1001,7 +1005,10 @@ readBasics source =
                     traverse verify [ ( "toFloat", "Int -> Float" ), ( "floor", "Float -> Int" ), ( "ceiling", "Float -> Int" )
                         , ( "pi", "Float" ), ( "e", "Float" ), ( "round", "Float -> Int" ), ( "truncate", "Float -> Int" ), ( "sqrt", "Float -> Float" )
                         , ( "isNaN", "Float -> Bool" ), ( "isInfinite", "Float -> Bool" ), ( "xor", "Bool -> Bool -> Bool" )
-                        , ( "remainderBy", "Int -> Int -> Int" ) ]
+                        , ( "remainderBy", "Int -> Int -> Int" )
+                        , ( "cos", "Float -> Float" ), ( "sin", "Float -> Float" ), ( "tan", "Float -> Float" )
+                        , ( "acos", "Float -> Float" ), ( "asin", "Float -> Float" ), ( "atan", "Float -> Float" )
+                        , ( "atan2", "Float -> Float -> Float" ) ]
                 )
             |> Result.andThen (\_ -> check ( "++", [ "right", "5" ], "append" ))
             |> Result.andThen
@@ -1562,7 +1569,7 @@ preludeExports basics types sources context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "ceiling", "compare", "e", "floor", "isInfinite", "isNaN", "modBy", "not", "pi", "remainderBy", "round", "sqrt", "toFloat", "truncate", "xor" ] ++ basicsBodies
+    [ "ceiling", "compare", "e", "floor", "isInfinite", "isNaN", "modBy", "not", "pi", "remainderBy", "round", "sqrt", "toFloat", "truncate", "xor", "cos", "sin", "tan", "acos", "asin", "atan", "atan2" ] ++ basicsBodies
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -5730,6 +5737,29 @@ builtinFunction context name =
                         ++ [ Wasm.LocalGet length ]
                 }
 
+        trig arity invocation =
+            if context.basics then
+                Just { params = List.repeat arity Floating, kind = Floating, environment = [], invocation = invocation }
+
+            else
+                Nothing
+
+        circular mode =
+            let
+                key =
+                    runtimeHelperKey context 103
+            in
+            trig 1 (LinkedHelper (runtimeHelperKey context (104 + mode))
+                { locals = 0, body = [ Wasm.LocalGet 0, CustomRuntime.int mode, Wasm.Call key ] }
+                [ runtimeFunction key 2 Floating (Trig.circular context.allocatorIndex) ])
+
+        angleKey =
+            runtimeHelperKey context 107
+
+        inverse index =
+            trig 1 (LinkedHelper (runtimeHelperKey context index) (Trig.inverse localName angleKey)
+                [ runtimeFunction angleKey 2 Floating Trig.angle ])
+
         localName =
             case context.basicsQualifier of
                 Just qualifier ->
@@ -5766,6 +5796,27 @@ builtinFunction context name =
 
         "e" ->
             constant "2.718281828459045"
+
+        "sin" ->
+            circular 0
+
+        "cos" ->
+            circular 1
+
+        "tan" ->
+            circular 2
+
+        "atan2" ->
+            trig 2 (DirectHelper angleKey Trig.angle)
+
+        "asin" ->
+            inverse 108
+
+        "acos" ->
+            inverse 109
+
+        "atan" ->
+            inverse 110
 
         "sqrt" ->
             basicsUnary Floating Floating [ Wasm.F64ReinterpretI64, Wasm.F64Sqrt, Wasm.I64ReinterpretF64 ]

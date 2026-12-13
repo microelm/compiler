@@ -15,7 +15,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | 3. Type inference | 8 / 8 |
 | 4. Structural polymorphism | 11 / 11 |
 | 5. Syntax and application | 11 / 11 |
-| 6. Pure core APIs | 227 / 236 |
+| 6. Pure core APIs | 236 / 236 |
 
 ## 2. Numbers
 
@@ -125,15 +125,15 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | Basics.(++) | Pass |
 | Basics.modBy | Pass |
 | Basics.logBase | Pass |
-| Basics.cos | Gap: run: Unknown name: cos |
-| Basics.sin | Gap: run: Unknown name: sin |
-| Basics.tan | Gap: run: Unknown name: tan |
-| Basics.acos | Gap: run: Unknown name: acos |
-| Basics.asin | Gap: run: Unknown name: asin |
-| Basics.atan | Gap: run: Unknown name: atan |
-| Basics.atan2 | Gap: run: Unknown name: atan2 |
-| Basics.toPolar | Gap: run: Unknown name: toPolar |
-| Basics.fromPolar | Gap: run: Unknown name: fromPolar |
+| Basics.cos | Pass |
+| Basics.sin | Pass |
+| Basics.tan | Pass |
+| Basics.acos | Pass |
+| Basics.asin | Pass |
+| Basics.atan | Pass |
+| Basics.atan2 | Pass |
+| Basics.toPolar | Pass |
+| Basics.fromPolar | Pass |
 | Basics.identity | Pass |
 | Basics.always | Pass |
 | Basics.(<\|) | Pass |
@@ -333,7 +333,7 @@ Public values and operators from the pinned elm/core 1.0.5 exposing lists. Only 
 | Module | Passing | Gaps | Not probed |
 | --- | ---: | ---: | --- |
 | [Array](https://github.com/elm/core/blob/1.0.5/src/Array.elm) | 18 | 0 | 0 |
-| [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 46 | 9 | 0 |
+| [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 55 | 0 | 0 |
 | [Bitwise](https://github.com/elm/core/blob/1.0.5/src/Bitwise.elm) | 7 | 0 | 0 |
 | [Char](https://github.com/elm/core/blob/1.0.5/src/Char.elm) | 13 | 0 | 0 |
 | [Dict](https://github.com/elm/core/blob/1.0.5/src/Dict.elm) | 22 | 0 | 0 |
