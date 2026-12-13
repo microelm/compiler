@@ -443,7 +443,7 @@ basicsOperators =
 
 basicsBodies : List String
 basicsBodies =
-    [ "abs", "always", "clamp", "degrees", "identity", "logBase", "max", "min", "negate", "radians", "turns" ]
+    [ "abs", "always", "clamp", "degrees", "identity", "logBase", "max", "min", "negate", "never", "radians", "turns" ]
 
 
 referencesBasics : Source -> List String
@@ -956,7 +956,10 @@ readBasics source =
                             Err { message = "Expected the upstream |> and <| implementations" }
                     )
     in
-    if String.startsWith "module Basics exposing" header then
+    if not (List.member "Never" (stockHeader source) && String.contains "\ntype Never = JustOneMore Never\n" source) then
+        Err { message = "Expected the upstream opaque Never type" }
+
+    else if String.startsWith "module Basics exposing" header then
         traverse check [ ( "+", [ "left", "6" ], "add" ), ( "-", [ "left", "6" ], "sub" ), ( "*", [ "left", "7" ], "mul" ), ( "^", [ "right", "8" ], "pow" ), ( "//", [ "left", "7" ], "idiv" ), ( "/", [ "left", "7" ], "fdiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
             |> Result.andThen (traverse checkKernel)
             |> Result.andThen
@@ -1341,7 +1344,7 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
 
             coreTypes =
                 (if basics then
-                    [ builtinOrder ]
+                    [ builtinOrder, builtinNever ]
 
                  else
                     []
@@ -1490,27 +1493,35 @@ preludeExports basics types sources context functions =
                 |> List.map (Tuple.mapFirst (String.dropLeft (String.length prefix)))
                 |> Dict.fromList
 
-        expose decl =
+        expose : CustomType -> Dict String ModuleExports -> Dict String ModuleExports
+        expose decl modules =
             let
                 name =
                     decl.name.text
 
                 owner =
-                    if basics && name == "Order" then
+                    if basics && List.member name [ "Order", "Never" ] then
                         "Basics"
 
                     else
                         name
 
                 constructors =
-                    if name == "List" then
+                    if name == "List" || (basics && name == "Never") then
                         Dict.empty
 
                     else
                         Dict.get name context.catalog |> Maybe.withDefault [] |> Dict.fromList
+
+                previous =
+                    Dict.get owner modules |> Maybe.map .types |> Maybe.withDefault Dict.empty
             in
-            Dict.get name context.types.variants
-                |> Maybe.map (\info -> ( owner, { functions = exportsOf owner, types = Dict.singleton name (PublicCustom info constructors) } ))
+            case Dict.get name context.types.variants of
+                Just info ->
+                    Dict.insert owner { functions = exportsOf owner, types = Dict.insert name (PublicCustom info constructors) previous } modules
+
+                Nothing ->
+                    modules
 
         exposeSource source =
             let
@@ -1527,7 +1538,7 @@ preludeExports basics types sources context functions =
             ( name, { functions = exportsOf name, types = typeExports } )
     in
     Dict.union
-        (List.filterMap expose types |> Dict.fromList)
+        (List.foldl expose Dict.empty types)
         (List.map exposeSource sources |> Dict.fromList)
 
 
@@ -1650,7 +1661,8 @@ moduleDataScope base latest modules source =
     List.foldl (\item -> Result.andThen (add item))
         (Ok
             { base
-                | catalog = latest.catalog
+                | constructors = if base.basics then Dict.remove "JustOneMore" base.constructors else base.constructors
+                , catalog = latest.catalog
                 , nextConstructor = latest.nextConstructor
                 , nextAlias = latest.nextAlias
                 , importedQualifiers = qualifiers
@@ -2166,6 +2178,9 @@ lowerPreludeFunctions base nativeModules listFunctions plans =
 
                 typeImports =
                     case source.name.text of
+                        "Basics" ->
+                            [ "Never" ]
+
                         "String" ->
                             [ "List", "Maybe" ]
 
@@ -2235,6 +2250,16 @@ lowerPreludeFunctions base nativeModules listFunctions plans =
     in
     traverse lowerModule plans
         |> Result.map (\modules -> ( List.foldl (\( names, _ ) collected -> Dict.union names collected) Dict.empty modules, List.concatMap Tuple.second modules ))
+
+
+-- Only the pinned Basics.never implementation can see JustOneMore.
+builtinNever : CustomType
+builtinNever =
+    let
+        name text =
+            { text = text, span = { start = 0, end = 0 } }
+    in
+    { name = name "Never", params = [], variants = [ { name = name "JustOneMore", fields = [ TypeRef (name "Never") [] ] } ] }
 
 
 builtinOrder : CustomType

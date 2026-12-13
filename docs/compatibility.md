@@ -15,7 +15,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | 3. Type inference | 8 / 8 |
 | 4. Structural polymorphism | 11 / 11 |
 | 5. Syntax and application | 11 / 11 |
-| 6. Pure core APIs | 224 / 236 |
+| 6. Pure core APIs | 225 / 236 |
 
 ## 2. Numbers
 
@@ -139,7 +139,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | Basics.(<\|) | Pass |
 | Basics.(<<) | Pass |
 | Basics.(>>) | Pass |
-| Basics.never | Gap: run: Unknown name: never |
+| Basics.never | Pass |
 | Basics.(/) | Pass |
 | Basics.(\|>) | Pass |
 | Basics.round | Pass |
@@ -333,7 +333,7 @@ Public values and operators from the pinned elm/core 1.0.5 exposing lists. Only 
 | Module | Passing | Gaps | Not probed |
 | --- | ---: | ---: | --- |
 | [Array](https://github.com/elm/core/blob/1.0.5/src/Array.elm) | 18 | 0 | 0 |
-| [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 45 | 10 | 0 |
+| [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 46 | 9 | 0 |
 | [Bitwise](https://github.com/elm/core/blob/1.0.5/src/Bitwise.elm) | 7 | 0 | 0 |
 | [Char](https://github.com/elm/core/blob/1.0.5/src/Char.elm) | 13 | 0 | 0 |
 | [Dict](https://github.com/elm/core/blob/1.0.5/src/Dict.elm) | 22 | 0 | 0 |

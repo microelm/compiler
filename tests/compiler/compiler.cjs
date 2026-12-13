@@ -1717,6 +1717,25 @@ answer n =
     assert.deepEqual([-1, 33].map(exports.answer), [41, 42]);
 });
 
+test('Basics.never eliminates impossible errors without exposing its constructor', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+import Basics as B exposing (Never, never)
+resolve : Result B.Never Int -> Int
+resolve result =
+    case result of
+        Err impossible -> never impossible
+        Ok n -> n
+answer n = resolve (Result.mapError B.never (Ok n))
+`);
+    assert.equal(exports.answer(42), 42);
+    for (const body of ['never 42', 'JustOneMore 1', 'Basics.JustOneMore 1']) {
+        const { error } = await compile('module Demo exposing (answer)\nanswer = ' + body);
+        assert.equal(error?.stage, 'Compile', body);
+    }
+    const opened = await compile('module Demo exposing (answer)\nimport Basics exposing (Never(..))\nanswer = 42');
+    assert.equal(opened.error?.stage, 'Compile');
+});
+
 test('Result equality closes absent payloads but still checks both inhabited branches', async () => {
     const { invoke } = await import('../../src/script/playground/host.js');
     const { exports, metadata } = await instantiate(`module Demo exposing (ok, err, mixed)

@@ -51,6 +51,13 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'opaque Never', entry: `module Demo exposing (answer)
+unwrap : Result Never Int -> Int
+unwrap value =
+    case value of
+        Err error -> never error
+        Ok n -> n
+answer n = unwrap (Ok n)`, libs: [], input: [42], expected: [42] },
     { name: 'Unicode casing', entry: `module Demo exposing (answer)
 answer n =
     if String.toUpper "ßﬃ" == "SSFFI" && String.toLower "ΟΣ" == "ος" && String.fromChar (Char.toUpper 'ﬃ') == "FFI" then n else 0`,

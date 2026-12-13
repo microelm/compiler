@@ -107,7 +107,7 @@ module.exports = [
         ['Basics.(<|)', '(<|) ((+) 1) 41 == 42'],
         ['Basics.(<<)', '(<<) ((+) 2) ((*) 4) 10 == 42'],
         ['Basics.(>>)', '(>>) ((*) 4) ((+) 2) 10 == 42'],
-        ['Basics.never', 'Result.mapError never (Ok 42) == Ok 42'],
+        ['Basics.never', 'Result.mapError never (Ok 42) == Ok 42 && unwrap (Ok 42) == 42', 'unwrap : Result Never Int -> Int\nunwrap value =\n    case value of\n        Err error -> never error\n        Ok number -> number'],
         ['Basics.(/)', 'floor (3 / 2) == 1'],
         ['Basics.(|>)', '(True |> identity) == True'],
         ['Basics.round', 'round -1.5 == -1 && round 2.5 == 3 && round 0.49999999999999994 == 0'],
