@@ -799,10 +799,10 @@ readPreludeData hasMaybe name source =
         supported =
             case name of
                 "Maybe" ->
-                    [ "andThen", "map", "map2", "map3", "withDefault" ]
+                    [ "andThen", "map", "map2", "map3", "map4", "map5", "withDefault" ]
 
                 "Result" ->
-                    [ "andThen", "map", "map2", "map4", "mapError", "withDefault" ]
+                    [ "andThen", "map", "map2", "map3", "map4", "map5", "mapError", "withDefault" ]
                         ++ (if hasMaybe then
                                 [ "fromMaybe", "toMaybe" ]
 

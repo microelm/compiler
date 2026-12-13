@@ -1649,6 +1649,23 @@ answer n =
     assert.deepEqual([-1, 33].map(exports.answer), [41, 42]);
 });
 
+test('upstream Maybe.map5 and Result.map5 propagate absence and the first error', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+add a b c d e = a + b + c + d + e
+answer n =
+    let
+        optional = if n < 0 then Nothing else Just n
+        first = Result.fromMaybe "first" optional
+        second = if n <= 0 then Err "second" else Ok 2
+        total = Maybe.map5 add optional (Just 2) (Just 3) (Just 4) (Just 5)
+    in
+    case Result.map5 add first second (Ok 3) (Ok 4) (Ok 5) of
+        Err why -> if why == "first" then Maybe.withDefault -1 total else 0
+        Ok value -> if total == Just value then value else -2
+`);
+    assert.deepEqual([-1, 0, 28].map(exports.answer), [-1, 0, 42]);
+});
+
 test('wildcards only collide when an ambiguous value is used unqualified', async () => {
     const source = 'module Demo exposing (answer)\nimport List exposing (..)\nimport Maybe exposing (..)\n';
     const { exports } = await instantiate(source + 'answer = List.length (List.map2 (+) [1] [2])');
