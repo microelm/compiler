@@ -2715,6 +2715,27 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('unary minus handles variables, fields, grouped expressions and signed zero', async () => {
+    const { exports } = await instantiate(`module Demo exposing (flip, field, difference, argument)
+flip : Float -> Float
+flip x = -x
+field : Float -> Float
+field n =
+    let
+        model = { velocity = n }
+    in
+    -model.velocity
+difference n = n-n - (0 - n)
+argument n = identity -n
+`);
+    assert.equal(exports.flip(0), -0);
+    assert.equal(exports.field(-3.25), 3.25);
+    assert.equal(exports.difference(7), 7);
+    assert.equal(exports.argument(7), -7);
+    const bad = await compile('module Demo exposing (bad)\nbad : Bool -> Bool\nbad b = -b');
+    assert.match(bad.error.message, /Expected Int or Float/);
+});
+
 test('a minus adjacent to an argument literal stays distinct from subtraction', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 combine a b c = c - a - b

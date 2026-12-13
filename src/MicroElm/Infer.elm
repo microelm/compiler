@@ -450,6 +450,17 @@ infer env expr =
                                 )
                     )
 
+        Negate value ->
+            infer env value
+                |> andThen
+                    (\kind ->
+                        if kind == Floating then
+                            succeed Floating
+
+                        else
+                            unify Integer kind |> after (succeed Integer)
+                    )
+
         Binary operator left right ->
             let
                 operand =
@@ -871,6 +882,9 @@ inferAs env expected expr =
         case ( normalize state expected, expr.node ) of
             ( Floating, IntLiteral _ ) ->
                 succeed () state
+
+            ( Floating, Negate value ) ->
+                inferAs env Floating value state
 
             ( Floating, Binary operator left right ) ->
                 if List.member operator [ Add, Subtract, Multiply ] then

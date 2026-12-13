@@ -2877,6 +2877,21 @@ lowerWithExpected expected functions scope expr =
         FieldAccess base field ->
             lowerField functions scope base field
 
+        Negate operand ->
+            lowerWithExpected expected functions scope operand
+                |> Result.andThen
+                    (\value ->
+                        case value.kind of
+                            Integer ->
+                                Ok { value | code = CustomRuntime.int 0 :: value.code ++ [ Wasm.I64Sub ] }
+
+                            Floating ->
+                                Ok { value | code = value.code ++ [ Wasm.F64ReinterpretI64, Wasm.F64Neg, Wasm.I64ReinterpretF64 ] }
+
+                            _ ->
+                                Err (at operand.span ("Expected Int or Float, got " ++ Kind.text value.kind))
+                    )
+
         Binary operator left right ->
             lowerBinary expected functions scope expr.span operator left right
 

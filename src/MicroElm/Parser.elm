@@ -84,6 +84,7 @@ type Expression
     | Lambda Name (List Name) Expr
     | RecordExpr (Maybe Name) (List ( Name, Expr ))
     | FieldAccess Expr Name
+    | Negate Expr
     | Binary Operator Expr Expr
     | Compose Bool Expr Expr
     | If Expr Expr Expr
@@ -245,13 +246,14 @@ Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOp
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
 ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
-Value         <- Application / NegativeLiteral / '-' Group {negate} / Atom
+Value         <- Application / Negative / Atom
+Negative      <- NegativeLiteral / '-' Atom {negate}
 NegativeLiteral <- <'-' FloatDigits> {float} / <'-' IntegerDigits> {integer}
 FloatDigits   <- ('0' / [1-9] [0-9]*) ('.' [0-9]+ Exponent? / Exponent)
 Exponent      <- [eE] ('+' / '-')? [0-9]+
 IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
-Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (NegativeLiteral / Atom) {callArg})* {callEnd}
+Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (Negative / Atom) {callArg})* {callEnd}
 NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / OperatorRef)>) {callStart}
 OperatorRef   <- '(+)' / '(-)' / '(*)' / '(::)' / '(|>)' / '(<|)' / '(>>)' / '(<<)'
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
@@ -1546,11 +1548,8 @@ action source lines event value offset state =
                     let
                         start =
                             valueExpr.span.start - 1
-
-                        zero =
-                            { span = { start = start, end = start + 1 }, node = IntLiteral 0 }
                     in
-                    push { start = start, end = offset } (Binary Subtract zero valueExpr) { state | expressions = rest }
+                    push { start = start, end = offset } (Negate valueExpr) { state | expressions = rest }
 
                 [] ->
                     Err "Missing negated expression"

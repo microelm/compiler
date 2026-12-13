@@ -160,6 +160,9 @@ references bound expr found =
         FieldAccess base _ ->
             references bound base found
 
+        Negate value ->
+            references bound value found
+
         Binary _ left right ->
             references bound right (references bound left found)
 
@@ -257,6 +260,9 @@ localFunctionOffsets expr found =
 
         FieldAccess base _ ->
             localFunctionOffsets base found
+
+        Negate value ->
+            localFunctionOffsets value found
 
         Binary _ left right ->
             localFunctionOffsets right (localFunctionOffsets left found)
