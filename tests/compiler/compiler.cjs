@@ -2918,6 +2918,62 @@ answer _ value _ =
     assert.equal(exports.answer(1, 42, 2), 42);
 });
 
+test('workbench unique keeps first occurrences with String and Int equality', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(read('workbench/unique.txt'));
+    const call = (name, value) => invoke(exports, metadata.find(fn => fn.name === name), [value]);
+    assert.equal(call('words', 'one two one 🚀 four'), 'one two 🚀 four');
+    assert.equal(call('lengths', 'one two one 🚀 four'), '3, 2, 4');
+    assert.equal(call('words', ''), '');
+});
+
+test('generic equality reaches callers, constructor values, partial applications and captured comparisons', async () => {
+    const { exports } = await instantiate(String.raw`module Demo exposing (check)
+type Box = Box String
+same x y = x == y
+matches : a -> List a -> List a
+matches needle items = List.filter (\item -> same item needle) items
+contains : a -> List a -> Bool
+contains needle items = not (List.isEmpty (matches needle items))
+check : String -> Bool
+check text =
+    let
+        dynamic = Box (text ++ "!")
+        existing = [ Box "no", Box "yes!" ]
+    in
+    contains dynamic existing
+        && same [ 1, 2 ] [ 1, 2 ]
+        && not (same True False)
+        && List.any (same "yes!") [ text ++ "!" ]
+        && same { x = text } { x = "yes" }
+`);
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const check = value => invoke(exports, { name: 'check', inputs: ['String'], result: 'Bool' }, [value]);
+    assert.equal(check('yes'), true);
+    assert.equal(check('no'), false);
+    for (const body of ['same 42 True', 'same identity identity']) {
+        const { error } = await compile('module Demo exposing (answer)\nsame : a -> a -> Bool\nsame x y = x == y\nanswer = ' + body);
+        assert.equal(error?.stage, 'Compile', body);
+    }
+});
+
+test('implicit Basics types and constructors coexist with shadowed imported values', async () => {
+    const { exports } = await instantiate(`module Demo exposing (run)
+import Tuple exposing (first)
+order : Int -> Basics.Order
+order n = Basics.compare n 42
+run n =
+    case order n of
+        Basics.EQ ->
+            case [ n ] of
+                first :: _ -> first
+                [] -> 0
+        _ -> first ( 1, 2 )
+`);
+    assert.equal(exports.run(42), 42);
+    assert.equal(exports.run(41), 1);
+});
+
 test('unchanged List.member uses equality for strings and recursive data', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 

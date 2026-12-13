@@ -1,0 +1,28 @@
+module Unique exposing (words, lengths)
+
+keep : a -> List a -> List a
+keep item seen =
+    if List.member item seen then
+        seen
+
+    else
+        item :: seen
+
+
+unique : List a -> List a
+unique items =
+    List.reverse (List.foldl keep [] items)
+
+
+words : String -> String
+words text =
+    String.words text |> unique |> String.join " "
+
+
+lengths : String -> String
+lengths text =
+    String.words text
+        |> List.map String.length
+        |> unique
+        |> List.map String.fromInt
+        |> String.join ", "

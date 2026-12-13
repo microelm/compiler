@@ -1688,11 +1688,23 @@ moduleDataScope base latest modules source =
 
                     else
                         Just "Basics"
+
+        initial =
+            if basicsQualifier == Just "Basics" && not (Set.member "Basics" qualifiers) then
+                let
+                    qualify : String -> PublicType -> DataContext -> DataContext
+                    qualify name binding scope =
+                        bindType ("Basics." ++ name) (\key -> "Basics." ++ key) binding scope
+                in
+                Dict.get "Basics" modules |> Maybe.map (\public -> Dict.foldl qualify base public.types) |> Maybe.withDefault base
+
+            else
+                base
     in
     List.foldl (\item -> Result.andThen (add item))
         (Ok
-            { base
-                | constructors = if base.basics then Dict.remove "JustOneMore" base.constructors else base.constructors
+            { initial
+                | constructors = if base.basics then Dict.remove "JustOneMore" initial.constructors else initial.constructors
                 , catalog = latest.catalog
                 , nextConstructor = latest.nextConstructor
                 , nextAlias = latest.nextAlias
@@ -1844,7 +1856,7 @@ importedFunctions modules source =
                     else
                         Dict.get name.text public
                             |> Result.fromMaybe (at name.span (item.name.text ++ " does not expose " ++ name.text))
-                            |> Result.map (\function -> Dict.insert name.text function imported)
+                            |> Result.map (\function -> Dict.insert name.text { function | implicit = True } imported)
                 selected =
                     if item.all then
                         Dict.keys public
@@ -1954,8 +1966,93 @@ lowerApplication exports context operators modules source lifts functions =
                     inferred =
                         inferFunctions exports context environment source declared |> Dict.map prepare
                 in
-                traverse (lowerFunction (Dict.union inferred environment) lifts context) (List.sortBy .index (Dict.values inferred))
-                    |> Result.map (Tuple.pair inferred)
+                lowerWithEquality environment lifts context inferred Dict.empty
+            )
+
+
+-- A generic helper may compare a type parameter directly, or indirectly
+-- through another helper. Retry a failed body with the private equality
+-- parameter, then revisit callers if the hidden calling convention changed.
+lowerWithEquality : Functions -> Dict Int Int -> DataContext -> Functions -> Dict String (List IndexedFunction) -> Result Error ( Functions, List (List IndexedFunction) )
+lowerWithEquality environment lifts context functions previous =
+    let
+        visible =
+            Dict.union functions environment
+
+        retry : TopFunction -> Error -> Result Error ( Maybe TopFunction, List IndexedFunction )
+        retry function original =
+            let
+                signature =
+                    function.signature
+
+                try : List String -> Result Error ( Maybe TopFunction, List IndexedFunction )
+                try names =
+                    case names of
+                        [] ->
+                            Err original
+
+                        name :: rest ->
+                            let
+                                mark kind =
+                                    Kind.mapParameters (\key -> Parameter (if key == name then equalityType else key)) kind
+
+                                updated =
+                                    expandFunctionValue { function | signature = { params = List.map mark signature.params, result = mark signature.result } }
+                            in
+                            case lowerFunction (Dict.insert function.definition.name.text updated visible) lifts context updated of
+                                Ok group ->
+                                    Ok ( Just updated, group )
+
+                                Err _ ->
+                                    try rest
+            in
+            if needsComparison signature || needsEquality signature then
+                Err original
+
+            else
+                try (Set.toList (Kind.parameters (Function signature.params signature.result)))
+
+        attempt : TopFunction -> Result Error ( Maybe TopFunction, List IndexedFunction )
+        attempt function =
+            case Dict.get function.definition.name.text previous of
+                Just group ->
+                    Ok ( Nothing, group )
+
+                Nothing ->
+                    case lowerFunction visible lifts context function of
+                        Ok group ->
+                            Ok ( Nothing, group )
+
+                        Err original ->
+                            retry function original
+
+        ordered =
+            List.sortBy .index (Dict.values functions)
+    in
+    traverse attempt ordered
+        |> Result.andThen
+            (\results ->
+                case List.filterMap Tuple.first results of
+                    [] ->
+                        Ok ( functions, List.map Tuple.second results )
+
+                    changed ->
+                        let
+                            updated =
+                                List.map (\function -> ( function.definition.name.text, function )) changed |> Dict.fromList
+
+                            -- Only direct callers need a new body. If one of
+                            -- them gains a witness, its callers follow next.
+                            reusable : TopFunction -> ( Maybe TopFunction, List IndexedFunction ) -> Maybe ( String, List IndexedFunction )
+                            reusable function ( _, group ) =
+                                if Bindings.free function.definition.params function.definition.body |> List.any (\ref -> Dict.member ref.text updated) then
+                                    Nothing
+
+                                else
+                                    Just ( function.definition.name.text, group )
+                        in
+                        lowerWithEquality environment lifts context (Dict.union updated functions)
+                            (List.map2 reusable ordered results |> List.filterMap identity |> Dict.fromList)
             )
 
 

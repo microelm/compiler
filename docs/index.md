@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Remove duplicate words and lengths
+
+Open **Generic equality: unique words and lengths**. Both functions use the same `unique : List a -> List a` helper, which preserves the first occurrence of each item. For `one two one 🚀 four`, `words` returns `"one two 🚀 four"` and `lengths` returns `"3, 2, 4"`. The rocket takes two UTF-16 units. The first call compares strings, the second compares integers, and neither needs an equality callback from the host.
+
 ## Build a list of functions
 
 Open **Curried callbacks: a list of functions**. `List.map String.append [ "Start: ", "End: " ]` supplies only the first argument of each append. The result is a list of functions, each remembering a different prefix. Call `labels` with `Go` to get `"Start: Go | End: Go"`. In `total`, mapping `(+)` over three offsets works the same way. Calling `total 14` adds 12, 14 and 16 to give 42.

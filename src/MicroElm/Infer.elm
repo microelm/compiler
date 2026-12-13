@@ -234,10 +234,10 @@ groupSignatures outer pending callers =
                         finish ( definition, item ) =
                             let
                                 params =
-                                    List.map (normalize state) item.params
+                                    List.map (normalize state >> Kind.generalize) item.params
 
                                 result =
-                                    normalize state item.result
+                                    Kind.generalize (normalize state item.result)
 
                                 inputs =
                                     List.foldl (\child knownNames -> Set.union (Kind.parameters child) knownNames) Set.empty params
@@ -741,6 +741,9 @@ solveComparisons generalize state =
     let
         structural kind =
             case kind of
+                Rigid _ ->
+                    True
+
                 Boolean ->
                     True
 
@@ -763,8 +766,12 @@ solveComparisons generalize state =
                         if Kind.isNumberName name || Kind.isComparableName name then
                             succeed () current
 
-                        else if generalize && not equality then
-                            unify kind (Parameter ("comparable" ++ name)) current
+                        else if generalize then
+                            if equality then
+                                succeed () current
+
+                            else
+                                unify kind (Parameter ("comparable" ++ name)) current
 
                         else
                             unify Integer kind current

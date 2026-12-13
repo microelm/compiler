@@ -32,6 +32,7 @@ module.exports = [
         ['Inferred mutual recursion', 'even 4', 'even n = if n == 0 then True else odd (n - 1)\nodd n = if n == 0 then False else even (n - 1)'],
     ]],
     ['4. Structural polymorphism', [
+        ['Shared equality through callbacks', 'contains "yes" [ "no", "yes" ] && same [ 1 ] [ 1 ] && not (same True False)', 'same x y = x == y\ncontains : a -> List a -> Bool\ncontains x items = List.any (same x) items'],
         ['Open record read', 'get { x = 1, y = True } == 1', 'get : { r | x : Int } -> Int\nget m = m.x'],
         ['Open record update', '(inc { x = 1, y = True }).y', 'inc : { r | x : Int } -> { r | x : Int }\ninc m = { m | x = m.x + 1 }'],
         ['Open record pattern', 'get { x = 1, y = True } == 1', 'get : { r | x : Int } -> Int\nget { x } = x'],

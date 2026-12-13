@@ -1,4 +1,4 @@
-module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isAppendableName, isComparableName, isNumberName, isNumberVariable, isResolved, mapParameters, merge, parameters, rigidify, text)
+module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isAppendableName, isComparableName, isNumberName, isNumberVariable, isResolved, generalize, mapParameters, merge, parameters, rigidify, text)
 
 import Dict exposing (Dict)
 import Set exposing (Set)
@@ -214,23 +214,36 @@ rigidify =
 
 
 mapParameters : (String -> Kind) -> Kind -> Kind
-mapParameters replace kind =
+mapParameters =
+    mapVariables Rigid
+
+
+generalize : Kind -> Kind
+generalize =
+    mapVariables Parameter Parameter
+
+
+mapVariables : (String -> Kind) -> (String -> Kind) -> Kind -> Kind
+mapVariables rigid replace kind =
     case kind of
         Parameter name ->
             replace name
 
+        Rigid name ->
+            rigid name
+
         Custom name args ->
-            Custom name (List.map (mapParameters replace) args)
+            Custom name (List.map (mapVariables rigid replace) args)
 
         Record fields ->
-            Record (Dict.map (\_ -> mapParameters replace) fields)
+            Record (Dict.map (\_ -> mapVariables rigid replace) fields)
 
         OpenRecord row fields ->
             let
                 mapped =
-                    Dict.map (\_ -> mapParameters replace) fields
+                    Dict.map (\_ -> mapVariables rigid replace) fields
             in
-            case mapParameters replace row of
+            case mapVariables rigid replace row of
                 Record rest ->
                     Record (Dict.union mapped rest)
 
@@ -241,7 +254,7 @@ mapParameters replace kind =
                     OpenRecord tail mapped
 
         Function params result ->
-            Function (List.map (mapParameters replace) params) (mapParameters replace result)
+            Function (List.map (mapVariables rigid replace) params) (mapVariables rigid replace result)
 
         _ ->
             kind
