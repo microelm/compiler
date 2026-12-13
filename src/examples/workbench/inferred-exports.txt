@@ -1,0 +1,21 @@
+module Inferred exposing (greet, isPositive, half, isEven)
+
+-- Compile to see which types the host receives. No signatures required.
+greet name =
+    "Hello, " ++ name ++ "!"
+
+isPositive x =
+    x > 0
+
+half value =
+    value / 2
+
+isEven n =
+    even (modBy 2 n)
+
+-- The two functions constrain each other to Int -> Bool.
+even n =
+    if n == 0 then True else odd (n - 1)
+
+odd n =
+    if n == 0 then False else even (n - 1)

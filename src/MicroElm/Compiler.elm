@@ -1244,14 +1244,10 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
                                                 |> Result.andThen
                                                     (\context ->
                                                         prepareFunctions context 0 source
-                                                            |> Result.andThen
-                                                                (\functions ->
-                                                                    Result.map2 (\exports _ -> exports) (planExports profile context functions source) (publicTypes context source)
-                                                                        |> Result.andThen
-                                                                            (\exports ->
-                                                                                lowerApplication True context operators public source entryLifts functions
-                                                                                    |> Result.map (\( _, groups ) -> assemble usesRecords context (List.concat (List.reverse pool.chunks)) (groups ++ dependencyGroups) exports)
-                                                                            )
+                                                            |> Result.andThen (lowerEntry profile context operators public source entryLifts)
+                                                            |> Result.map
+                                                                (\( exports, groups ) ->
+                                                                    assemble usesRecords context (List.concat (List.reverse pool.chunks)) (groups ++ dependencyGroups) exports
                                                                 )
                                                     )
                                         )
@@ -1687,7 +1683,7 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
         |> Result.andThen
             (\context ->
                 prepareFunctions context plan.start source
-                    |> Result.andThen (lowerApplication False context operators modules source plan.lifts)
+                    |> Result.andThen (lowerApplication context operators modules source plan.lifts)
                     |> Result.andThen
                         (\( inferred, groups ) ->
                             Result.map2
@@ -1717,8 +1713,8 @@ publicFunctions source functions =
         |> Result.map Dict.fromList
 
 
-lowerApplication : Bool -> DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
-lowerApplication isEntry context operators modules source lifts functions =
+lowerApplication : DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
+lowerApplication context operators modules source lifts functions =
     importedFunctions modules source
         |> Result.andThen
             (\imported ->
@@ -1727,7 +1723,7 @@ lowerApplication isEntry context operators modules source lifts functions =
                         Dict.union imported operators
 
                     inferred =
-                        inferPrivateFunctions isEntry context environment source functions
+                        inferFunctions context environment source functions
                 in
                 traverse (lowerFunction (Dict.union inferred environment) lifts context) (List.sortBy .index (Dict.values inferred))
                     |> Result.map (Tuple.pair inferred)
@@ -1757,11 +1753,11 @@ prepareFunctions dataContext start source =
             )
 
 
-inferPrivateFunctions : Bool -> DataContext -> Functions -> Source -> Functions -> Functions
-inferPrivateFunctions isEntry dataContext imported source defaults =
+inferFunctions : DataContext -> Functions -> Source -> Functions -> Functions
+inferFunctions dataContext imported source defaults =
     let
         fixed =
-            Set.fromList (List.map .text (if isEntry then exportNames source else []) ++ List.map (Tuple.first >> .text) source.signatures)
+            Set.fromList (List.map (Tuple.first >> .text) source.signatures)
 
         candidates =
             Dict.filter (\name _ -> not (Set.member name fixed)) defaults
@@ -1819,11 +1815,11 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
                             Nothing ->
                                 ( ready, Dict.insert name acyclic seen, known )
 
-        ( independent, completed, generalized ) =
+        ( independent, _, generalized ) =
             List.foldl (visit Set.empty) ( defaults, Dict.empty, Set.empty ) (Dict.keys candidates)
 
         pending =
-            Dict.filter (\name _ -> Dict.get name completed == Just True && not (Set.member name generalized)) candidates
+            Dict.filter (\name _ -> not (Set.member name generalized)) candidates
 
         callers =
             Dict.values independent
@@ -1837,7 +1833,7 @@ inferPrivateFunctions isEntry dataContext imported source defaults =
             else
                 Infer.groupSignatures (environment independent) (List.map .definition (Dict.values pending)) callers
     in
-    -- shortcut: cycles retain the existing default signatures until we infer recursive groups.
+    -- The shared pass includes cycles. Lowering still checks each body against its inferred signature.
     Dict.map
         (\name function ->
             case Dict.get name shared of
@@ -2509,14 +2505,30 @@ exportNames source =
             declared
 
 
-planExports : ExportProfile -> DataContext -> Functions -> Source -> Result Error ExportPlan
-planExports profile context functions source =
-    case profile of
-        LibraryProfile ->
-            selectExports functions source |> Result.map LibraryExports
+lowerEntry : ExportProfile -> DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( ExportPlan, List (List IndexedFunction) )
+lowerEntry profile context operators modules source lifts declared =
+    let
+        lowerBodies () =
+            lowerApplication context operators modules source lifts declared
+    in
+    publicTypes context source
+        |> Result.andThen
+            (\_ ->
+                case profile of
+                    LibraryProfile ->
+                        -- Report invalid bodies before asking whether their inferred types can cross the ABI.
+                        lowerBodies ()
+                            |> Result.andThen
+                                (\( inferred, groups ) ->
+                                    selectExports inferred source |> Result.map (\entries -> ( LibraryExports entries, groups ))
+                                )
 
-        BootstrapProfile ->
-            selectBootstrapEntry context functions source |> Result.map BootstrapExport
+                    BootstrapProfile ->
+                        -- The private mailbox still requires an explicit run annotation.
+                        selectBootstrapEntry context declared source
+                            |> Result.andThen
+                                (\entry -> lowerBodies () |> Result.map (\( _, groups ) -> ( BootstrapExport entry, groups )))
+            )
 
 
 selectBootstrapEntry : DataContext -> Functions -> Source -> Result Error CustomRuntime.BootstrapEntry
@@ -3047,8 +3059,15 @@ lowerLambda expected functions scope marker params body =
                     Nothing ->
                         Err (at marker.span "Lambda needs known parameter types")
 
+        Unresolved ->
+            case Infer.lambdaKind (localInference functions scope) (List.repeat (List.length params) Unresolved) Unresolved params body of
+                Just solved ->
+                    lowerLambda solved functions scope marker params body
+
+                Nothing ->
+                    Err (at marker.span "Lambda needs an expected function type")
+
         _ ->
-            -- shortcut: infer standalone lambda parameters when inference supports function bodies.
             Err (at marker.span "Lambda needs an expected function type")
 
 
@@ -4500,7 +4519,7 @@ lowerLet expected functions outer signatures bindings body =
                     |> Result.andThen
                         (\_ ->
                             validateSignatures "local annotation"
-                                (\name -> Set.member name outer.enclosingTypes)
+                                (\name -> Set.member name outer.enclosingTypes || isOrdinaryTypeVariable name)
                                 outer.dataContext.types
                                 (\name ->
                                     Dict.get name byName
@@ -4514,7 +4533,7 @@ lowerLet expected functions outer signatures bindings body =
                                             )
                                 )
                                 signatures
-                                |> Result.map (Dict.map (\_ -> rigidSignature))
+                                |> Result.map (Dict.map (\_ -> scopeSignature outer.enclosingTypes))
                         )
                     |> Result.andThen
                         (\annotated ->
@@ -4593,6 +4612,25 @@ validateSignatures label isParameter variants arityOf signatures =
     unique label signatures
         |> Result.andThen (\_ -> traverse check signatures)
         |> Result.map Dict.fromList
+
+
+{-| References to the enclosing function's type variables stay rigid.
+New variables on a local function are checked rigidly by lowerLocalFunction
+and instantiated independently by each caller.
+-}
+scopeSignature : Set String -> Signature -> Signature
+scopeSignature enclosing signature =
+    let
+        variable name =
+            if Set.member name enclosing || List.isEmpty signature.params then
+                Rigid name
+
+            else
+                Parameter name
+    in
+    { params = List.map (Kind.mapParameters variable) signature.params
+    , result = Kind.mapParameters variable signature.result
+    }
 
 
 rigidSignature : Signature -> Signature

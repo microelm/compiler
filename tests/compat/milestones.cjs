@@ -22,6 +22,9 @@ module.exports = [
     ]],
     ['3. Type inference', [
         ['Inferred export result', '2 > 1', '', false],
+        ['Inferred Float parameter', 'half 5.0 == 2.5', 'half x = x / 2'],
+        ['Inferred numeric constraint', 'square 2 == 4 && square 1.5 == 2.25', 'square x = x * x'],
+        ['Generalized let lambda', 'let\n        ident = \\x -> x\n    in\n    ident True && ident 1 == 1'],
         ['Standalone local lambda', 'let\n        inc = \\x -> x + 1\n    in\n    inc 2 == 3'],
         ['Local polymorphic annotation', 'let\n        ident : a -> a\n        ident x = x\n    in\n    ident True && ident 1 == 1'],
         ['Annotated mutual recursion', 'even 4', 'even : Int -> Bool\neven n = if n == 0 then True else odd (n - 1)\nodd : Int -> Bool\nodd n = if n == 0 then False else even (n - 1)'],

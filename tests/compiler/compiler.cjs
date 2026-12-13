@@ -1009,7 +1009,7 @@ test('compileBootstrapWithModules checks its typed entry without changing ordina
     const entry = `module Demo exposing (run, normal)
 run : String -> List Int
 run input = [ String.length input ]
-normal value = value
+normal value = value + 0
 `;
     const normal = await compile(entry);
     assert.match(normal.error?.message, /Export run must take and return only Int/);
@@ -2518,6 +2518,7 @@ answer = List.length (List.foldr (::) [] [1, 2, 3])
 
 test('named functions can discard multiple arguments with wildcard parameters', async () => {
     const { metadata, exports } = await instantiate(`module Demo exposing (answer)
+answer : Int -> Int -> Int -> Int
 answer _ value _ =
     let
         keep _ x _ = x
@@ -3307,10 +3308,11 @@ walk amount =
     assert.deepEqual([0, 1, 7].map(tree.exports.walk), [0, 1, 28]);
 });
 
-test('private top-level signatures check calls and prevent non-Int exports', async () => {
+test('private top-level signatures check calls and prevent custom-type exports', async () => {
     const source = `module Demo exposing (evaluate)
 type Tree = Leaf Int
 
+evaluate : Int -> Int
 evaluate amount = if positive (build amount) then 42 else 0
 
 positive : Tree -> Bool
@@ -3473,11 +3475,69 @@ answer n =
     assert.equal(exports.answer(0), 1);
 });
 
-test('inference preserves shared variables, the Int ABI and recursive defaults', async () => {
+test('inferred exports drive both host metadata and actual Wasm lanes', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { metadata, exports } = await instantiate(read('workbench/inferred-exports.txt'));
+    assert.deepEqual(metadata, [
+        { name: 'greet', parameters: ['name'], inputs: ['String'], result: 'String' },
+        { name: 'isPositive', parameters: ['x'], inputs: ['Int'], result: 'Bool' },
+        { name: 'half', parameters: ['value'], inputs: ['Float'], result: 'Float' },
+        { name: 'isEven', parameters: ['n'], inputs: ['Int'], result: 'Bool' },
+    ]);
+    assert.equal(invoke(exports, metadata[0], ['Elm 🚀']), 'Hello, Elm 🚀!');
+    assert.equal(invoke(exports, metadata[1], [-3]), false);
+    assert.equal(invoke(exports, metadata[2], [2.5]), 1.25);
+    assert.equal(invoke(exports, metadata[3], [-3]), false);
+    assert.equal(invoke(exports, metadata[3], [4]), true);
+
+    const other = await instantiate(`module Demo exposing (encode, width, empty, truth)
+import Bytes
+import Bytes.Encode as E
+encode text = E.encode (E.string text)
+width bytes = Bytes.width bytes
+empty = ()
+truth = 1 < 2`);
+    const packet = invoke(other.exports, other.metadata[0], ['🌍']);
+    assert.equal(invoke(other.exports, other.metadata[1], [packet]), 4);
+    assert.equal(other.exports.empty(), undefined);
+    assert.equal(invoke(other.exports, other.metadata[3], []), true);
+});
+
+test('rejects unresolved export parameters and unsupported inferred result types', async () => {
+    for (const body of ['answer x = x', 'answer unused = True', 'answer = [ 1 ]', 'answer = \\x -> x']) {
+        const { error, bytes } = await compile('module Demo exposing (answer)\n' + body);
+        assert.match(error?.message, /Export answer must take and return only/);
+        assert.deepEqual(bytes, []);
+    }
+});
+
+test('local lambda inference and fresh annotation variables do not specialize sibling calls', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer : Int -> Int
+answer n =
+    let
+        ident : a -> a
+        ident x = x
+        inc = \\x -> x + n
+    in
+    if ident True then inc (ident 1) else 0`);
+    assert.equal(exports.answer(41), 42);
+    const invalid = await compile(`module Demo exposing (answer)
+answer : Int
+answer =
+    let
+        bad : a -> a
+        bad x = 1
+    in
+    bad 0`);
+    assert.match(invalid.error?.message, /Expected a, got Int/);
+});
+
+test('inference preserves shared variables and checks recursive calls', async () => {
     for (const [body, message, token] of [
         ['pick test a b = if test then a else b\nanswer = pick True 42 False', 'Expected Int, got Bool', 'False'],
         ['repeat x = if True then x else [x]\nanswer = 0', 'Expected Int, got List Int', '[x]'],
-        ['through x = answer x\nanswer x = if False then through True else x', 'Expected Int, got Bool', 'True'],
+        ['through x = answer x\nanswer : Int -> Int\nanswer x = if False then through True else x', 'Expected Int, got Bool', 'True'],
         ['number : Int -> Int\nnumber x = x\nanswer = number True', 'Expected Int, got Bool', 'True'],
     ]) {
         const source = 'module Demo exposing (answer)\n' + body;
@@ -3666,7 +3726,7 @@ test('lambda diagnostics point to bad parameters and bodies', async () => {
     for (const [body, stage, message, token] of [
         ['answer = apply (\\x y -> x)', 'Compile', 'Lambda expects 1 parameter(s), got 2', '\\'],
         ['answer = apply (\\x -> True)', 'Compile', 'Expected Int, got Bool', 'True'],
-        ['answer = \\x -> x', 'Compile', 'Lambda needs an expected function type', '\\'],
+        ['answer : Int\nanswer = \\x -> x', 'Compile', 'Lambda needs an expected function type', '\\'],
         ['answer = apply (\\ -> 42)', 'Parse', 'Expected a lambda parameter'],
         ['answer = apply (\\x = 42)', 'Parse', "Expected '->' after lambda parameters"],
         ['answer = apply (\\x -> )', 'Parse', "Expected a lambda body after '->'"],
@@ -4220,6 +4280,7 @@ type Item = Item Int
 
 fromEmpty n = classify [] + n
 inspect n = classify (n + 1 :: n * 2 :: [])
+lengths : Int -> Int
 lengths n = count [n, n] + count [True]
 
 nested n =
@@ -4258,6 +4319,7 @@ answer n =
         [ ten, one ] -> ten * 10 + one
         _ -> 0
 
+singleton : Int -> Int
 singleton n =
     let
         values = Maybe.withDefault [] (Maybe.map List.singleton (Just n))
@@ -4274,8 +4336,11 @@ test('list operators call the trusted core target without changing literals or p
 type Marker = Nil | Cons Int
 cons value = value + 1
 
+infixValue : Int -> Int
 infixValue n = count (n :: [])
+prefixValue : Int -> Int
 prefixValue n = count ((::) n [])
+literal : Int -> Int
 literal n = count [n]
 marker n =
     case Cons (cons n) of
@@ -4479,7 +4544,7 @@ test('validates case exhaustiveness, layout, fields, and the Int export ABI', as
         ['answer =\n    case Add 1 of\n        Add -> 0', 'Compile', 'Add', 'needs a field pattern'],
         ['answer =\n    case NoChange of\n        NoChange delta -> 0', 'Compile', 'NoChange', 'has no field to match'],
         ['answer =\n    case 42 of\n        Add _ -> 0', 'Compile', 'Add', 'belongs to Adjustment, not Int'],
-        ['answer = Add 42', 'Compile', 'Add 42', 'Expected Int, got Adjustment'],
+        ['answer : Int\nanswer = Add 42', 'Compile', 'Add 42', 'Expected Int, got Adjustment'],
         ['answer =\n    case NoChange of\n    NoChange -> 0', 'Parse', 'NoChange', 'Indent a pattern'],
         ['answer =\n    case NoChange of\n        NoChange ->\n        42', 'Parse', '42', 'Indent the branch expression'],
         ['type Wider = WithFields Int Missing\nanswer = 0', 'Compile', 'Missing', 'Unknown type: Missing'],
@@ -4527,7 +4592,7 @@ test('uses source spans for resolution and conditional type diagnostics', async 
         ['answer =\n    if False then\n        42\n    else\n        {- 😀 -} (missing 1)', 'missing', 'Unknown name: missing'],
         ['answer = if 1 + 2 then 42 else 0', '1 + 2', 'Expected Bool, got Int'],
         ['answer = if True then 42 else False', 'False', 'Expected Int, got Bool'],
-        ['answer = (1 < 2)', '(1 < 2)', 'Expected Int, got Bool'],
+        ['answer : Int\nanswer = (1 < 2)', '(1 < 2)', 'Expected Int, got Bool'],
         ['answer = 0\nanswer = 1', 'answer', 'Duplicate definition'],
     ]) {
         const source = header + body;
@@ -4661,7 +4726,7 @@ test('rejects arity errors, underconstrained recursion, and out-of-scope local c
     const header = 'module Demo exposing (..)\n';
     for (const [body, startOf, token, message] of [
         ['answer = let helper a b = a + b in helper 1 2 3', 'helper 1', 'helper', 'expects 2 argument(s), got 3'],
-        ['answer = let helper a = a + 0 in helper', 'let helper a = a + 0 in helper', 'let helper a = a + 0 in helper', 'Expected Int, got (Int -> Int)'],
+        ['answer : Int\nanswer = let helper a = a + 0 in helper', 'let helper a = a + 0 in helper', 'let helper a = a + 0 in helper', 'Expected Int, got (Int -> Int)'],
         ['answer = let helper a = helper a in 0', 'helper a in', 'helper', 'Recursive local function needs a type annotation'],
         ['first = let helper a = a in helper 1\nanswer = helper 2', 'helper 2', 'helper', 'Unknown name: helper'],
         ['answer base = let helper base = base in helper 1', 'base = base', 'base', 'Local parameter shadows'],

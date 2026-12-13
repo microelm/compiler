@@ -5,7 +5,7 @@ status: reference
 
 # MicroElm host ABI v1
 
-A library is a standalone WebAssembly module. It needs no imports, scheduler, JavaScript runtime, metadata file or Elm ports. Use explicit Elm signatures for non-`Int` exports. Type aliases are resolved before lowering. This contract is separate from the [[self-hosting#Bootstrap transport proof|compiler bootstrap mailbox]].
+A library is a standalone WebAssembly module. It needs no imports, scheduler, JavaScript runtime, metadata file or Elm ports. The compiler uses inferred or declared function types to select the Wasm lanes. For example, `greet name = "Hello " ++ name` infers `String -> String`. If a function is polymorphic, give the export a concrete signature or expose a concrete wrapper instead. Type aliases are resolved before lowering. This contract is separate from the [[self-hosting#Bootstrap transport proof|compiler bootstrap mailbox]].
 
 | Elm | Wasm parameters or results | Contract |
 | --- | --- | --- |

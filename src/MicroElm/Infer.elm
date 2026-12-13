@@ -699,18 +699,37 @@ inferLet env bindings body =
             List.concatMap (\binding -> List.map (\name -> ( name.text, binding )) (Bindings.bindingNames binding)) bindings
                 |> Dict.fromList
 
+        bind : Binding -> Environment -> Infer Environment
+        bind binding scope =
+            if List.isEmpty binding.params then
+                inferValueBinding Nothing binding scope
+
+            else
+                let
+                    name =
+                        binding.name.text
+
+                    check params result =
+                        let
+                            kind =
+                                Function params result
+
+                            nested =
+                                Dict.insert name kind scope.locals
+                        in
+                        inferAs { scope | locals = Dict.union (parameterBindings binding.params params) nested } result binding.value
+                            |> after (succeed { scope | locals = nested })
+                in
+                collect (always fresh) binding.params
+                    |> andThen (\params -> fresh |> andThen (check params))
     in
-    if List.all (.params >> List.isEmpty) bindings then
-        case Bindings.order byName bindings of
-            Ok ordered ->
-                List.foldl (\binding -> andThen (inferValueBinding Nothing binding)) (succeed env) ordered
-                    |> andThen (\scope -> infer scope body)
+    case Bindings.order byName bindings of
+        Ok ordered ->
+            List.foldl (\binding -> andThen (bind binding)) (succeed env) ordered
+                |> andThen (\scope -> infer scope body)
 
-            Err _ ->
-                fail
-
-    else
-        fail
+        Err _ ->
+            fail
 
 
 inferValueBinding : Maybe Signature -> Binding -> Environment -> Infer Environment
