@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, formatInt, initializeArray, initializeArrayFromList, int, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -1986,6 +1986,125 @@ stringCons allocatorIndex =
                , LocalGet tail, int 8, I64Mul, I32WrapI64, MemoryCopy 0 0
                , LocalGet output
                ]
+    }
+
+
+{-| Exponentiation by squaring. The caller puts the unsigned exponent in
+slot 1, the base in slot 0 and the multiplicative identity in slot 2.
+-}
+powerLoop : (Int -> List Instruction) -> List Instruction
+powerLoop multiply =
+    [ Block Type.EmptyBlock
+        [ Loop Type.EmptyBlock
+            ([ LocalGet 1, I64Eqz, BrIf 1
+             , LocalGet 1, int 1, I64And, I32WrapI64, If Type.EmptyBlock (multiply 2) []
+             ]
+                ++ multiply 0
+                ++ [ LocalGet 1, int 1, I64ShrU, LocalSet 1, Br 0 ]
+            )
+        ]
+    , LocalGet 2
+    ]
+
+
+intPower : { locals : Int, body : List Instruction }
+intPower =
+    { locals = 1
+    , body =
+        -- Negative powers outside +/-1 have no integral result. As with
+        -- integer division, truncate fractions and return zero on division by zero.
+        [ LocalGet 1, int 0, I64LtS
+        , If Type.EmptyBlock
+            [ LocalGet 0, int 1, I64Add, int 2, I64GtU, If Type.EmptyBlock [ int 0, Return ] [] ]
+            []
+        , int 1, LocalSet 2
+        ]
+            ++ powerLoop (\i -> [ LocalGet i, LocalGet 0, I64Mul, LocalSet i ])
+    }
+
+
+{-| Use squaring for exactly representable integral powers below 2^53. Otherwise evaluate exp(y * ln x)
+with the existing log helper. All parameters and results use i64 lanes.
+-}
+floatPower : Int -> { locals : Int, body : List Instruction }
+floatPower logKey =
+    let
+        f64 hi lo =
+            F64Const { high = hi, low = lo }
+
+        one =
+            f64 0x3FF00000 0
+
+        zero =
+            f64 0 0
+
+        infinity =
+            f64 0x7FF00000 0
+
+        get i =
+            [ LocalGet i, F64ReinterpretI64 ]
+
+        set i =
+            [ I64ReinterpretF64, LocalSet i ]
+
+        finish =
+            [ I64ReinterpretF64, Return ]
+
+        early value =
+            If Type.EmptyBlock (value ++ finish) []
+
+        integral =
+            get 1
+                ++ [ zero, F64Lt, If Type.EmptyBlock ([ one ] ++ get 0 ++ [ F64Div ] ++ set 0) [] ]
+                ++ get 1
+                ++ [ F64Abs, I64TruncF64S, LocalSet 1, one ]
+                ++ set 2
+                ++ powerLoop (\i -> get i ++ get 0 ++ [ F64Mul ] ++ set i)
+                ++ [ Return ]
+
+        -- Reduce t = y * ln x to r = t - k * ln 2, |r| <= ln 2 / 2.
+        -- Split ln 2 to retain low bits during cancellation. Round k to nearest.
+        exponential =
+            [ LocalGet 0, Call logKey, F64ReinterpretI64 ]
+                ++ get 1
+                ++ [ F64Mul ]
+                ++ set 2
+                ++ get 2
+                ++ [ f64 0x40880000 0, F64Gt, early [ infinity ] ]
+                ++ get 2
+                ++ [ f64 0xC0880000 0, F64Lt, early [ zero ] ]
+                ++ get 2
+                ++ get 2
+                ++ [ F64Ne, early (get 2) ]
+                ++ get 2
+                ++ [ f64 0x3FF71547 0x652B82FE, F64Mul, F64Nearest, I64TruncF64S, LocalSet 3 ]
+                ++ get 2
+                ++ [ LocalGet 3, F64ConvertI64S, f64 0x3FE62E42 0, F64Mul, F64Sub
+                   , LocalGet 3, F64ConvertI64S, f64 0x3E9FDF47 0x3DE6AF28, F64Mul, F64Sub
+                   ]
+                ++ set 2
+                ++ [ one ]
+                ++ List.concatMap (\n -> get 2 ++ [ F64Mul, int n, F64ConvertI64S, F64Div, one, F64Add ]) (List.reverse (List.range 1 14))
+                -- Scale in two normal factors, even for subnormal results.
+                ++ [ LocalGet 3, int 1, I64ShrS, LocalTee 4, int 1023, I64Add, int 52, I64Shl, F64ReinterpretI64, F64Mul
+                   , LocalGet 3, LocalGet 4, I64Sub, int 1023, I64Add, int 52, I64Shl, F64ReinterpretI64, F64Mul
+                   , I64ReinterpretF64
+                   ]
+    in
+    { locals = 3
+    , body =
+        get 1
+            ++ [ zero, F64Eq, early [ one ] ]
+            ++ get 1 ++ get 1 ++ [ F64Ne, early (get 1) ]
+            ++ get 1 ++ get 1 ++ [ F64Trunc, F64Eq ]
+            ++ get 1 ++ [ F64Abs, f64 0x43400000 0, F64Lt, I32And, If Type.EmptyBlock integral [] ]
+            -- Non-integral powers of negative finite bases are NaN. Infinite
+            -- exponents and even integers beyond 2^53 use the magnitude.
+            ++ get 1 ++ [ F64Abs, f64 0x43400000 0, F64Ge ]
+            ++ get 0 ++ [ F64Abs, infinity, F64Eq, I32Or ]
+            ++ get 0 ++ [ zero, F64Eq, I32Or, If Type.EmptyBlock (get 0 ++ [ F64Abs ] ++ set 0) [] ]
+            ++ get 1 ++ [ f64 0x3FE00000 0, F64Eq, early (get 0 ++ [ F64Sqrt ]) ]
+            ++ exponential
     }
 
 

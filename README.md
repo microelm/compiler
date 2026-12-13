@@ -60,6 +60,8 @@ Pass `.field` and record alias constructors directly as callbacks. The callback 
 
 Concrete `Float` operands support `+`, `-`, `*`, `/` and direct equality and ordering operators using WebAssembly f64 instructions. Integer literals can take a Float context, but typed Int values require `toFloat`. For example, `area : Float -> Float -> Float` can use `area width height = width * height`. Decimal and scientific literals such as `0.1`, `-1.25e+2` and `2E-3` are `Float` values. [MicroElm.Decimal](src/MicroElm/Decimal.elm) rounds them directly to binary64 (nearest, ties to even) at compile time. No host parser or runtime conversion is required. Polymorphic `number` and Float comparison through generic `comparable` functions remain unsupported.
 
+Unary minus works on variables, fields and grouped expressions. The `^` operator associates to the right. Integer powers use squaring with wrapping i64 multiplication. Unlike stock Elm's JavaScript backend, an `Int` cannot retain fractional or infinite results: negative exponents return zero except for bases `1` and `-1`. Use a `Float` signature for reciprocals. Float powers use squaring, native square root for exponent `0.5`, and an import-free logarithm and exponential approximation for general fractional powers. Results can differ from host math libraries in the last digits.
+
 ## Self-hosting
 
 The [self-hosting inventory](docs/self-hosting.md) describes the source closure, private compiler mailbox and two-generation check. Self-hosting verifies the compiler's own dependency graph, not compatibility with every Elm package. For example, `elm/parser` 1.1.0 uses `Elm.Kernel.Parser` and custom operators; it is not a pure Elm dependency and is not included in the passing corpus.

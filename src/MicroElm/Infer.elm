@@ -480,6 +480,9 @@ infer env expr =
                         Multiply ->
                             Just Integer
 
+                        Power ->
+                            Just Integer
+
                         Divide ->
                             Just Integer
 
@@ -497,7 +500,7 @@ infer env expr =
                                 |> after (inferAs env target right)
                                 |> after (succeed target)
                     in
-                    if List.member operator [ Add, Subtract, Multiply ] then
+                    if List.member operator [ Add, Subtract, Multiply, Power ] then
                         \state ->
                             case operands Integer state of
                                 Nothing ->
@@ -887,7 +890,7 @@ inferAs env expected expr =
                 inferAs env Floating value state
 
             ( Floating, Binary operator left right ) ->
-                if List.member operator [ Add, Subtract, Multiply ] then
+                if List.member operator [ Add, Subtract, Multiply, Power ] then
                     (inferAs env Floating left |> after (inferAs env Floating right)) state
 
                 else

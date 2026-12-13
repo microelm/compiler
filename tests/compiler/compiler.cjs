@@ -2715,6 +2715,39 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('powers associate to the right, bind above products, and run without math imports', async () => {
+    const { exports } = await instantiate(`module Demo exposing (nested, signed, product, intPower, power, root)
+nested = 2 ^ 3 ^ 2
+signed = -2 ^ 2
+product = 3 * 2 ^ 3
+intPower : Int -> Int -> Int
+intPower n e = n ^ e
+power : Float -> Float -> Float
+power n e = n ^ e
+root : Float -> Float
+root n = n ^ 0.5
+`);
+    assert.equal(exports.nested(), 512);
+    assert.equal(exports.signed(), 4);
+    assert.equal(exports.product(), 24);
+    assert.equal(exports.intPower(0, 0), 1);
+    assert.equal(exports.intPower(-2, 5), -32);
+    assert.equal(exports.intPower(2, 31), -2147483648);
+    assert.equal(exports.intPower(-1, -3), -1);
+    assert.equal(exports.intPower(2, -1), 0);
+    assert.equal(exports.root(9), 3);
+    for (const x of [-Infinity, -3, -1, -0, 0, 0.25, 1, 2, 8, 10, Infinity, NaN]) {
+        for (const y of [-Infinity, -3, -0.5, 0, 0.5, 1.25, 2, 3, Infinity, NaN]) {
+            const actual = exports.power(x, y);
+            const expected = x ** y;
+            assert.ok(Object.is(actual, expected) || Math.abs(actual - expected) < 1e-13 * Math.abs(expected), `${x} ^ ${y}: ${actual}`);
+        }
+    }
+    assert.equal(exports.power(2, -1074), Number.MIN_VALUE);
+    const bad = await compile('module Demo exposing (bad)\nbad : Int -> Float -> Float\nbad x y = x ^ y');
+    assert.match(bad.error.message, /Expected Float, got Int/);
+});
+
 test('unary minus handles variables, fields, grouped expressions and signed zero', async () => {
     const { exports } = await instantiate(`module Demo exposing (flip, field, difference, argument)
 flip : Float -> Float

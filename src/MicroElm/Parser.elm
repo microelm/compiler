@@ -151,6 +151,7 @@ type Operator
     = Add
     | Subtract
     | Multiply
+    | Power
     | Divide
     | FloatDivide
     | Append
@@ -241,7 +242,8 @@ AppendOrCons  <- Sum (ConsOp Gap (AppendOrCons / {expectedListExpr}) {exprCons} 
 ConsOp        <- H '::' / Gap &{pipeIndent} '::'
 AppendOp      <- H '++' / Gap &{pipeIndent} '++'
 Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
-Product       <- Composition (H ('*' H (Composition / {expectedOperand}) {multiply} / '//' H (Composition / {expectedOperand}) {divide} / '/' ![=/] H (Composition / {expectedOperand}) {floatDivide}))*
+Product       <- Power (H ('*' H (Power / {expectedOperand}) {multiply} / '//' H (Power / {expectedOperand}) {divide} / '/' ![=/] H (Power / {expectedOperand}) {floatDivide}))*
+Power         <- Composition (H '^' H (Power / {expectedOperand}) {power})?
 Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOperand}) {composeBackward})+)?
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
@@ -1553,6 +1555,9 @@ action source lines event value offset state =
 
                 [] ->
                     Err "Missing negated expression"
+
+        "power" ->
+            binary Power state
 
         "multiply" ->
             binary Multiply state

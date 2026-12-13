@@ -819,7 +819,7 @@ readBasics source =
                     )
     in
     if String.startsWith "module Basics exposing" header then
-        traverse check [ ( "//", [ "left", "7" ], "idiv" ), ( "/", [ "left", "7" ], "fdiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
+        traverse check [ ( "^", [ "right", "8" ], "pow" ), ( "//", [ "left", "7" ], "idiv" ), ( "/", [ "left", "7" ], "fdiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
             |> Result.andThen (traverse checkKernel)
             |> Result.andThen
                 (\_ ->
@@ -6041,16 +6041,22 @@ lowerBinary expected functions scope span operator left right =
                 (lowerAs Floating functions scope left)
                 (lowerAs Floating functions scope right)
 
-        arithmetic : Instruction -> Instruction -> Result Error Typed
-        arithmetic intOp floatOp =
+        numeric : (Kind -> Typed -> Typed -> Typed) -> Result Error Typed
+        numeric operation =
+            let
+                operands kind =
+                    Result.map2 (operation kind)
+                        (lowerAs kind functions scope left)
+                        (lowerAs kind functions scope right)
+            in
             if expected == Floating then
-                floating Floating floatOp
+                operands Floating
 
             else
-                case Result.map2 (combine Integer (\a b -> a ++ b ++ [ intOp ])) (lowerAs Integer functions scope left) (lowerAs Integer functions scope right) of
+                case operands Integer of
                     Err original ->
                         if expected == Unresolved then
-                            floating Floating floatOp
+                            operands Floating
                                 |> Result.mapError (always original)
 
                         else
@@ -6058,6 +6064,40 @@ lowerBinary expected functions scope span operator left right =
 
                     result ->
                         result
+
+        arithmetic : Instruction -> Instruction -> Result Error Typed
+        arithmetic intOp floatOp =
+            numeric
+                (\kind ->
+                    if kind == Floating then
+                        floatOperation Floating floatOp
+
+                    else
+                        combine Integer (\a b -> a ++ b ++ [ intOp ])
+                )
+
+        power : Kind -> Typed -> Typed -> Typed
+        power kind a b =
+            let
+                logKey =
+                    runtimeHelperKey scope.dataContext 14
+
+                index =
+                    runtimeHelperKey scope.dataContext (if kind == Floating then 78 else 77)
+
+                helpers =
+                    if kind == Floating then
+                        [ runtimeFunction index 2 Floating (CustomRuntime.floatPower logKey)
+                        , runtimeFunction logKey 1 Floating CustomRuntime.naturalLog
+                        ]
+
+                    else
+                        [ runtimeFunction index 2 Integer CustomRuntime.intPower ]
+
+                value =
+                    combine kind (\x y -> x ++ y ++ [ Wasm.Call index ]) a b
+            in
+            { value | lifted = helpers ++ value.lifted }
 
         compareBy : Bool -> Instruction -> Instruction -> Result Error Typed
         compareBy equality instruction floatOp =
@@ -6234,6 +6274,9 @@ lowerBinary expected functions scope span operator left right =
 
         Multiply ->
             arithmetic Wasm.I64Mul Wasm.F64Mul
+
+        Power ->
+            fromBasics "^" (\_ -> numeric power)
 
         Divide ->
             fromBasics "//" divide
