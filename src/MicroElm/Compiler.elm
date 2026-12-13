@@ -209,6 +209,7 @@ compileFor profile core applicationModules source =
                         , upper = stringNeeds [ "toUpper" ]
                         , toInt = stringNeeds [ "toInt" ]
                         , toFloat = stringNeeds [ "toFloat" ]
+                        , fromFloat = stringNeeds [ "fromFloat" ]
                         , repeat = stringNeeds [ "repeat", "pad", "padLeft", "padRight" ]
                         }
 
@@ -644,7 +645,7 @@ referencesCoreValues moduleName names source =
     List.any needs names
 
 
-readString : { lists : Bool, uncons : Bool, toInt : Bool, toFloat : Bool, repeat : Bool, lower : Bool, upper : Bool } -> String -> Result { message : String } PreludeData
+readString : { lists : Bool, uncons : Bool, toInt : Bool, toFloat : Bool, fromFloat : Bool, repeat : Bool, lower : Bool, upper : Bool } -> String -> Result { message : String } PreludeData
 readString needs source =
     let
         header =
@@ -674,7 +675,6 @@ readString needs source =
 
         natives =
             [ ( "fromInt", "Int -> String", "value" )
-            , ( "fromFloat", "Float -> String", "value" )
             , ( "append", "String -> String -> String", "leftText rightText" )
             , ( "slice", "Int -> Int -> String -> String", "start end text" )
             , ( "startsWith", "String -> String -> Bool", "prefix text" )
@@ -707,6 +707,12 @@ readString needs source =
                    )
                 ++ (if needs.lists then
                         stringListKernels
+
+                    else
+                        []
+                   )
+                ++ (if needs.fromFloat then
+                        [ ( "fromFloat", "Float -> String", "value" ) ]
 
                     else
                         []

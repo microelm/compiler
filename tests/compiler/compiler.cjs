@@ -2214,6 +2214,17 @@ answer = String.any check "1x1" && not (String.all check "0x0")`);
     assert.equal(short.exports.answer(), 1);
 });
 
+test('Float text kernels link only when referenced and validate the pinned bindings', async () => {
+    const changed = coreData.map(m => m.name !== 'String' ? m : { ...m, source: m.source
+        .replace('fromFloat =\n  Elm.Kernel.String.fromNumber', 'fromFloat =\n  Elm.Kernel.String.changed')
+        .replace('Elm.Kernel.String.toFloat', 'Elm.Kernel.String.changed') });
+    const build = expr => compile('module Demo exposing (run)\nrun = ' + expr, listCore, preludeCore, changed);
+    assert.equal((await build('String.fromInt 42')).error, null);
+    for (const [name, expr] of [['fromFloat', 'String.fromFloat 42'], ['toFloat', 'String.toFloat "42"']]) {
+        assert.equal((await build(expr)).error?.message, `String.elm: Expected the upstream String kernel binding for ${name}`);
+    }
+});
+
 test('String.fromFloat emits shortest round-trip text with stock notation thresholds', async () => {
     const { invoke } = await import('../../src/script/playground/host.js');
     const { exports, metadata } = await instantiate(`module Demo exposing (format, parse)
