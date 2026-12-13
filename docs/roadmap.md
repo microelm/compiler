@@ -7,12 +7,12 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Current focus: 1. Compatibility inventory.** The first [[compatibility|executable scorecard]] is available. Next, expand the numeric cases before implementing decimal literals and arithmetic. The scorecard measures individual programs; the milestones below describe the larger outcomes.
+**Current focus: 2. Numbers.** The [[compatibility|executable scorecard]] tracks numeric examples and includes an [[compatibility#Pure core inventory|inventory of all 11 pure core modules]]. Start with concrete Float arithmetic, then address literals, comparisons and polymorphic code. The scorecard measures individual programs; the milestones below describe the larger outcomes.
 
 | Milestone | State | Completion criteria |
 | --- | --- | --- |
-| 1. Compatibility inventory | In progress | Track representative language cases, inventory the public pure APIs of pinned `elm/core` by module, and distinguish untested APIs from known gaps. |
-| 2. Numbers | Next | Decimal and exponent literals, negation, arithmetic, powers, equality, ordering and `number` work for both concrete and polymorphic code. Check precision and boundary cases against stock Elm. |
+| 1. Compatibility inventory | Complete | Track representative language cases, inventory the public pure APIs of pinned `elm/core` by module, and distinguish untested APIs from known gaps. |
+| 2. Numbers | In progress | Decimal and exponent literals, negation, arithmetic, powers, equality, ordering and `number` work for both concrete and polymorphic code. Check precision and boundary cases against stock Elm. |
 | 3. Type inference | Planned | Infer concrete exports before ABI selection. Generalize local functions and lambdas, check polymorphic annotations, and infer mutually recursive groups. Reject ill-typed and ambiguous uses. |
 | 4. Structural polymorphism | Planned | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
 | 5. Syntax and application | Planned | Handle remaining operator values, multiline expressions, ignored bindings, function-valued definitions and package fixities. Check invalid layouts as well as valid ones. |
