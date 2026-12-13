@@ -60,8 +60,8 @@ function inventory(results) {
             else if (results.get(key)) gaps++;
             else passed++;
         }
-        const names = untested.join(', ').replaceAll('|', '\\|');
-        rows.push(`| [${name}](https://github.com/elm/core/blob/1.0.5/src/${name}.elm) | ${passed} | ${gaps} | ${untested.length}: ${names} |`);
+        const names = untested.length ? untested.length + ': ' + untested.join(', ').replaceAll('|', '\\|') : '0';
+        rows.push(`| [${name}](https://github.com/elm/core/blob/1.0.5/src/${name}.elm) | ${passed} | ${gaps} | ${names} |`);
     }
     if (remaining.size) throw new Error('Unmatched core probes: ' + [...remaining].join(', '));
     return rows.join('\n');

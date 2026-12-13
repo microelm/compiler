@@ -1649,6 +1649,24 @@ answer n =
     assert.deepEqual([-1, 33].map(exports.answer), [41, 42]);
 });
 
+test('Result equality closes absent payloads but still checks both inhabited branches', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(`module Demo exposing (ok, err, mixed)
+ok n = Result.andThen Ok (Ok n) == Ok 42
+err text = Result.mapError String.length (Err text) == Err 3
+mixed n =
+    let
+        result = if n > 0 then Ok n else Err "zero"
+    in
+    result == Err ("ze" ++ "ro")
+`);
+    assert.equal(invoke(exports, metadata[1], ['abc']), true);
+    assert.equal(invoke(exports, metadata[1], ['xy']), false);
+    assert.deepEqual([exports.ok(42), exports.ok(41), exports.mixed(0), exports.mixed(1)], [1, 0, 1, 0]);
+    const invalid = await compile('module Demo exposing (answer)\\nanswer = Ok 42 == Ok "42"');
+    assert.ok(invalid.error);
+});
+
 test('upstream Maybe.map5 and Result.map5 propagate absence and the first error', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 add a b c d e = a + b + c + d + e

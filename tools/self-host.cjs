@@ -51,6 +51,8 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'result equality', entry: `module Demo exposing (answer)
+answer n = if Result.andThen Ok (Ok n) == Ok 42 && Char.isAlphaNum 'A' then 1 else 0`, libs: [], input: [42, 0], expected: [1, 0] },
     { name: 'list reductions', entry: `module Demo exposing (answer)
 answer n =
     List.map3 (\\a b c -> a + b + c) [ n, 2 ] [ 1, 3 ] [ 1, 4 ]

@@ -753,7 +753,7 @@ readChar withToLower source =
             stockHeader source
 
         pure =
-            [ "isDigit", "isHexDigit", "isLower" ]
+            [ "isAlpha", "isAlphaNum", "isDigit", "isHexDigit", "isLower", "isOctDigit", "isUpper" ]
 
         natives =
             [ ( "toCode", "Char -> Int" )
@@ -3906,7 +3906,9 @@ lowerPartial expected functions scope name args target remaining =
                     generatedCallback scope key kind arity (target.environment ++ List.map .code values ++ (if List.isEmpty witness.code then [] else [ witness.code ]))
                         { kind = target.kind, code = code, localLimit = arity, lifted = [] }
             in
-            if Kind.isResolved kind then
+            -- Constructor callbacks may leave an unused result parameter
+            -- open (e.g. the error type of Ok in Result.andThen Ok).
+            if Kind.isResolved kind || (Dict.member name.text scope.dataContext.constructors && List.all (Kind.instantiate substitutions >> Kind.isResolved) remaining) then
                 Ok
                     (linkDirectHelper scope.dataContext target
                         { closure
@@ -5344,7 +5346,7 @@ functionValue expected scope name index params result captures =
         substitutions =
             Kind.constrain template expected Dict.empty
                 |> Maybe.withDefault Dict.empty
-                |> Dict.map (\_ -> closeCallbackKind)
+                |> Dict.map (\_ -> defaultUnresolved)
                 |> (\solved -> List.foldl defaultNumber solved (Set.toList (Kind.parameters template)))
 
         kind =
@@ -5403,23 +5405,23 @@ functionValue expected scope name index params result captures =
         Err (at name.span ("A callback needs a concrete signature" ++ (if name.text == "$lambda" then "" else ": " ++ name.text)))
 
 
-closeCallbackKind : Kind -> Kind
-closeCallbackKind kind =
+defaultUnresolved : Kind -> Kind
+defaultUnresolved kind =
     case kind of
         Unresolved ->
             Integer
 
         Custom owner parameters ->
-            Custom owner (List.map closeCallbackKind parameters)
+            Custom owner (List.map defaultUnresolved parameters)
 
         Record fields ->
-            Record (Dict.map (\_ -> closeCallbackKind) fields)
+            Record (Dict.map (\_ -> defaultUnresolved) fields)
 
         OpenRecord row fields ->
-            OpenRecord row (Dict.map (\_ -> closeCallbackKind) fields)
+            OpenRecord row (Dict.map (\_ -> defaultUnresolved) fields)
 
         Function params result ->
-            Function (List.map closeCallbackKind params) (closeCallbackKind result)
+            Function (List.map defaultUnresolved params) (defaultUnresolved result)
 
         _ ->
             kind
@@ -6347,7 +6349,10 @@ lowerStructuralEquality scope span instruction left right =
             , lifted = left.lifted ++ right.lifted ++ graph.lifted
             }
     in
-    equalityPlan scope span site 0 [ Wasm.LocalGet slot ] [ Wasm.LocalGet (slot + 1) ] left.kind { entries = [], lifted = [] }
+    -- lowerAs has merged both operand types on the right. Any holes
+    -- remaining in that type are unconstrained on both sides, as with
+    -- the absent Err payload in Ok 1 == Ok 1. Rigid types stay rigid.
+    equalityPlan scope span site 0 [ Wasm.LocalGet slot ] [ Wasm.LocalGet (slot + 1) ] (defaultUnresolved right.kind) { entries = [], lifted = [] }
         |> Result.map finish
 
 

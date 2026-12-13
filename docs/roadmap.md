@@ -7,7 +7,9 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Current focus: 6. Pure core APIs.** Expand execution coverage for numeric conversions, string parsing and list operations in the [[compatibility#Pure core inventory|core inventory]].
+**Current focus: 6. Pure core APIs.** The [[compatibility#Pure core inventory|core inventory]] now has a stock Elm execution probe for each of the 236 public values and operators. Each probe checks one use, not every type, input or combination. For example, the `never` probe checks passing it as a callback on an `Ok` value; there is no `Never` input to supply.
+
+The initial gaps in `round`, `truncate`, `String.toInt` and `List.sum` are resolved. Try [[index#Parse and total signed integers|parsing a list of signed integers]]. Next are the remaining string operations and conversions, character casing, trigonometry, polar coordinates and `never`. Package execution remains a separate check.
 
 Arithmetic continuations, ignored bindings, built-in operator values and concrete [[index#Call an operator as a function|function-valued exports]] now work. Both unchanged Elm modules from `elm/parser` 1.1.0 parse. The compiler recognizes the package's two fixities, not arbitrary infix declarations. Running the package still requires native implementations of its kernel operations.
 

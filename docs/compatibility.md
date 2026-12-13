@@ -15,7 +15,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | 3. Type inference | 8 / 8 |
 | 4. Structural polymorphism | 11 / 11 |
 | 5. Syntax and application | 11 / 11 |
-| 6. Pure core APIs | 199 / 236 |
+| 6. Pure core APIs | 210 / 236 |
 
 ## 2. Numbers
 
@@ -170,11 +170,11 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | Bitwise.shiftRightBy | Pass |
 | Bitwise.shiftRightZfBy | Pass |
 | Char.isDigit | Pass |
-| Char.isUpper | Gap: run: Unknown or unexposed name: Char.isUpper |
+| Char.isUpper | Pass |
 | Char.isLower | Pass |
-| Char.isAlpha | Gap: run: Unknown or unexposed name: Char.isAlpha |
-| Char.isAlphaNum | Gap: run: Unknown or unexposed name: Char.isAlphaNum |
-| Char.isOctDigit | Gap: run: Unknown or unexposed name: Char.isOctDigit |
+| Char.isAlpha | Pass |
+| Char.isAlphaNum | Pass |
+| Char.isOctDigit | Pass |
 | Char.isHexDigit | Pass |
 | Char.toUpper | Gap: run: Unknown or unexposed name: Char.toUpper |
 | Char.toLower | Pass |
@@ -293,15 +293,15 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | Maybe.map4 | Pass |
 | Maybe.map5 | Pass |
 | Result.withDefault | Pass |
-| Result.map | Gap: run: Unsupported equality for ? |
-| Result.map2 | Gap: run: Unsupported equality for ? |
-| Result.map3 | Gap: run: Unsupported equality for ? |
-| Result.map4 | Gap: run: Unsupported equality for ? |
-| Result.map5 | Gap: run: Unsupported equality for ? |
-| Result.andThen | Gap: run: Partial application needs a known remaining function type: Ok |
+| Result.map | Pass |
+| Result.map2 | Pass |
+| Result.map3 | Pass |
+| Result.map4 | Pass |
+| Result.map5 | Pass |
+| Result.andThen | Pass |
 | Result.toMaybe | Pass |
 | Result.fromMaybe | Pass |
-| Result.mapError | Gap: run: Unsupported equality for ? |
+| Result.mapError | Pass |
 | Set.member | Pass |
 | Set.empty | Pass |
 | Set.singleton | Pass |
@@ -332,14 +332,14 @@ Public values and operators from the pinned elm/core 1.0.5 exposing lists. Only 
 
 | Module | Passing | Gaps | Not probed |
 | --- | ---: | ---: | --- |
-| [Array](https://github.com/elm/core/blob/1.0.5/src/Array.elm) | 18 | 0 | 0:  |
-| [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 45 | 10 | 0:  |
-| [Bitwise](https://github.com/elm/core/blob/1.0.5/src/Bitwise.elm) | 7 | 0 | 0:  |
-| [Char](https://github.com/elm/core/blob/1.0.5/src/Char.elm) | 6 | 7 | 0:  |
-| [Dict](https://github.com/elm/core/blob/1.0.5/src/Dict.elm) | 22 | 0 | 0:  |
-| [List](https://github.com/elm/core/blob/1.0.5/src/List.elm) | 37 | 0 | 0:  |
-| [Maybe](https://github.com/elm/core/blob/1.0.5/src/Maybe.elm) | 7 | 0 | 0:  |
-| [Result](https://github.com/elm/core/blob/1.0.5/src/Result.elm) | 3 | 7 | 0:  |
-| [Set](https://github.com/elm/core/blob/1.0.5/src/Set.elm) | 17 | 0 | 0:  |
-| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 31 | 13 | 0:  |
-| [Tuple](https://github.com/elm/core/blob/1.0.5/src/Tuple.elm) | 6 | 0 | 0:  |
+| [Array](https://github.com/elm/core/blob/1.0.5/src/Array.elm) | 18 | 0 | 0 |
+| [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 45 | 10 | 0 |
+| [Bitwise](https://github.com/elm/core/blob/1.0.5/src/Bitwise.elm) | 7 | 0 | 0 |
+| [Char](https://github.com/elm/core/blob/1.0.5/src/Char.elm) | 10 | 3 | 0 |
+| [Dict](https://github.com/elm/core/blob/1.0.5/src/Dict.elm) | 22 | 0 | 0 |
+| [List](https://github.com/elm/core/blob/1.0.5/src/List.elm) | 37 | 0 | 0 |
+| [Maybe](https://github.com/elm/core/blob/1.0.5/src/Maybe.elm) | 7 | 0 | 0 |
+| [Result](https://github.com/elm/core/blob/1.0.5/src/Result.elm) | 10 | 0 | 0 |
+| [Set](https://github.com/elm/core/blob/1.0.5/src/Set.elm) | 17 | 0 | 0 |
+| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 31 | 13 | 0 |
+| [Tuple](https://github.com/elm/core/blob/1.0.5/src/Tuple.elm) | 6 | 0 | 0 |
