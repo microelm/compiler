@@ -14,6 +14,10 @@ module.exports = [
         ['Float equality', 'toFloat 1 == toFloat 1'],
         ['Numeric polymorphism', 'double 2 == 4 && floor (double (toFloat 3)) == 6', 'double : number -> number\ndouble x = x + x'],
         ['Exponentiation', '2 ^ 3 == 8'],
+        ['Power precedence', '2 * 2 ^ 3 ^ 2 == 1024 && -2 ^ 2 == 4'],
+        ['Fractional powers', '9 ^ 0.5 == 3 && 2 ^ -3.0 == 0.125'],
+        ['Polymorphic power', 'square 3 == 9 && square 1.5 == 2.25', 'square : number -> number\nsquare x = x ^ 2'],
+        ['Polymorphic comparison', 'above 1 && not (above -0.5)', 'above : number -> Bool\nabove x = 0 < x'],
         ['Unary minus', 'opposite 3 == -3', 'opposite : Int -> Int\nopposite x = -x'],
     ]],
     ['3. Type inference', [

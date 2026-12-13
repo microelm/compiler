@@ -1,0 +1,24 @@
+module Numbers exposing (squareInt, squareFloat, power, reflect)
+
+-- Try 12 and 1.5. Both exports call the same numeric function.
+square : number -> number
+square x =
+    x * x
+
+squareInt : Int -> Int
+squareInt n =
+    square n
+
+squareFloat : Float -> Float
+squareFloat x =
+    square x
+
+-- Try 9 and 0.5 for a square root, or 2 and -3 for a reciprocal.
+power : Float -> Float -> Float
+power base exponent =
+    base ^ exponent
+
+-- Reflect a coordinate about the line x = 0.5.
+reflect : Float -> Float
+reflect x =
+    -(x - 5e-1) + 0.5

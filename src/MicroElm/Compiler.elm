@@ -1749,7 +1749,7 @@ prepareFunctions dataContext start source =
         |> Result.andThen
             (\definitions ->
                 validateSignatures "signature"
-                    (\name -> Kind.isComparableName name || isOrdinaryTypeVariable name)
+                    (\name -> hasTypeWitness name || isOrdinaryTypeVariable name)
                     dataContext.types
                     (\name -> Dict.get name definitions |> Maybe.map (Tuple.second >> .params >> List.length))
                     source.signatures
@@ -2783,7 +2783,13 @@ lowerWithExpected expected functions scope expr =
             Ok (emit Floating [ Wasm.F64Const (Decimal.bits literal), Wasm.I64ReinterpretF64 ])
 
         IntLiteral number ->
-            if expected == Floating then
+            if Kind.isNumberVariable expected then
+                numberChoice scope expr.span expected
+                    [ CustomRuntime.int number ]
+                    [ CustomRuntime.int number, Wasm.F64ConvertI64S, Wasm.I64ReinterpretF64 ]
+                    |> Result.map (emit expected)
+
+            else if expected == Floating then
                 Ok (emit Floating [ CustomRuntime.int number, Wasm.F64ConvertI64S, Wasm.I64ReinterpretF64 ])
 
             else
@@ -2889,7 +2895,20 @@ lowerWithExpected expected functions scope expr =
                                 Ok { value | code = value.code ++ [ Wasm.F64ReinterpretI64, Wasm.F64Neg, Wasm.I64ReinterpretF64 ] }
 
                             _ ->
-                                Err (at operand.span ("Expected Int or Float, got " ++ Kind.text value.kind))
+                                if Kind.isNumberVariable value.kind then
+                                    numberChoice scope expr.span value.kind
+                                        [ Wasm.LocalGet scope.nextSlot, CustomRuntime.int -1, Wasm.I64Mul ]
+                                        [ Wasm.LocalGet scope.nextSlot, Wasm.F64ReinterpretI64, Wasm.F64Neg, Wasm.I64ReinterpretF64 ]
+                                        |> Result.map
+                                            (\code ->
+                                                { value
+                                                    | code = value.code ++ [ Wasm.LocalSet scope.nextSlot ] ++ code
+                                                    , localLimit = max value.localLimit (scope.nextSlot + 1)
+                                                }
+                                            )
+
+                                else
+                                    Err (at operand.span ("Expected Int or Float, got " ++ Kind.text value.kind))
                     )
 
         Binary operator left right ->
@@ -3245,7 +3264,13 @@ lowerUnfusedCall expected functions scope name args target =
                         else
                             Err original
                 in
-                check Dict.empty
+                check
+                    (if List.any Kind.isNumberName (Set.toList (Kind.parameters target.kind)) then
+                        specialize Dict.empty
+
+                     else
+                        Dict.empty
+                    )
                     |> (\checked ->
                             case checked of
                                 Ok _ ->
@@ -3314,14 +3339,19 @@ linkDirectHelper context target value =
             value
 
 
+hasTypeWitness : String -> Bool
+hasTypeWitness name =
+    Kind.isComparableName name || Kind.isNumberName name
+
+
 needsComparison : Signature -> Bool
 needsComparison signature =
-    List.any (Kind.parameters >> Set.toList >> List.any Kind.isComparableName) (signature.result :: signature.params)
+    List.any (Kind.parameters >> Set.toList >> List.any hasTypeWitness) (signature.result :: signature.params)
 
 
 comparisonNames : Set String -> List String
 comparisonNames names =
-    Set.toList names |> List.filter Kind.isComparableName
+    Set.toList names |> List.filter hasTypeWitness
 
 
 {-| Keep one hidden argument even for multiple constrained variables. Only
@@ -3354,8 +3384,20 @@ comparisonArguments scope span kinds substitutions =
                     , localLimit = slot + 1
                     , lifted = List.concatMap .lifted parts
                     }
+
+        argument key =
+            let
+                actual =
+                    Dict.get key substitutions |> Maybe.withDefault Unresolved
+            in
+            if Kind.isNumberName key && actual == Floating then
+                Ok { code = [ CustomRuntime.int 1 ], lifted = [], localLimit = 0 }
+
+            else
+                -- Int uses zero. A rigid caller forwards its own witness slot.
+                comparisonWitness scope span actual
     in
-    traverse (\key -> comparisonWitness scope span (Dict.get key substitutions |> Maybe.withDefault Unresolved)) names
+    traverse argument names
         |> Result.map pack
 
 
@@ -3656,8 +3698,11 @@ checkArgumentsWith initial specialize functions scope name params args =
                     )
 
         needsContext : ( Int, ( Kind, Expr ) ) -> Bool
-        needsContext ( _, ( _, arg ) ) =
+        needsContext ( _, ( template, arg ) ) =
             case arg.node of
+                IntLiteral _ ->
+                    List.any Kind.isNumberName (Set.toList (Kind.parameters template))
+
                 Lambda _ _ _ ->
                     True
 
@@ -6012,6 +6057,15 @@ equalityPlan scope span site depth left right kind graph =
                 unsupported
 
 
+{-| The numeric witness is 0 for Int, 1 for Float. Only constrained bodies
+need this branch; concrete expressions emit their native operations directly.
+-}
+numberChoice : Scope -> Span -> Kind -> List Instruction -> List Instruction -> Result Error (List Instruction)
+numberChoice scope span kind integers floats =
+    comparisonWitness scope span kind
+        |> Result.map (\flag -> flag.code ++ [ Wasm.I32WrapI64, Wasm.If (Type.ResultBlock Type.I64) floats integers ])
+
+
 lowerBinary : Kind -> Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed
 lowerBinary expected functions scope span operator left right =
     let
@@ -6035,35 +6089,94 @@ lowerBinary expected functions scope span operator left right =
             in
             combine kind (\a b -> a ++ [ Wasm.F64ReinterpretI64 ] ++ b ++ [ Wasm.F64ReinterpretI64, operation, pack ])
 
-        floating : Kind -> Instruction -> Result Error Typed
-        floating kind operation =
-            Result.map2 (floatOperation kind operation)
-                (lowerAs Floating functions scope left)
-                (lowerAs Floating functions scope right)
+        -- A literal on the left may have defaulted to Int. If the right
+        -- side supplies stronger numeric evidence, recheck the left with it.
+        matchingOperands : () -> Result Error ( Typed, Typed )
+        matchingOperands () =
+            lowerExpr functions scope left
+                |> Result.andThen
+                    (\a ->
+                        case lowerAs a.kind functions scope right of
+                            Ok b ->
+                                Ok ( a, b )
+
+                            Err original ->
+                                if a.kind == Integer then
+                                    lowerExpr functions scope right
+                                        |> Result.andThen
+                                            (\b ->
+                                                if b.kind == Floating || Kind.isNumberVariable b.kind then
+                                                    lowerAs b.kind functions scope left |> Result.map (\x -> ( x, b ))
+
+                                                else
+                                                    Err original
+                                            )
+                                        |> Result.mapError (always original)
+
+                                else
+                                    Err original
+                    )
+
+        -- Evaluate each operand exactly once, before selecting its representation.
+        -- Reusing the slots after both evaluations also bounds code size for nested operators.
+        dynamic : Kind -> (Kind -> Typed -> Typed -> Typed) -> Typed -> Typed -> Result Error Typed
+        dynamic result operation a b =
+            let
+                slot =
+                    scope.nextSlot
+
+                local kind index =
+                    { kind = kind, code = [ Wasm.LocalGet index ], lifted = [], localLimit = slot + 2 }
+
+                branch kind =
+                    operation kind (local kind slot) (local kind (slot + 1))
+
+                integers =
+                    branch Integer
+
+                floats =
+                    branch Floating
+            in
+            numberChoice scope span a.kind integers.code floats.code
+                |> Result.map
+                    (\choice ->
+                        { kind = result
+                        , code = a.code ++ b.code ++ [ Wasm.LocalSet (slot + 1), Wasm.LocalSet slot ] ++ choice
+                        , localLimit = max (slot + 2) (max a.localLimit b.localLimit)
+                        , lifted = a.lifted ++ b.lifted ++ integers.lifted ++ floats.lifted
+                        }
+                    )
 
         numeric : (Kind -> Typed -> Typed -> Typed) -> Result Error Typed
         numeric operation =
             let
-                operands kind =
-                    Result.map2 (operation kind)
-                        (lowerAs kind functions scope left)
-                        (lowerAs kind functions scope right)
-            in
-            if expected == Floating then
-                operands Floating
+                operands =
+                    if expected == Unresolved then
+                        matchingOperands ()
 
-            else
-                case operands Integer of
-                    Err original ->
-                        if expected == Unresolved then
-                            operands Floating
-                                |> Result.mapError (always original)
+                    else
+                        let
+                            kind =
+                                if expected == Floating || Kind.isNumberVariable expected then
+                                    expected
+
+                                else
+                                    Integer
+                        in
+                        Result.map2 Tuple.pair (lowerAs kind functions scope left) (lowerAs kind functions scope right)
+            in
+            operands
+                |> Result.andThen
+                    (\( a, b ) ->
+                        if Kind.isNumberVariable a.kind then
+                            dynamic a.kind operation a b
+
+                        else if a.kind == Integer || a.kind == Floating then
+                            Ok (operation a.kind a b)
 
                         else
-                            Err original
-
-                    result ->
-                        result
+                            Err (typeMismatch left.span Integer a.kind)
+                    )
 
         arithmetic : Instruction -> Instruction -> Result Error Typed
         arithmetic intOp floatOp =
@@ -6101,72 +6214,73 @@ lowerBinary expected functions scope span operator left right =
 
         compareBy : Bool -> Instruction -> Instruction -> Result Error Typed
         compareBy equality instruction floatOp =
-            lowerExpr functions scope left
+            matchingOperands ()
                 |> Result.andThen
-                    (\a ->
-                        case lowerAs a.kind functions scope right of
-                            Err original ->
-                                -- The left operand may have defaulted a numeric literal to Int.
-                                if a.kind == Integer then
-                                    floating Boolean floatOp
-                                        |> Result.mapError (always original)
-
-                                else
-                                    Err original
-
-                            Ok b ->
-                                if b.kind == Floating then
-                                    Ok (floatOperation Boolean floatOp a b)
-
-                                else
-                                    let
-                                        flag =
-                                            [ instruction, Wasm.I64ExtendI32U ]
-                                    in
-                                    if equality && b.kind == Rigid equalityType then
-                                        Dict.get equalitySlot scope.locals
-                                            |> Result.fromMaybe (at span "Missing equality witness")
-                                            |> Result.map
-                                                (\slot ->
-                                                    let
-                                                        pointer =
-                                                            [ Wasm.LocalGet slot.index ]
-
-                                                        invert =
-                                                            if instruction == Wasm.I64Ne then
-                                                                [ Wasm.I64Eqz, Wasm.I64ExtendI32U ]
-
-                                                            else
-                                                                []
-                                                    in
-                                                    combine Boolean
-                                                        (\first second -> pointer ++ first ++ second ++ pointer ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect 3 0 ] ++ invert)
-                                                        a
-                                                        b
-                                                )
-
-                                    else if b.kind == Integer || (equality && (b.kind == Boolean || b.kind == Unit)) then
-                                        Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
-
-                                    else if equality && not (Kind.comparable b.kind) then
-                                        lowerStructuralEquality scope left.span instruction a b
+                    (\( a, b ) ->
+                        if Kind.isNumberVariable b.kind then
+                            dynamic Boolean
+                                (\kind ->
+                                    if kind == Floating then
+                                        floatOperation Boolean floatOp
 
                                     else
-                                        comparisonWitness scope left.span b.kind
-                                            |> Result.map
-                                                (\witness ->
-                                                    let
-                                                        key =
-                                                            runtimeHelperKey scope.dataContext 5
+                                        combine Boolean (\x y -> x ++ y ++ [ instruction, Wasm.I64ExtendI32U ])
+                                )
+                                a
+                                b
 
-                                                        value =
-                                                            combine Boolean (\first second -> first ++ second ++ witness.code ++ [ Wasm.Call key, CustomRuntime.int 0 ] ++ flag) a b
-                                                    in
-                                                    { value
-                                                        | lifted =
-                                                            comparisonFunction scope.dataContext :: (value.lifted ++ witness.lifted)
-                                                    }
-                                                )
+                        else if b.kind == Floating then
+                            Ok (floatOperation Boolean floatOp a b)
+
+                        else
+                            let
+                                flag =
+                                    [ instruction, Wasm.I64ExtendI32U ]
+                            in
+                            if equality && b.kind == Rigid equalityType then
+                                Dict.get equalitySlot scope.locals
+                                    |> Result.fromMaybe (at span "Missing equality witness")
+                                    |> Result.map
+                                        (\slot ->
+                                            let
+                                                pointer =
+                                                    [ Wasm.LocalGet slot.index ]
+
+                                                invert =
+                                                    if instruction == Wasm.I64Ne then
+                                                        [ Wasm.I64Eqz, Wasm.I64ExtendI32U ]
+
+                                                    else
+                                                        []
+                                            in
+                                            combine Boolean
+                                                (\first second -> pointer ++ first ++ second ++ pointer ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect 3 0 ] ++ invert)
+                                                a
+                                                b
+                                        )
+
+                            else if b.kind == Integer || (equality && (b.kind == Boolean || b.kind == Unit)) then
+                                Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
+
+                            else if equality && not (Kind.comparable b.kind) then
+                                lowerStructuralEquality scope left.span instruction a b
+
+                            else
+                                comparisonWitness scope left.span b.kind
+                                    |> Result.map
+                                        (\witness ->
+                                            let
+                                                key =
+                                                    runtimeHelperKey scope.dataContext 5
+
+                                                value =
+                                                    combine Boolean (\first second -> first ++ second ++ witness.code ++ [ Wasm.Call key, CustomRuntime.int 0 ] ++ flag) a b
+                                            in
+                                            { value
+                                                | lifted =
+                                                    comparisonFunction scope.dataContext :: (value.lifted ++ witness.lifted)
+                                            }
+                                        )
                     )
 
         fromBasics : String -> (() -> Result Error Typed) -> Result Error Typed
@@ -6282,7 +6396,12 @@ lowerBinary expected functions scope span operator left right =
             fromBasics "//" divide
 
         FloatDivide ->
-            fromBasics "/" (\_ -> floating Floating Wasm.F64Div)
+            fromBasics "/"
+                (\_ ->
+                    Result.map2 (floatOperation Floating Wasm.F64Div)
+                        (lowerAs Floating functions scope left)
+                        (lowerAs Floating functions scope right)
+                )
 
         Append ->
             fromBasics "++" append

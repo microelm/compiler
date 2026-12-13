@@ -1,4 +1,4 @@
-module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isComparableName, isResolved, mapParameters, merge, parameters, rigidify, text)
+module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isComparableName, isNumberName, isNumberVariable, isResolved, mapParameters, merge, parameters, rigidify, text)
 
 import Dict exposing (Dict)
 import Set exposing (Set)
@@ -67,7 +67,10 @@ constrain : Kind -> Kind -> Dict String Kind -> Maybe (Dict String Kind)
 constrain template actual substitutions =
     case ( template, actual ) of
         ( Parameter parameter, _ ) ->
-            if isComparableName parameter && not (comparableWithHoles True actual) then
+            if isNumberName parameter && not (actual == Integer || actual == Floating || actual == Unresolved || isNumberVariable actual) then
+                Nothing
+
+            else if isComparableName parameter && not (comparableWithHoles True actual) then
                 Nothing
 
             else
@@ -125,6 +128,21 @@ constrainFields required provided substitutions =
         )
         (Just substitutions)
         required
+
+
+isNumberName : String -> Bool
+isNumberName =
+    String.startsWith "number"
+
+
+isNumberVariable : Kind -> Bool
+isNumberVariable kind =
+    case kind of
+        Rigid name ->
+            isNumberName name
+
+        _ ->
+            False
 
 
 isComparableName : String -> Bool

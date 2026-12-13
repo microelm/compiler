@@ -2715,6 +2715,59 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('the Numbers workbench shares a numeric definition across Int and Float exports', async () => {
+    const { exports } = await instantiate(read('workbench/numbers.txt'));
+    assert.equal(exports.squareInt(12), 144);
+    assert.equal(exports.squareFloat(1.5), 2.25);
+    assert.equal(exports.power(9, 0.5), 3);
+    assert.equal(exports.reflect(0.75), 0.25);
+});
+
+test('numeric witnesses forward through calls, callbacks, literals and independent constraints', async () => {
+    const { exports } = await instantiate(`module Demo exposing (whole, fraction, positive, callback, both, mixed, constant)
+square : number -> number
+square x = x ^ 2
+shift : number -> number
+shift x = square (-x) + 1
+above : number -> Bool
+above x = 0 < x
+add : number -> number -> number
+add x y = x + y
+pair : number -> number1 -> Bool
+pair x y = x * 2 == x + x && y + 1 > y
+whole : Int -> Int
+whole x = shift x
+fraction : Float -> Float
+fraction x = shift x
+positive : Float -> Bool
+positive x = above x
+callback : Float -> Float
+callback x = Maybe.withDefault 0.0 (Maybe.map square (Just x))
+both : Int -> Float -> Bool
+both x y = pair x y
+mixed : Float -> Float
+mixed x = add 2 x
+constant : Float
+constant = square 3
+`);
+    assert.equal(exports.whole(4), 17);
+    assert.equal(exports.fraction(1.5), 3.25);
+    assert.equal(exports.positive(0.5), 1);
+    assert.equal(exports.positive(-0.5), 0);
+    assert.equal(exports.callback(-1.5), 2.25);
+    assert.equal(exports.both(3, 0.25), 1);
+    assert.equal(exports.both(3, NaN), 0);
+    assert.equal(exports.mixed(0.5), 2.5);
+    assert.equal(exports.constant(), 9);
+    for (const body of ['square True', 'square "x"', 'square [ 1 ]']) {
+        const bad = await compile(`module Demo exposing (answer)
+square : number -> number
+square x = x * x
+answer = ${body}`);
+        assert.ok(bad.error, body);
+    }
+});
+
 test('powers associate to the right, bind above products, and run without math imports', async () => {
     const { exports } = await instantiate(`module Demo exposing (nested, signed, product, intPower, power, root)
 nested = 2 ^ 3 ^ 2
@@ -3776,7 +3829,7 @@ test('polymorphic annotations enforce variable consistency in bodies and calls',
         ['answer = 0\nwrong : a -> a\nwrong value = value + 1', 'value', 'Expected Int, got a'],
         ['answer = 0\nwrong : a -> b -> a\nwrong first second = second', 'second', 'Expected a, got b'],
         ['answer = 0\nwrong : a -> a\nwrong value = 42', '42', 'Expected a, got Int'],
-        ['answer = 0\nconstrained : number -> number\nconstrained value = value', 'number', 'Unknown type: number'],
+        ['answer = 0\nconstrained : appendable -> appendable\nconstrained value = value', 'appendable', 'Unknown type: appendable'],
     ]) {
         const { error, bytes } = await compile('module Demo exposing (answer)\n' + source);
         assert.equal(error?.stage, 'Compile', source);

@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Try numeric polymorphism
+
+Choose **Numbers: shared Int and Float arithmetic**, then compile. Both `squareInt` and `squareFloat` call the same `square : number -> number` helper. Try `12` and `1.5` to get `144` and `2.25`. The host only sees the concrete signatures. For a square root, call `power` with `9` and `0.5`.
+
 ## Pass mixed types
 
 Select **Host ABI: Bool, Float and String to Bytes** and compile it. In `pack`, check **active**, enter `21.5` for **value** and `Lab` for **name**, then click **Call**. Copy the eight hex bytes `01 00 00 ac 41 4c 61 62` into the readers:
