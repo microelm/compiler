@@ -21,6 +21,7 @@ module.exports = [
         ['Unary minus', 'opposite 3 == -3', 'opposite : Int -> Int\nopposite x = -x'],
     ]],
     ['3. Type inference', [
+        ['Curried application through a generic result', 'apply digits 4 2 == 42', 'apply : (a -> b) -> a -> b\napply f x = f x\ndigits : Int -> Int -> Int\ndigits x y = x * 10 + y'],
         ['Inferred export result', '2 > 1', '', false],
         ['Inferred Float parameter', 'half 5.0 == 2.5', 'half x = x / 2'],
         ['Inferred numeric constraint', 'square 2 == 4 && square 1.5 == 2.25', 'square x = x * x'],

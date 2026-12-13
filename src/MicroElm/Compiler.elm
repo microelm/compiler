@@ -3508,7 +3508,7 @@ runtimeHelperKey context helper =
 
 generatedKey : Int -> Int -> Int
 generatedKey slot family =
-    -(7 * slot + family)
+    -(8 * slot + family)
 
 
 emitCall : Int -> Kind -> List Instruction -> List Instruction -> List Typed -> Typed
@@ -3583,6 +3583,14 @@ lowerUnfusedCall expected functions scope name args target =
                     specialize solutions =
                         Kind.constrain target.kind resultContext solutions |> Maybe.withDefault solutions
 
+                    callback kind =
+                        case kind of
+                            Function [ _ ] _ ->
+                                True
+
+                            _ ->
+                                False
+
                     check : Dict String Kind -> Result Error ( Dict String Kind, List Typed )
                     check initial =
                         checkArgumentsWith initial specialize functions scope name target.params applied
@@ -3601,7 +3609,8 @@ lowerUnfusedCall expected functions scope name args target =
                 in
                 check
                     (if List.any Kind.isNumberName (Set.toList (Kind.parameters target.kind))
-                        || (Dict.member name.text scope.dataContext.constructors && List.member Floating (Dict.values (specialize Dict.empty))) then
+                        || (Dict.member name.text scope.dataContext.constructors && List.member Floating (Dict.values (specialize Dict.empty)))
+                        || List.any callback (Dict.values (specialize Dict.empty)) then
                         specialize Dict.empty
 
                      else
@@ -3648,13 +3657,16 @@ lowerUnfusedCall expected functions scope name args target =
             invoke False expected args
 
         else
-            case target.kind of
-                Function _ _ ->
-                    invoke True Unresolved (List.take arity args)
-                        |> Result.andThen (applyReturned expected functions scope name (List.drop arity args))
+            let
+                continue closure =
+                    case closure.kind of
+                        Function _ _ ->
+                            applyReturned expected functions scope name (List.drop arity args) closure
 
-                _ ->
-                    Err (arityError name arity count)
+                        _ ->
+                            Err (arityError name arity count)
+            in
+            invoke True Unresolved (List.take arity args) |> Result.andThen continue
 
 
 linkDirectHelper : DataContext -> CallTarget -> Typed -> Typed
@@ -4028,6 +4040,66 @@ lowerPartial expected functions scope name args target remaining =
             )
 
 
+{-| A combinator taking (a -> b) invokes a unary closure even when b
+is another function. Keep normal multi-argument calls flat, but at this
+boundary capture the original closure once, then one argument per step.
+The adapter code depends only on arity and the number of saved arguments.
+-}
+adaptCallback : Scope -> Kind -> Typed -> Typed
+adaptCallback scope expected value =
+    case ( expected, value.kind ) of
+        ( Function [ _ ] _, Function ((first :: second :: rest) as inputs) result ) ->
+            let
+                arity =
+                    List.length inputs
+
+                field i =
+                    Wasm.LocalGet 0 :: CustomRuntime.loadField i
+
+                step index param remaining =
+                    let
+                        captures =
+                            if index == 0 then
+                                [ value.code ]
+
+                            else
+                                List.map field (List.range 0 (index - 1)) ++ [ [ Wasm.LocalGet 1 ] ]
+
+                        slot =
+                            if index == 0 then
+                                value.localLimit
+
+                            else
+                                2
+
+                        body =
+                            case remaining of
+                                next :: tail ->
+                                    step (index + 1) next tail
+
+                                [] ->
+                                    { kind = result, localLimit = 2, lifted = []
+                                    , code = List.concatMap field (List.range 0 index) ++ [ Wasm.LocalGet 1 ]
+                                        ++ field 0 ++ CustomRuntime.loadTag ++ [ Wasm.I32WrapI64, Wasm.CallIndirect (arity + 1) 0 ]
+                                    }
+
+                        key =
+                            generatedKey (arity * arity + index) 7
+
+                        closure =
+                            generatedCallback { scope | nextSlot = slot } key (Function [ param ] body.kind) 2 captures body
+                    in
+                    { closure | lifted = closure.lifted ++ body.lifted }
+
+                adapted =
+                    step 0 first (second :: rest)
+            in
+            { adapted | lifted = value.lifted ++ adapted.lifted }
+
+        _ ->
+            value
+
+
 checkArgumentsFrom : Dict String Kind -> Functions -> Scope -> Name -> List Kind -> List Expr -> Result Error ( Dict String Kind, List Typed )
 checkArgumentsFrom initial =
     checkArgumentsWith initial identity
@@ -4038,7 +4110,22 @@ checkArgumentsWith initial specialize functions scope name params args =
     let
         check : ( Int, ( Kind, Expr ) ) -> ( Dict String Kind, List ( Int, Typed ) ) -> Result Error ( Dict String Kind, List ( Int, Typed ) )
         check ( index, ( template, arg ) ) ( substitutions, checked ) =
-            lowerWithExpected (Kind.instantiate substitutions template) functions scope arg
+            let
+                expected =
+                    Kind.instantiate substitutions template
+                argument =
+                    case ( expected, lowerWithExpected expected functions scope arg ) of
+                        ( Function [ _ ] _, Err original ) ->
+                            -- Constructors and lambdas check their flat arity
+                            -- before producing a closure. Recover that shape.
+                            lowerWithExpected Unresolved functions scope arg
+                                |> Result.mapError (always original)
+
+                        ( _, checkedArg ) ->
+                            checkedArg
+            in
+            argument
+                |> Result.map (adaptCallback scope expected)
                 |> Result.andThen
                     (\value ->
                         let

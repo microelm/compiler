@@ -3,7 +3,7 @@ port module ParserOracle exposing (main)
 import Parsing
 
 
-port results : List ( Int, Int, Int ) -> Cmd msg
+port results : List (List Int) -> Cmd msg
 
 
 main : Program (List String) () Never
@@ -15,6 +15,6 @@ main =
         }
 
 
-parse : String -> ( Int, Int, Int )
+parse : String -> List Int
 parse text =
-    ( Parsing.total text, Parsing.locate text, Parsing.advanced text )
+    [ Parsing.total text, Parsing.locate text, Parsing.advanced text, Parsing.point text ]

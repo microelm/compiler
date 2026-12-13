@@ -43,9 +43,9 @@ function compileInWasm(wasm, source, libraries, bootstrap) {
 const fixtures = [
     { name: 'unchanged elm/parser', entry: `module Demo exposing (answer)
 import Parsing
-answer n = Parsing.total ("[" ++ String.fromInt n ++ ",0x2]")`,
+answer n = Parsing.total ("[" ++ String.fromInt n ++ ",0x2]") + Parsing.point "4,2"`,
       libs: [...modules('src/core', ['Dict', 'Elm.Kernel.Parser']), ...modules('deps/elm-parser/src', ['Parser', 'Parser.Advanced']),
-          ...modules('tests/compat/src', ['Parsing'])], input: [40, 0], expected: [42, 2] },
+          ...modules('tests/compat/src', ['Parsing'])], input: [40, 0], expected: [84, 44] },
     { name: 'decimal literals', entry: 'module Demo exposing (answer)\nanswer : Float -> Float\nanswer x = x * -1.25e+1 + 0.1', libs: [], input: [0, 2], expected: [0.1, -24.9] },
     { name: 'binary64 boundaries', entry: `module Demo exposing (answer)
 answer : Int -> Float

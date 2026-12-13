@@ -4409,6 +4409,34 @@ answer n =
     assert.equal(exports.answer(30), 42);
 });
 
+test('unary combinators curry flat callbacks without losing captures, types or argument order', async () => {
+    const { exports } = await instantiate(String.raw`module Demo exposing (digits, captured, pair, plain)
+apply : (a -> b) -> a -> b
+apply f x = f x
+digits3 : Int -> Int -> Int -> Int
+digits3 a b c = 100 * a + 10 * b + c
+digits n = apply digits3 n 2 3
+captured : Int -> Int
+captured n = apply (apply (\a b -> n * a + b) 10) 2
+type alias Pair = { a : Int, b : Int }
+pair : Int -> Int
+pair n =
+    let
+        value = apply Pair n 2
+    in
+    value.a + value.b
+plain : Int -> Int
+plain n = List.sum (List.map2 (+) [ n ] [ 2 ])
+`);
+    assert.equal(exports.digits(1), 123);
+    assert.equal(exports.captured(4), 42);
+    assert.equal(exports.captured(5), 52);
+    assert.equal(exports.pair(40), 42);
+    assert.equal(exports.plain(40), 42);
+    const bad = await compile('module Demo exposing (run)\napply : (a -> b) -> a -> b\napply f x = f x\nrun : Int\nrun = apply (+) 1 "two"');
+    assert.equal(bad.error?.stage, 'Compile');
+});
+
 test('callback diagnostics reject type mismatches, bad arity and unsupported references', async () => {
     const source = 'module Demo exposing (answer)\n';
     for (const [body, message, token] of [

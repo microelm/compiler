@@ -51,12 +51,12 @@ test('unchanged elm/parser 1.1.0 executes sequences, numbers and source position
     assert.deepEqual(WebAssembly.Module.imports(binary), []);
     const { exports } = new WebAssembly.Instance(binary);
     const { invoke } = await import('../../src/script/playground/host.js');
-    const inputs = ['[42]', '[0xff, 0b11, 0o10, 1.25e2,]', '[]', '[1,,]', '[2]x', 'abc:foo!', 'x:\n🚀!', 'x:no', '42'];
-    const actual = inputs.map(text => ['total', 'locate', 'advanced'].map(name =>
+    const inputs = ['[42]', '[0xff, 0b11, 0o10, 1.25e2,]', '[]', '[1,,]', '[2]x', 'abc:foo!', 'x:\n🚀!', 'x:no', '42', '4,2', '4,2x'];
+    const actual = inputs.map(text => ['total', 'locate', 'advanced', 'point'].map(name =>
         invoke(exports, { name, inputs: ['String'], result: 'Int' }, [text])));
     assert.deepEqual(actual, [
-        [42,-101,-1], [391,-101,-1], [0,-101,-1], [-1,-101,-1], [-1,-101,-1],
-        [-1,110,-1], [-1,204,-1], [-1,-105,-1], [-1,-101,42],
+        [42,-101,-1,-1], [391,-101,-1,-1], [0,-101,-1,-1], [-1,-101,-1,-1], [-1,-101,-1,-1],
+        [-1,11008,-1,-1], [-1,20406,-1,-1], [-1,-105,-1,-1], [-1,-101,42,-1], [-1,-101,4,42], [-1,-101,4,-1],
     ]);
     fs.writeFileSync(path.join(root, 'src/Private.elm'), 'module Private exposing (run)\nimport Elm.Kernel.Parser\nrun = 0');
     await assert.rejects(compileProject(Elm, root, 'Private', home), /unexposed module: Elm.Kernel.Parser/);

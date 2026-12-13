@@ -1117,11 +1117,23 @@ unify left right =
                         Nothing
 
                 ( Function leftParams leftResult, Function rightParams rightResult ) ->
-                    if List.length leftParams == List.length rightParams then
-                        children (leftParams ++ [ leftResult ]) (rightParams ++ [ rightResult ])
+                    let
+                        width =
+                            min (List.length leftParams) (List.length rightParams)
+
+                        split params result =
+                            case List.drop width params of
+                                [] ->
+                                    params ++ [ result ]
+
+                                remaining ->
+                                    List.take width params ++ [ Function remaining result ]
+                    in
+                    if width == 0 then
+                        Nothing
 
                     else
-                        Nothing
+                        children (split leftParams leftResult) (split rightParams rightResult)
 
                 ( OpenRecord first xs, OpenRecord second ys ) ->
                     let
