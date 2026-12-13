@@ -10,6 +10,10 @@ Run `make run` and open <http://127.0.0.1:8888/>. Choose an example, click **Com
 
 `make build` produces a static site in `build.nosync/`. `make test-compiler test-wasm` (Node 24) exercises the PEG engine, compiles source examples, and calls the resulting Wasm exports.
 
+## Documentation
+
+Run `make serve-docs` and open <http://localhost:8080/>. Use `DOCS_PORT=8081` to change the port. The first docs command downloads [justgook/wiki](https://github.com/justgook/wiki) v1.8.0 into `build.nosync/`. Edit the [Markdown pages](docs/index.md) directly. Run `make validate-docs` to check them or `make docs` to build a static site in `build.nosync/docs/`.
+
 ## Compile a pinned Elm project
 
 Run `make build`, then from the directory containing an application `elm.json` run `node /path/to/microelm/tools/compile.cjs Example example.wasm`. The entry is a module name, not a path. Use explicit signatures for non-`Int` exports. Add `--metadata example.json` for an optional ABI description; no sidecar is needed at runtime. Imported modules can use richer Elm types. Scheduling, rendering and I/O belong in the host, not the pure compiler.

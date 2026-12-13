@@ -1,6 +1,11 @@
+---
+title: MicroElm host ABI v1
+status: reference
+---
+
 # MicroElm host ABI v1
 
-A library is a standalone WebAssembly module. It needs no imports, scheduler, JavaScript runtime, metadata file or Elm ports. Use explicit Elm signatures for non-`Int` exports. Type aliases are resolved before lowering. This contract is separate from the [compiler bootstrap mailbox](self-hosting.md#bootstrap-transport-proof).
+A library is a standalone WebAssembly module. It needs no imports, scheduler, JavaScript runtime, metadata file or Elm ports. Use explicit Elm signatures for non-`Int` exports. Type aliases are resolved before lowering. This contract is separate from the [[self-hosting#Bootstrap transport proof|compiler bootstrap mailbox]].
 
 | Elm | Wasm parameters or results | Contract |
 | --- | --- | --- |
@@ -77,8 +82,8 @@ The optional `--metadata message.json` flag writes a separate file without chang
 }
 ```
 
-`parameters` and `inputs` describe Elm arguments, including unit, not flattened lanes. The [workbench adapter](../src/script/playground/host.js) is an optional consumer. It resets before each invocation and copies out results. The browser displays bytes as hexadecimal pairs.
+`parameters` and `inputs` describe Elm arguments, including unit, not flattened lanes. The [workbench adapter](https://github.com/microelm/compiler/blob/release/src/script/playground/host.js) is an optional consumer. It resets before each invocation and copies out results. The browser displays bytes as hexadecimal pairs.
 
 ## Binary codecs
 
-The compiler projects the original `Bytes` and `Bytes.Encode` sources from [elm/bytes 1.0.8](https://github.com/elm/bytes/tree/1.0.8) ([license](../src/core/LICENSE.elm-bytes)). The kernels are implemented in Wasm. `Bytes.Decode` is a MicroElm implementation of the public decoder API: it checks each read and propagates `Nothing` instead of catching JavaScript exceptions. It rejects malformed or truncated UTF-8. UTF-8 encoding replaces unpaired surrogates with U+FFFD; direct `String` transfers preserve the original code units. `Bytes.getHostEndianness` (a `Task`) and structural equality on opaque `Bytes` are not supported. Choose `LE` or `BE` explicitly for multibyte numeric codecs.
+The compiler projects the original `Bytes` and `Bytes.Encode` sources from [elm/bytes 1.0.8](https://github.com/elm/bytes/tree/1.0.8) ([license](https://github.com/microelm/compiler/blob/release/src/core/LICENSE.elm-bytes)). The kernels are implemented in Wasm. `Bytes.Decode` is a MicroElm implementation of the public decoder API: it checks each read and propagates `Nothing` instead of catching JavaScript exceptions. It rejects malformed or truncated UTF-8. UTF-8 encoding replaces unpaired surrogates with U+FFFD; direct `String` transfers preserve the original code units. `Bytes.getHostEndianness` (a `Task`) and structural equality on opaque `Bytes` are not supported. Choose `LE` or `BE` explicitly for multibyte numeric codecs.

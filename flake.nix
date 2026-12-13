@@ -13,7 +13,7 @@
         in {
           default = pkgs.mkShellNoCC {
             name = "microelm-dev";
-            packages = with pkgs; [ elmPackages.elm nodejs_24 python3 gnumake ];
+            packages = with pkgs; [ elmPackages.elm nodejs_24 python3 gnumake curl ];
           };
         });
     };

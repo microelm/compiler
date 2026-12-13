@@ -8,6 +8,12 @@ ELM ?= elm
 BUILD_DIR ?= ./build.nosync
 SRC ?= ./src
 PORT ?= 8888
+DOCS_PORT ?= 8080
+CURL ?= curl
+WIKI_VERSION := v1.8.0
+WIKI_REPOSITORY := https://github.com/justgook/wiki
+WIKI_MAKEFILE := $(BUILD_DIR)/wiki-$(WIKI_VERSION).mk
+WIKI_ENGINE := $(abspath $(BUILD_DIR)/wiki-$(WIKI_VERSION))
 
 SCRIPTS := $(patsubst $(SRC)/%,$(BUILD_DIR)/%,$(wildcard $(SRC)/script/playground/*.js $(SRC)/script/playground/*.css))
 EXAMPLES := $(patsubst $(SRC)/%,$(BUILD_DIR)/%,$(wildcard $(SRC)/examples/workbench/*.txt))
@@ -15,6 +21,18 @@ CORE_FILES := $(addprefix $(BUILD_DIR)/core/, Prelude.elm Basics.elm Bitwise.elm
 PEG_SRCS := $(shell find deps/elm-peg/src -name '*.elm')
 WORKBENCH_SRCS := $(addprefix $(SRC)/MicroElm/, Workbench.elm Compiler.elm Parser.elm Bindings.elm ByteRuntime.elm CustomRuntime.elm Infer.elm Kind.elm Patterns.elm) \
 	$(SRC)/Wasm/Core.elm $(wildcard $(SRC)/Wasm/Core/*.elm) $(PEG_SRCS) elm.json
+
+$(WIKI_MAKEFILE):
+	@mkdir -p "$(@D)"
+	trap 'rm -f "$@.tmp"' EXIT
+	$(CURL) -fsSL --retry 3 "$(WIKI_REPOSITORY)/raw/$(WIKI_VERSION)/Makefile" -o "$@.tmp"
+	mv "$@.tmp" "$@"
+
+.PHONY: docs serve-docs validate-docs
+docs serve-docs validate-docs: $(WIKI_MAKEFILE)
+	$(MAKE) -f "$<" "$(if $(filter docs,$@),build,$(patsubst %-docs,%,$@))" \
+		WIKI_REPOSITORY="$(WIKI_REPOSITORY)" WIKI_VERSION="$(WIKI_VERSION)" WIKI_ENGINE="$(WIKI_ENGINE)" \
+		WIKI_SOURCE="$(abspath docs)" WIKI_OUTPUT="$(abspath $(BUILD_DIR)/docs)" PORT="$(DOCS_PORT)"
 
 run: build
 	@python3 -m http.server $(PORT) --bind 127.0.0.1 --directory "$(BUILD_DIR)"

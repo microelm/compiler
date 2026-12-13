@@ -1,10 +1,15 @@
+---
+title: Self-hosting inventory
+status: reference
+---
+
 # Self-hosting inventory
 
-**Verified:** the stock Elm 0.19.1 build of MicroElm emits a standalone Wasm compiler that rebuilds itself byte-for-byte. Both generations run the same fixtures. See [the bootstrap check](#verified-two-generation-bootstrap) for the current result. The inventory below records the original scope and intermediate milestones.
+**Verified:** the stock Elm 0.19.1 build of MicroElm emits a standalone Wasm compiler that rebuilds itself byte-for-byte. Both generations run the same fixtures. See [[self-hosting#Verified two-generation bootstrap|the bootstrap check]] for the current result. The inventory below records the original scope and intermediate milestones.
 
 ## Bootstrap scope
 
-Start with the pure [`MicroElm.Compiler.compile`](../src/MicroElm/Compiler.elm) entry point and its transitive dependencies: seven MicroElm modules, five `Wasm.Core` modules, and four vendored PEG modules (16 source modules total), plus the `elm/core` APIs they use. The browser workbench and its ports, `elm/json` integration, the PEG test helper, and `UniversalEncoder` are outside that source set. Keep the existing JavaScript workbench as a reference host rather than porting it or TEA.
+Start with the pure [`MicroElm.Compiler.compile`](https://github.com/microelm/compiler/blob/release/src/MicroElm/Compiler.elm) entry point and its transitive dependencies: seven MicroElm modules, five `Wasm.Core` modules, and four vendored PEG modules (16 source modules total), plus the `elm/core` APIs they use. The browser workbench and its ports, `elm/json` integration, the PEG test helper, and `UniversalEncoder` are outside that source set. Keep the existing JavaScript workbench as a reference host rather than porting it or TEA.
 
 | Blocker | Evidence in the source | What the bootstrap needs |
 | --- | --- | --- |
@@ -49,7 +54,7 @@ Modules can share aliases for applied types such as `Result Int a` and function 
 
 ## Completed milestone: text values and the first unchanged dependency
 
-The integration suite compiles vendored [`Peg.Rule`](../deps/elm-peg/src/Peg/Rule.elm) unchanged and runs a Wasm entry point that constructs and matches its rules. The two paths read a string payload's UTF-16 length and a character payload's code point. This does not yet execute the PEG parser itself.
+The integration suite compiles vendored [`Peg.Rule`](https://github.com/microelm/compiler/blob/release/deps/elm-peg/src/Peg/Rule.elm) unchanged and runs a Wasm entry point that constructs and matches its rules. The two paths read a string payload's UTF-16 length and a character payload's code point. This does not yet execute the PEG parser itself.
 
 ## Completed milestone: upstream Basics operators
 
@@ -65,11 +70,11 @@ Pipes now work for named calls, including indented chains. Existing tuple and co
 
 ## Completed milestone: the unchanged byte encoder executes in Wasm
 
-`make test-compiler` compiles the unchanged [`Wasm.Core.Bytes`](../src/Wasm/Core/Bytes.elm), invokes `Bytes.finish` in Wasm, and checks each output byte through signed i32 exports. Fixtures cover signed and unsigned LEB128, fixed-width words, nested sized vectors, multi-byte UTF-8 name lengths, and out-of-range errors. String `++`, indented multiline arguments, `as` patterns, function composition, and the unsigned word literal now parse. Signed i64 values preserve `4294967295` independently of `-1`, while signed i32 wrappers keep the existing host ABI. The whole encoder now parses, including the record parameter and multiline `||`. `finish` is checked as a two-parameter function that returns another function. A single self-recursive local helper can now infer its signature from nested constructor patterns and captured types; `finish`'s `walk` passes. The unchanged upstream `Maybe` and `Result` sources now supply the required qualified mapping and chaining helpers. The probe passes `finish` and `checked` with the new `String.fromInt` primitive. The unchanged upstream `List` now supplies `foldl`, `foldr`, `length`, `map`, and `reverse`, so the probe also passes `bytes`. Recursive inference now preserves generalized types carried from inputs to outputs, so `together`'s `collect` passes. The probe passes `modBy`, and local inference now recovers `utf8`'s `Char` argument through a nested `let`. `String.toList` decodes code points from UTF-16, completing the encoder's remaining text dependency.
+`make test-compiler` compiles the unchanged [`Wasm.Core.Bytes`](https://github.com/microelm/compiler/blob/release/src/Wasm/Core/Bytes.elm), invokes `Bytes.finish` in Wasm, and checks each output byte through signed i32 exports. Fixtures cover signed and unsigned LEB128, fixed-width words, nested sized vectors, multi-byte UTF-8 name lengths, and out-of-range errors. String `++`, indented multiline arguments, `as` patterns, function composition, and the unsigned word literal now parse. Signed i64 values preserve `4294967295` independently of `-1`, while signed i32 wrappers keep the existing host ABI. The whole encoder now parses, including the record parameter and multiline `||`. `finish` is checked as a two-parameter function that returns another function. A single self-recursive local helper can now infer its signature from nested constructor patterns and captured types; `finish`'s `walk` passes. The unchanged upstream `Maybe` and `Result` sources now supply the required qualified mapping and chaining helpers. The probe passes `finish` and `checked` with the new `String.fromInt` primitive. The unchanged upstream `List` now supplies `foldl`, `foldr`, `length`, `map`, and `reverse`, so the probe also passes `bytes`. Recursive inference now preserves generalized types carried from inputs to outputs, so `together`'s `collect` passes. The probe passes `modBy`, and local inference now recovers `utf8`'s `Char` argument through a nested `let`. `String.toList` decodes code points from UTF-16, completing the encoder's remaining text dependency.
 
 ## Bootstrap transport proof
 
-[`compileBootstrapWithModules`](../src/MicroElm/Compiler.elm) uses the same source inputs as `compileWithModules`, but checks the entry module for an exposed `run : String -> List Int`. Only mailbox functions become Wasm exports, even if the entry exposes other Elm values. The test Workbench can send `{ entry, modules }` on `compileBootstrapModules` and receive the existing `compiled` response. This private protocol is independent of the [library host ABI](host-abi.md), which supports scalar arguments and packed buffers.
+[`compileBootstrapWithModules`](https://github.com/microelm/compiler/blob/release/src/MicroElm/Compiler.elm) uses the same source inputs as `compileWithModules`, but checks the entry module for an exposed `run : String -> List Int`. Only mailbox functions become Wasm exports, even if the entry exposes other Elm values. The test Workbench can send `{ entry, modules }` on `compileBootstrapModules` and receive the existing `compiled` response. This private protocol is independent of the [[host-abi|library host ABI]], which supports scalar arguments and packed buffers.
 
 The bootstrap Wasm module has no imports and exports no memory or Elm pointers. All arguments and results are signed i32. Send one request per instance at a time:
 
@@ -85,7 +90,7 @@ The packed input and output reserve the first 48 pages (3 MiB) of the instance's
 
 The Node proof sends UTF-16 data to a typed adapter and exercises multiple requests, bounds and traps. It also runs the unchanged `Wasm.Core.encode` once per request and instantiates a second module from its output.
 
-[`MicroElm.Bootstrap.run`](../src/MicroElm/Bootstrap.elm) decodes a compiler request: version `1:`, then a compilation profile (`0:` ordinary, `1:` bootstrap), prelude, trusted modules, application modules, and entry source. Text is framed as `<UTF-16 length>:<text>`; each module group begins with `<count>:` and contains name/source pairs. The response starts with byte `0` for Wasm, `1` for a diagnostic, or `2` for invalid framing. Diagnostics carry a length-prefixed UTF-8 stage, two unsigned LEB128 offsets (`0` absent, otherwise one-based), and a length-prefixed UTF-8 message. The Node codec is in [`tools/bootstrap-protocol.cjs`](../tools/bootstrap-protocol.cjs). Its request/response behavior is tested against stock Elm Workbench and the generation 1 Wasm compiler.
+[`MicroElm.Bootstrap.run`](https://github.com/microelm/compiler/blob/release/src/MicroElm/Bootstrap.elm) decodes a compiler request: version `1:`, then a compilation profile (`0:` ordinary, `1:` bootstrap), prelude, trusted modules, application modules, and entry source. Text is framed as `<UTF-16 length>:<text>`; each module group begins with `<count>:` and contains name/source pairs. The response starts with byte `0` for Wasm, `1` for a diagnostic, or `2` for invalid framing. Diagnostics carry a length-prefixed UTF-8 stage, two unsigned LEB128 offsets (`0` absent, otherwise one-based), and a length-prefixed UTF-8 message. The Node codec is in [`tools/bootstrap-protocol.cjs`](https://github.com/microelm/compiler/blob/release/tools/bootstrap-protocol.cjs). Its request/response behavior is tested against stock Elm Workbench and the generation 1 Wasm compiler.
 
 ## Verified two-generation bootstrap
 
