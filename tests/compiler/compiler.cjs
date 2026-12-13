@@ -4455,6 +4455,24 @@ test('callback diagnostics reject type mismatches, bad arity and unsupported ref
     }
 });
 
+test('constrained function aliases specialize their witnesses for each caller', async () => {
+    const source = `module Demo exposing (run)
+limit : comparable -> comparable -> comparable
+limit = min
+run : Int -> Bool
+run n =
+    limit n 42 == 42
+        && limit 2.5 2.75 == 2.5
+        && limit "z" "a" == "a"
+        && List.map (limit 42) [ n, 2 ] == [ 42, 2 ]
+`;
+    const { exports } = await instantiate(source);
+    assert.equal(exports.run(45), 1);
+    assert.equal(exports.run(41), 0);
+    const invalid = await compile(source.replace('limit n 42 == 42', 'limit True False'));
+    assert.equal(invalid.error?.stage, 'Compile');
+});
+
 test('appendable and compappend distinguish text, unordered lists and comparable lists', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 cat : appendable -> appendable -> appendable

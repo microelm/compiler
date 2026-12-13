@@ -41,6 +41,8 @@ function compileInWasm(wasm, source, libraries, bootstrap) {
 }
 
 const fixtures = [
+    { name: 'unchanged basics-extra', entry: read('tests/compat/src/Helpers.elm'), exported: 'score',
+      libs: modules('deps/basics-extra/src', ['Basics.Extra']), input: [44, 0], expected: [12, 4] },
     { name: 'unchanged elm/parser', entry: `module Demo exposing (answer)
 import Parsing
 answer n = Parsing.total ("[" ++ String.fromInt n ++ ",0x2]") + Parsing.point "4,2"`,

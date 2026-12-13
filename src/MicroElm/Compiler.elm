@@ -1932,7 +1932,9 @@ lowerApplication exports context operators modules source lifts functions =
             List.foldl (\( _, target ) names -> Set.insert target.text names) exports source.fixities
 
         prepare name function =
-            if Set.member name targets then
+            -- A constrained alias like atMost = min must receive the
+            -- witness at the call site, before it creates any closure.
+            if Set.member name targets || (List.isEmpty function.definition.params && needsComparison function.signature) then
                 expandFunctionValue function
 
             else
@@ -1958,7 +1960,7 @@ lowerApplication exports context operators modules source lifts functions =
 
 
 -- Give a function-valued export ordinary arguments instead of exposing a
--- closure pointer. Private definitions still use their original calling form.
+-- closure pointer. Ordinary private values keep their original calling form.
 expandFunctionValue : TopFunction -> TopFunction
 expandFunctionValue function =
     let
