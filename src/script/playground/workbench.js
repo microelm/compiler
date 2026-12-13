@@ -1,4 +1,5 @@
 import { highlightElm } from './elm-highlight.js';
+import { invoke } from './host.js';
 
 const $ = id => document.getElementById(id);
 const source = $('source');
@@ -67,20 +68,39 @@ function readInt(input, name) {
     return value;
 }
 
-function renderExport(signature, fn) {
+function argument(input, name, type) {
+    if (type === 'String') return input.value;
+    if (type === 'Bool') return input.checked;
+    if (type === '()') return undefined;
+    if (type === 'Float') {
+        if (!input.value.trim() || Number.isNaN(Number(input.value))) throw new Error(`${name} must be a number.`);
+        return Number(input.value);
+    }
+    if (type === 'Bytes') {
+        const hex = input.value.replace(/\s/g, '');
+        if (!/^(?:[0-9a-f]{2})*$/i.test(hex)) throw new Error(`${name} must contain hexadecimal byte pairs.`);
+        return Uint8Array.from(hex.match(/../g) || [], pair => parseInt(pair, 16));
+    }
+    return readInt(input, name);
+}
+
+function renderExport(signature, wasm) {
     const form = document.createElement('form');
     form.className = 'export';
     const title = document.createElement('h3');
-    title.textContent = `${signature.name}(${signature.parameters.join(', ')}) → Int`;
+    title.textContent = `${signature.name}(${signature.parameters.join(', ')}) → ${signature.result}`;
     const controls = document.createElement('div');
     controls.className = 'controls';
-    const inputs = signature.parameters.map(name => {
+    const inputs = signature.parameters.map((name, index) => {
+        const type = signature.inputs[index];
         const label = document.createElement('label');
         label.className = 'argument';
-        label.textContent = name;
+        label.textContent = `${name}: ${type}`;
         const input = document.createElement('input');
-        input.inputMode = 'text';
-        input.value = '0';
+        if (type === 'Bool') input.type = 'checkbox';
+        if (type === 'Bytes') input.placeholder = 'Hex bytes';
+        if (type === '()') input.disabled = true;
+        if (type === 'Int' || type === 'Float') input.value = '0';
         label.append(input);
         controls.append(label);
         return input;
@@ -95,7 +115,10 @@ function renderExport(signature, fn) {
     form.addEventListener('submit', event => {
         event.preventDefault();
         try {
-            output.textContent = `Result: ${fn(...inputs.map((input, i) => readInt(input, signature.parameters[i])))}`;
+            const args = inputs.map((input, i) => argument(input, signature.parameters[i], signature.inputs[i]));
+            const result = invoke(wasm, signature, args);
+            const display = result instanceof Uint8Array ? Array.from(result, x => x.toString(16).padStart(2, '0')).join(' ') : result;
+            output.textContent = `Result: ${display ?? '()'}`;
             output.dataset.state = 'ok';
         } catch (error) {
             output.textContent = error.message;
@@ -134,7 +157,7 @@ async function init() {
     };
     const [prelude, modules] = await Promise.all([
         loadCore('Prelude'),
-        Promise.all(['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'Set', 'String', 'Tuple'].map(async name => ({ name, source: await loadCore(name) }))),
+        Promise.all(['Basics', 'Bitwise', 'Bytes', 'Bytes.Encode', 'Bytes.Decode', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'Set', 'String', 'Tuple'].map(async name => ({ name, source: await loadCore(name) }))),
     ]);
     const worker = globalThis.Elm.MicroElm.Workbench.init({ flags: { prelude, modules } });
     let pendingSource;
@@ -149,7 +172,7 @@ async function init() {
         const bytes = Uint8Array.from(result.bytes);
         try {
             const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
-            exportsList.replaceChildren(...result.exports.map(signature => renderExport(signature, instance.exports[signature.name])));
+            exportsList.replaceChildren(...result.exports.map(signature => renderExport(signature, instance.exports)));
             downloadUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
             download.href = downloadUrl;
             download.hidden = false;

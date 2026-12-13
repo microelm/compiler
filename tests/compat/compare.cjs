@@ -59,6 +59,34 @@ test('offline resolver follows package-private and indirect imports only within 
     await assert.rejects(build('Base'), /unexposed module: Base/);
 });
 
+test('project CLI emits identical standalone Wasm with or without a JSON sidecar', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'microelm-abi-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const app = { ...require('./elm.json'), dependencies: { direct: { 'elm/core': '1.0.5', 'elm/bytes': '1.0.8' }, indirect: {} } };
+    fs.writeFileSync(path.join(root, 'elm.json'), JSON.stringify(app));
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src/Message.elm'), `module Message exposing (encode)
+import Bytes exposing (Bytes)
+import Bytes.Encode as E
+encode : String -> Bytes
+encode text = E.encode (E.string text)`);
+    function run(...args) {
+        const result = spawnSync(process.execPath, [path.resolve(__dirname, '../../tools/compile.cjs'), 'Message', 'out.wasm', ...args], {
+            cwd: root, env: { ...process.env, MICROELM_WORKBENCH: path.resolve(process.argv[2]) }, encoding: 'utf8',
+        });
+        assert.equal(result.status, 0, result.stderr);
+        return fs.readFileSync(path.join(root, 'out.wasm'));
+    }
+    const binary = run();
+    assert.deepEqual(fs.readdirSync(root).sort(), ['elm.json', 'out.wasm', 'src']);
+    assert.deepEqual(run('--metadata', 'out.json'), binary);
+    const metadata = JSON.parse(fs.readFileSync(path.join(root, 'out.json'), 'utf8'));
+    assert.deepEqual(metadata, { abi: 1, module: 'Message', exports: [{ name: 'encode', parameters: ['text'], inputs: ['String'], result: 'Bytes' }] });
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const wasm = new WebAssembly.Instance(new WebAssembly.Module(binary)).exports;
+    assert.deepEqual(Buffer.from(invoke(wasm, metadata.exports[0], ['hello 🚀'])), Buffer.from('hello 🚀'));
+});
+
 test('pinned Elm project agrees with stock Elm 0.19.1', async t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'microelm-compat-'));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));

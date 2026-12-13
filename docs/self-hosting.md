@@ -69,7 +69,7 @@ Pipes now work for named calls, including indented chains. Existing tuple and co
 
 ## Bootstrap transport proof
 
-[`compileBootstrapWithModules`](../src/MicroElm/Compiler.elm) uses the same source inputs as `compileWithModules`, but checks the entry module for an exposed `run : String -> List Int`. Only mailbox functions become Wasm exports, even if the entry exposes other Elm values. The test Workbench can send `{ entry, modules }` on `compileBootstrapModules` and receive the existing `compiled` response. Ordinary compilation still exposes only functions that take and return `Int`.
+[`compileBootstrapWithModules`](../src/MicroElm/Compiler.elm) uses the same source inputs as `compileWithModules`, but checks the entry module for an exposed `run : String -> List Int`. Only mailbox functions become Wasm exports, even if the entry exposes other Elm values. The test Workbench can send `{ entry, modules }` on `compileBootstrapModules` and receive the existing `compiled` response. This private protocol is independent of the [library host ABI](host-abi.md), which supports scalar arguments and packed buffers.
 
 The bootstrap Wasm module has no imports and exports no memory or Elm pointers. All arguments and results are signed i32. Send one request per instance at a time:
 
