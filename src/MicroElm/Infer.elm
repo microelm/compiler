@@ -477,9 +477,23 @@ infer env expr =
             in
             case operand of
                 Just kind ->
-                    inferAs env kind left
-                        |> after (inferAs env kind right)
-                        |> after (succeed kind)
+                    let
+                        operands target =
+                            inferAs env target left
+                                |> after (inferAs env target right)
+                                |> after (succeed target)
+                    in
+                    if List.member operator [ Add, Subtract, Multiply ] then
+                        \state ->
+                            case operands Integer state of
+                                Nothing ->
+                                    operands Floating state
+
+                                result ->
+                                    result
+
+                    else
+                        operands kind
 
                 Nothing ->
                     infer env left
@@ -652,7 +666,7 @@ solveComparisons state =
                         unify Integer kind current
 
                     resolved ->
-                        if Kind.comparable resolved || (equality && structural resolved) then
+                        if resolved == Floating || Kind.comparable resolved || (equality && structural resolved) then
                             succeed () current
 
                         else
@@ -854,6 +868,13 @@ inferAs env expected expr =
         case ( normalize state expected, expr.node ) of
             ( Floating, IntLiteral _ ) ->
                 succeed () state
+
+            ( Floating, Binary operator left right ) ->
+                if List.member operator [ Add, Subtract, Multiply ] then
+                    (inferAs env Floating left |> after (inferAs env Floating right)) state
+
+                else
+                    (infer env expr |> andThen (unify expected)) state
 
             _ ->
                 (infer env expr |> andThen (unify expected)) state

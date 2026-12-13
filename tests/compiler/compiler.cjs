@@ -2415,6 +2415,46 @@ special mode =
     assert.equal((await compile(source, listCore, preludeCore, mutated)).error?.stage, 'Core');
 });
 
+test('concrete Float arithmetic and comparisons preserve f64 semantics and reject typed Int operands', async () => {
+    const { exports } = await instantiate(`module Demo exposing (area, scaled, same, different, less, bounded, above, offset)
+area : Float -> Float -> Float
+area x y = x * y
+scaled : Float -> Float
+scaled x = (1 + x - 2) * (3 / 2)
+same : Float -> Float -> Bool
+same x y = x == y
+different : Float -> Float -> Bool
+different x y = x /= y
+less : Float -> Bool
+less x = 1 < x
+bounded : Float -> Bool
+bounded x = x >= -1 && x <= 1
+above : Float -> Bool
+above x = x > 0
+offset : Float -> Float
+offset x =
+    let
+        y = x + 1
+    in
+    y - 2
+`);
+    assert.equal(exports.area(1.25, 2.5), 3.125);
+    assert.equal(exports.area(-0, 3), -0);
+    assert.equal(exports.scaled(2.5), 2.25);
+    assert.equal(exports.offset(2.5), 1.5);
+    assert.equal(exports.same(-0, 0), 1);
+    assert.equal(exports.same(NaN, NaN), 0);
+    assert.equal(exports.different(NaN, NaN), 1);
+    assert.equal(exports.less(1.25), 1);
+    assert.equal(exports.bounded(-1), 1);
+    assert.equal(exports.bounded(NaN), 0);
+    assert.equal(exports.above(Infinity), 1);
+    for (const expression of ['n + f', 'f * n', 'f // 2', 'if n < f then f else 0']) {
+        const bad = await compile(`module Demo exposing (bad)\nbad : Int -> Float -> Float\nbad n f = ${expression}`);
+        assert.match(bad.error.message, /Expected (Int|Float), got (Float|Int)/);
+    }
+});
+
 test('Float division and rounding use f64 internally and at the host boundary', async () => {
     const { exports } = await instantiate(`module Demo exposing (lower, upper)
 import Basics as B exposing (toFloat)

@@ -11,7 +11,7 @@ All 47 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 
 | Milestone | Passing probes |
 | --- | ---: |
-| 2. Numbers | 1 / 14 |
+| 2. Numbers | 8 / 14 |
 | 3. Type inference | 1 / 5 |
 | 4. Structural polymorphism | 1 / 5 |
 | 5. Syntax and application | 2 / 5 |
@@ -24,14 +24,14 @@ All 47 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 | Division | Pass |
 | Decimal literals | Gap: Unexpected token; expected the end of the declaration |
 | Scientific notation | Gap: Unexpected token; expected the end of the declaration |
-| Float addition | Gap: double: Expected Int, got Float |
-| Float subtraction | Gap: run: Expected Int, got Float |
-| Float multiplication | Gap: run: Expected Int, got Float |
-| Float context for integer literals | Gap: run: Expected Float, got Int |
-| Fractional intermediates | Gap: run: Expected Int, got Float |
+| Float addition | Pass |
+| Float subtraction | Pass |
+| Float multiplication | Pass |
+| Float context for integer literals | Pass |
+| Fractional intermediates | Pass |
 | Negative decimal | Gap: Unexpected token; expected the end of the declaration |
-| Float ordering | Gap: run: Expected comparable Int, String, Char, list, or tuple, got Float |
-| Float equality | Gap: run: Unsupported equality for Float |
+| Float ordering | Pass |
+| Float equality | Pass |
 | Numeric polymorphism | Gap: Unknown type: number |
 | Exponentiation | Gap: Unexpected token; expected the end of the declaration |
 | Unary minus | Gap: Expected a function body after '=' |

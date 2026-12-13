@@ -2874,7 +2874,7 @@ lowerWithExpected expected functions scope expr =
             lowerField functions scope base field
 
         Binary operator left right ->
-            lowerBinary functions scope expr.span operator left right
+            lowerBinary expected functions scope expr.span operator left right
 
         Compose forward left right ->
             if scope.dataContext.basics then
@@ -5993,8 +5993,8 @@ equalityPlan scope span site depth left right kind graph =
                 unsupported
 
 
-lowerBinary : Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed
-lowerBinary functions scope span operator left right =
+lowerBinary : Kind -> Functions -> Scope -> Span -> Operator -> Expr -> Expr -> Result Error Typed
+lowerBinary expected functions scope span operator left right =
     let
         combine : Kind -> (List Instruction -> List Instruction -> List Instruction) -> Typed -> Typed -> Typed
         combine kind code a b =
@@ -6004,20 +6004,62 @@ lowerBinary functions scope span operator left right =
             , lifted = a.lifted ++ b.lifted
             }
 
-        integer : Kind -> List Instruction -> Result Error Typed
-        integer kind instructions =
-            Result.map2 (combine kind (\a b -> a ++ b ++ instructions))
-                (lowerAs Integer functions scope left)
-                (lowerAs Integer functions scope right)
+        floatOperation : Kind -> Instruction -> Typed -> Typed -> Typed
+        floatOperation kind operation =
+            let
+                pack =
+                    if kind == Boolean then
+                        Wasm.I64ExtendI32U
 
-        compareBy : Bool -> Instruction -> Result Error Typed
-        compareBy equality instruction =
+                    else
+                        Wasm.I64ReinterpretF64
+            in
+            combine kind (\a b -> a ++ [ Wasm.F64ReinterpretI64 ] ++ b ++ [ Wasm.F64ReinterpretI64, operation, pack ])
+
+        floating : Kind -> Instruction -> Result Error Typed
+        floating kind operation =
+            Result.map2 (floatOperation kind operation)
+                (lowerAs Floating functions scope left)
+                (lowerAs Floating functions scope right)
+
+        arithmetic : Instruction -> Instruction -> Result Error Typed
+        arithmetic intOp floatOp =
+            if expected == Floating then
+                floating Floating floatOp
+
+            else
+                case Result.map2 (combine Integer (\a b -> a ++ b ++ [ intOp ])) (lowerAs Integer functions scope left) (lowerAs Integer functions scope right) of
+                    Err original ->
+                        if expected == Unresolved then
+                            floating Floating floatOp
+                                |> Result.mapError (always original)
+
+                        else
+                            Err original
+
+                    result ->
+                        result
+
+        compareBy : Bool -> Instruction -> Instruction -> Result Error Typed
+        compareBy equality instruction floatOp =
             lowerExpr functions scope left
                 |> Result.andThen
                     (\a ->
-                        lowerAs a.kind functions scope right
-                            |> Result.andThen
-                                (\b ->
+                        case lowerAs a.kind functions scope right of
+                            Err original ->
+                                -- The left operand may have defaulted a numeric literal to Int.
+                                if a.kind == Integer then
+                                    floating Boolean floatOp
+                                        |> Result.mapError (always original)
+
+                                else
+                                    Err original
+
+                            Ok b ->
+                                if b.kind == Floating then
+                                    Ok (floatOperation Boolean floatOp a b)
+
+                                else
                                     let
                                         flag =
                                             [ instruction, Wasm.I64ExtendI32U ]
@@ -6066,7 +6108,6 @@ lowerBinary functions scope span operator left right =
                                                             comparisonFunction scope.dataContext :: (value.lifted ++ witness.lifted)
                                                     }
                                                 )
-                                )
                     )
 
         fromBasics : String -> (() -> Result Error Typed) -> Result Error Typed
@@ -6167,25 +6208,19 @@ lowerBinary functions scope span operator left right =
     in
     case operator of
         Add ->
-            integer Integer [ Wasm.I64Add ]
+            arithmetic Wasm.I64Add Wasm.F64Add
 
         Subtract ->
-            integer Integer [ Wasm.I64Sub ]
+            arithmetic Wasm.I64Sub Wasm.F64Sub
 
         Multiply ->
-            integer Integer [ Wasm.I64Mul ]
+            arithmetic Wasm.I64Mul Wasm.F64Mul
 
         Divide ->
             fromBasics "//" divide
 
         FloatDivide ->
-            fromBasics "/"
-                (\_ ->
-                    Result.map2
-                        (combine Floating (\a b -> a ++ [ Wasm.F64ReinterpretI64 ] ++ b ++ [ Wasm.F64ReinterpretI64, Wasm.F64Div, Wasm.I64ReinterpretF64 ]))
-                        (lowerAs Floating functions scope left)
-                        (lowerAs Floating functions scope right)
-                )
+            fromBasics "/" (\_ -> floating Floating Wasm.F64Div)
 
         Append ->
             fromBasics "++" append
@@ -6197,22 +6232,22 @@ lowerBinary functions scope span operator left right =
             fromBasics "||" (logical True)
 
         Equal ->
-            compareBy True Wasm.I64Eq
+            compareBy True Wasm.I64Eq Wasm.F64Eq
 
         NotEqual ->
-            compareBy True Wasm.I64Ne
+            compareBy True Wasm.I64Ne Wasm.F64Ne
 
         Less ->
-            compareBy False Wasm.I64LtS
+            compareBy False Wasm.I64LtS Wasm.F64Lt
 
         LessOrEqual ->
-            compareBy False Wasm.I64LeS
+            compareBy False Wasm.I64LeS Wasm.F64Le
 
         Greater ->
-            compareBy False Wasm.I64GtS
+            compareBy False Wasm.I64GtS Wasm.F64Gt
 
         GreaterOrEqual ->
-            compareBy False Wasm.I64GeS
+            compareBy False Wasm.I64GeS Wasm.F64Ge
 
 
 checkArity : Name -> Int -> Int -> Result Error ()
