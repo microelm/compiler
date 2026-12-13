@@ -1,4 +1,4 @@
-module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isComparableName, isNumberName, isNumberVariable, isResolved, mapParameters, merge, parameters, rigidify, text)
+module MicroElm.Kind exposing (Kind(..), comparable, constrain, instantiate, isAppendableName, isComparableName, isNumberName, isNumberVariable, isResolved, mapParameters, merge, parameters, rigidify, text)
 
 import Dict exposing (Dict)
 import Set exposing (Set)
@@ -68,6 +68,9 @@ constrain template actual substitutions =
     case ( template, actual ) of
         ( Parameter parameter, _ ) ->
             if isNumberName parameter && not (actual == Integer || actual == Floating || actual == Unresolved || isNumberVariable actual) then
+                Nothing
+
+            else if isAppendableName parameter && not (appendable actual) then
                 Nothing
 
             else if isComparableName parameter && not (comparableWithHoles True actual) then
@@ -146,8 +149,26 @@ isNumberVariable kind =
 
 
 isComparableName : String -> Bool
-isComparableName =
-    String.startsWith "comparable"
+isComparableName name =
+    String.startsWith "comparable" name || String.startsWith "compappend" name
+
+
+isAppendableName : String -> Bool
+isAppendableName name =
+    String.startsWith "appendable" name || String.startsWith "compappend" name
+
+
+appendable : Kind -> Bool
+appendable kind =
+    case kind of
+        Custom "List" [ _ ] ->
+            True
+
+        Rigid name ->
+            isAppendableName name
+
+        _ ->
+            kind == Text || kind == Unresolved
 
 
 comparable : Kind -> Bool
@@ -165,10 +186,10 @@ comparableWithHoles allowHoles kind =
             allowHoles
 
         Rigid name ->
-            isComparableName name
+            isComparableName name || isNumberName name
 
         _ ->
-            List.member kind [ Integer, Text, Character ]
+            List.member kind [ Integer, Floating, Text, Character ]
 
 
 pairedFields : Dict String Kind -> Dict String Kind -> Maybe (List ( String, Kind, Kind ))

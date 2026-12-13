@@ -2651,7 +2651,7 @@ answer n = if isCritical (code n) && code n /= code 0 then 42 else 0
 test('comparable does not accept Bool, records, or mixed operand types', async () => {
     for (const [body, message] of [
         ['compare True False', /Expected comparable, got Bool/],
-        ['{ key = 1 } < { key = 2 }', /Expected comparable Int, String, Char, list, or tuple/],
+        ['{ key = 1 } < { key = 2 }', /Expected comparable Int, Float, String, Char, list, or tuple/],
         ['compare "1" 1', /Expected String, got Int/],
         ['compare [True] [False]', /Expected comparable, got List Bool/],
     ]) {
@@ -3973,13 +3973,57 @@ test('callback diagnostics reject type mismatches, bad arity and unsupported ref
     }
 });
 
+test('appendable and compappend distinguish text, unordered lists and comparable lists', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+cat : appendable -> appendable -> appendable
+cat x y = x ++ y
+ordered : compappend -> compappend -> compappend
+ordered x y = if x < y then cat x y else cat y x
+answer = cat [ True ] [ False ] == [ True, False ] && ordered "z" "a" == "az" && ordered [ 2.5 ] [ -1.5 ] == [ -1.5, 2.5 ]
+`);
+    assert.equal(exports.answer(), 1);
+    for (const [type, body, args] of [
+        ['appendable', 'x ++ y', '1 2'],
+        ['appendable', 'x ++ y', '"a" [ 1 ]'],
+        ['compappend', 'x ++ y', '[ True ] [ False ]'],
+        ['appendable', 'if x < y then x else y', '"x" "y"'],
+        ['comparable', 'x ++ y', '"x" "y"'],
+    ]) {
+        const { error } = await compile(`module Demo exposing (answer)
+join : ${type} -> ${type} -> ${type}
+join x y = ${body}
+answer = let ignored = join ${args} in 0`);
+        assert.equal(error?.stage, 'Compile', body + ' ' + args);
+    }
+});
+
+test('inferred append and ordering constraints propagate through helpers', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+join x y = x ++ y
+before x y = x < y
+ordered x y = if before x y then join x y else join y x
+answer = ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -2.0 ] == [ -2.0, 1.5 ] && join [ True ] [ False ] == [ True, False ]
+`);
+    assert.equal(exports.answer(), 1);
+});
+
+test('Float witnesses order nested values and forward through number helpers', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+before : comparable -> comparable -> Bool
+before x y = x < y
+numeric : number -> number -> Bool
+numeric x y = before x y
+answer = numeric -1.25 -0.5 && numeric 1 2 && before ( 1, [ -2.0 ] ) ( 1, [ -1.0 ] ) && List.sort [ 0.5, -1.5, -2.5 ] == [ -2.5, -1.5, 0.5 ]
+`);
+    assert.equal(exports.answer(), 1);
+});
+
 test('polymorphic annotations enforce variable consistency in bodies and calls', async () => {
     for (const [source, token, message] of [
         ['answer = keep 1 True\nkeep : a -> a -> a\nkeep first second = first', 'True', 'Expected Int, got Bool'],
         ['answer = 0\nwrong : a -> a\nwrong value = value + 1', 'value', 'Expected Int, got a'],
         ['answer = 0\nwrong : a -> b -> a\nwrong first second = second', 'second', 'Expected a, got b'],
         ['answer = 0\nwrong : a -> a\nwrong value = 42', '42', 'Expected a, got Int'],
-        ['answer = 0\nconstrained : appendable -> appendable\nconstrained value = value', 'appendable', 'Unknown type: appendable'],
     ]) {
         const { error, bytes } = await compile('module Demo exposing (answer)\n' + source);
         assert.equal(error?.stage, 'Compile', source);

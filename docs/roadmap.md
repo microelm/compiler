@@ -7,19 +7,21 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Current focus: 4. Structural polymorphism.** Explicit and inferred extensible record updates and patterns preserve extra fields. Try [[index#Update two record layouts|one helper with two record layouts]]. Next, broaden built-in constraints.
+**Next: 5. Syntax and application.** Start with operator values and function-valued definitions.
+
+Explicit and inferred extensible record updates and patterns preserve extra fields. Try [[index#Update two record layouts|one helper with two record layouts]]. Private top-level helpers can infer `appendable`, `compappend` and `comparable`. Ordering supports Float values, including those nested in lists and tuples. These cases do not establish full row inference for arbitrary combinations of local functions, callbacks and recursive definitions.
 
 The [[index#Try inference without annotations|inference examples]] cover concrete exports, independent let functions and lambdas, fresh local annotation variables, inferred numeric helpers and top-level mutual recursion. These are not full Elm inference: local mutual recursion is still unsupported, and complex captured or recursive helpers can require annotations. The [[compatibility|executable scorecard]] tracks individual programs and includes an [[compatibility#Pure core inventory|inventory of all 11 pure core modules]].
 
-The numeric probes cover explicit and inferred `number` signatures. Try the [[index#Try numeric polymorphism|Numbers example]]. Remaining differences include negative integer powers and rounding of fractional powers; see the [numeric notes](https://github.com/microelm/compiler/blob/release/README.md). Inferring numeric constraints belongs to milestone 3, and generic Float ordering belongs to milestone 4.
+The numeric probes cover explicit and inferred `number` signatures. Try the [[index#Try numeric polymorphism|Numbers example]]. Remaining differences include negative integer powers and rounding of fractional powers; see the [numeric notes](https://github.com/microelm/compiler/blob/release/README.md).
 
 | Milestone | State | Completion criteria |
 | --- | --- | --- |
 | 1. Compatibility inventory | Complete | Track representative language cases, inventory the public pure APIs of pinned `elm/core` by module, and distinguish untested APIs from known gaps. |
 | 2. Numbers | Complete with documented differences | Decimal and exponent literals, negation, arithmetic, powers, equality, ordering and `number` work for both concrete and polymorphic code. Check precision and boundary cases against stock Elm. |
 | 3. Type inference | Core cases complete | Infer concrete exports before ABI selection. Generalize local functions and lambdas, check polymorphic annotations, and infer mutually recursive groups. Reject ill-typed and ambiguous uses. |
-| 4. Structural polymorphism | In progress | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
-| 5. Syntax and application | Planned | Handle remaining operator values, multiline expressions, ignored bindings, function-valued definitions and package fixities. Check invalid layouts as well as valid ones. |
+| 4. Structural polymorphism | Core cases complete | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
+| 5. Syntax and application | Next | Handle remaining operator values, multiline expressions, ignored bindings, function-valued definitions and package fixities. Check invalid layouts as well as valid ones. |
 | 6. Pure core APIs | Planned | Exercise the in-scope APIs from the inventory, implement missing native operations in Wasm and run unchanged packages against the stock Elm oracle. Document any remaining exceptions. |
 
 ## How to track progress

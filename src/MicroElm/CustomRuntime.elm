@@ -915,7 +915,7 @@ stringChars nil cons =
     }
 
 
-{-| Return -1, 0, or 1. Scalar witnesses order signed Ints and UTF-16 text.
+{-| Return -1, 0, or 1. Scalar witnesses: Int 0, String 1, Char 2, Float 3.
 Negative witnesses point to a descriptor for lexicographic list or tuple ordering.
 -}
 compareValues : Int -> { locals : Int, body : List Instruction }
@@ -939,6 +939,13 @@ compareValues index =
         order x y =
             [ LocalGet x, LocalGet y, I64GtS, I64ExtendI32U
             , LocalGet x, LocalGet y, I64LtS, I64ExtendI32U, I64Sub
+            ]
+
+        floatOrder =
+            [ LocalGet 0, F64ReinterpretI64, LocalGet 1, F64ReinterpretI64, F64Eq
+            , If Type.EmptyBlock [ int 0, Return ] []
+            , LocalGet 0, F64ReinterpretI64, LocalGet 1, F64ReinterpretI64, F64Lt
+            , If (Type.ResultBlock Type.I64) [ int -1 ] [ int 1 ], Return
             ]
 
         readUnit slot =
@@ -1006,6 +1013,7 @@ compareValues index =
     { locals = 5
     , body =
         [ LocalGet 2, int 0, I64LtS, If Type.EmptyBlock composite []
+        , LocalGet 2, int 3, I64Eq, If Type.EmptyBlock floatOrder []
         , Block (Type.ResultBlock Type.I64)
             ([ LocalGet 2, I64Eqz, If Type.EmptyBlock (order 0 1 ++ [ Br 1 ]) []
              , LocalGet 2, int 2, I64Eq

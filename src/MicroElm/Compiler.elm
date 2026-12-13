@@ -3367,7 +3367,7 @@ linkDirectHelper context target value =
 
 hasTypeWitness : String -> Bool
 hasTypeWitness name =
-    Kind.isComparableName name || Kind.isNumberName name
+    Kind.isComparableName name || Kind.isNumberName name || Kind.isAppendableName name
 
 
 needsComparison : Signature -> Bool
@@ -3416,12 +3416,18 @@ comparisonArguments scope span kinds substitutions =
                 actual =
                     Dict.get key substitutions |> Maybe.withDefault Unresolved
             in
-            if Kind.isNumberName key && actual == Floating then
-                Ok { code = [ CustomRuntime.int 1 ], lifted = [], localLimit = 0 }
+            -- A plain appendable list needs no evidence about its elements.
+            -- compappend instead carries the full ordering descriptor.
+            case actual of
+                Custom "List" [ _ ] ->
+                    if Kind.isAppendableName key && not (Kind.isComparableName key) then
+                        Ok { code = [ CustomRuntime.int 0 ], lifted = [], localLimit = 0 }
 
-            else
-                -- Int uses zero. A rigid caller forwards its own witness slot.
-                comparisonWitness scope span actual
+                    else
+                        comparisonWitness scope span actual
+
+                _ ->
+                    comparisonWitness scope span actual
     in
     traverse argument names
         |> Result.map pack
@@ -3463,6 +3469,11 @@ comparisonFunction context =
     indexedFunction key 3 { kind = Integer, code = helper.body, localLimit = 3 + helper.locals, lifted = [] }
 
 
+orderingError : Span -> Kind -> Error
+orderingError span kind =
+    at span ("Expected comparable Int, Float, String, Char, list, or tuple, got " ++ Kind.text kind)
+
+
 comparisonWitness : Scope -> Span -> Kind -> Result Error Witness
 comparisonWitness scope span kind =
     let
@@ -3471,7 +3482,7 @@ comparisonWitness scope span kind =
             { code = [ code ], lifted = [], localLimit = 0 }
 
         unsupported =
-            Err (at span ("Expected comparable Int, String, Char, list, or tuple, got " ++ Kind.text kind))
+            Err (orderingError span kind)
 
         descriptor : Int -> List Instruction -> List Kind -> Result Error Witness
         descriptor count fixed children =
@@ -3500,6 +3511,9 @@ comparisonWitness scope span kind =
 
         Character ->
             Ok (single (CustomRuntime.int 2))
+
+        Floating ->
+            Ok (single (CustomRuntime.int 3))
 
         Rigid name ->
             let
@@ -6144,7 +6158,7 @@ equalityPlan scope span site depth left right kind graph =
                 unsupported
 
 
-{-| The numeric witness is 0 for Int, 1 for Float. Only constrained bodies
+{-| The numeric witness is 0 for Int, 3 for Float, matching ordering. Only constrained bodies
 need this branch; concrete expressions emit their native operations directly.
 -}
 numberChoice : Scope -> Span -> Kind -> List Instruction -> List Instruction -> Result Error (List Instruction)
@@ -6349,6 +6363,9 @@ lowerBinary expected functions scope span operator left right =
                             else if b.kind == Integer || (equality && (b.kind == Boolean || b.kind == Unit)) then
                                 Ok (combine Boolean (\first second -> first ++ second ++ flag) a b)
 
+                            else if not equality && not (Kind.comparable b.kind) then
+                                Err (orderingError left.span b.kind)
+
                             else if equality && not (Kind.comparable b.kind) then
                                 lowerStructuralEquality scope left.span instruction a b
 
@@ -6377,6 +6394,40 @@ lowerBinary expected functions scope span operator left right =
 
             else
                 Err (at span (symbol ++ " requires a Basics import in Prelude.elm"))
+
+        appendGeneric : Typed -> Typed -> Result Error Typed
+        appendGeneric a b =
+            let
+                slot =
+                    scope.nextSlot
+
+                load =
+                    [ Wasm.LocalGet slot, Wasm.LocalGet (slot + 1) ]
+
+                strings =
+                    load ++ CustomRuntime.appendStrings scope.dataContext.allocatorIndex slot
+
+                select witness =
+                    case Dict.get "List.append" functions of
+                        Nothing ->
+                            -- No List source is linked in a string-only program.
+                            strings
+
+                        Just function ->
+                            witness.code
+                                ++ [ CustomRuntime.int 1, Wasm.I64Eq
+                                   , Wasm.If (Type.ResultBlock Type.I64) strings (load ++ [ Wasm.Call function.index ])
+                                   ]
+            in
+            comparisonWitness scope span a.kind
+                |> Result.map
+                    (\witness ->
+                        { kind = a.kind
+                        , code = a.code ++ b.code ++ [ Wasm.LocalSet (slot + 1), Wasm.LocalSet slot ] ++ select witness
+                        , localLimit = max (slot + 5) (max a.localLimit b.localLimit)
+                        , lifted = a.lifted ++ b.lifted
+                        }
+                    )
 
         append : () -> Result Error Typed
         append () =
@@ -6410,6 +6461,13 @@ lowerBinary expected functions scope span operator left right =
                                             lowerAs a.kind functions scope right
                                                 |> Result.map (\b -> combine b.kind (\first second -> first ++ second ++ [ Wasm.Call function.index ]) a b)
                                         )
+
+                            Rigid variable ->
+                                if Kind.isAppendableName variable then
+                                    lowerAs a.kind functions scope right |> Result.andThen (appendGeneric a)
+
+                                else
+                                    Err (at left.span ("Expected String or List, got " ++ Kind.text a.kind))
 
                             _ ->
                                 Err (at left.span ("Expected String or List, got " ++ Kind.text a.kind))

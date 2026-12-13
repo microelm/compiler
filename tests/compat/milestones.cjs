@@ -37,6 +37,10 @@ module.exports = [
         ['Inferred row', 'get { x = 1 } + get { x = 2, y = True } == 3', 'get m = m.x'],
         ['Inferred update preserves extra fields', 'let old = { count = 1, bonus = 3 } in (inc old).bonus == 3 && old.count == 1 && (inc { count = 4 }).count == 5', 'inc m = { m | count = m.count + 1 }'],
         ['Inferred record pattern', 'get { x = True } && get { y = False, x = 2 } == 2', 'get { x } = x'],
+        ['Generic Float ordering', 'before -1.5 -0.5 && List.sort [ 2.5, -1.5 ] == [ -1.5, 2.5 ]', 'before : comparable -> comparable -> Bool\nbefore x y = x < y'],
+        ['Combined append and ordering', 'ordered "b" "a" == "ab" && ordered [ 2.5 ] [ -0.5 ] == [ -0.5, 2.5 ]', 'ordered : compappend -> compappend -> compappend\nordered a b = if a < b then a ++ b else b ++ a'],
+        ['Inferred appendable', 'cat "a" "b" == "ab" && cat [ True ] [ False ] == [ True, False ]', 'cat x y = x ++ y'],
+        ['Inferred combined constraint', 'ordered "b" "a" == "ab" && ordered [ 2 ] [ 1 ] == [ 1, 2 ]', 'ordered a b = if a < b then a ++ b else b ++ a'],
         ['Appendable constraint', 'cat "a" "b" == "ab" && cat [ 1 ] [ 2 ] == [ 1, 2 ]', 'cat : appendable -> appendable -> appendable\ncat x y = x ++ y'],
     ]],
     ['5. Syntax and application', [

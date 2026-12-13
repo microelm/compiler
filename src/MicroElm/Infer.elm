@@ -45,7 +45,7 @@ type alias Environment =
 of the signature, which the caller instantiates independently at every call.
 -}
 signature : Bool -> Environment -> Definition -> Maybe Signature
-signature generalizeNumbers outer definition =
+signature generalize outer definition =
     collect (always fresh) definition.params initial
         |> Maybe.andThen
             (\( params, state ) ->
@@ -53,7 +53,7 @@ signature generalizeNumbers outer definition =
                     environment =
                         { outer | locals = parameterBindings definition.params params }
                 in
-                (infer environment definition.body |> andThen (\body -> solveConstraints generalizeNumbers |> after (succeed body))) state
+                (infer environment definition.body |> andThen (\body -> solveConstraints generalize |> after (succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -512,7 +512,7 @@ infer env expr =
                                     |> andThen
                                         (\_ ->
                                             if operator == Append then
-                                                \state -> Just ( first, { state | appends = first :: state.appends } )
+                                                requireAppend first
 
                                             else
                                                 inferComparison operator first
@@ -610,11 +610,11 @@ solveDeferred =
 
 
 solveConstraints : Bool -> Infer ()
-solveConstraints generalizeNumbers =
-    solveProjections generalizeNumbers
-        |> after solveAppends
-        |> after solveComparisons
-        |> after (solveNumbers generalizeNumbers)
+solveConstraints generalize =
+    solveProjections generalize
+        |> after (solveAppends generalize)
+        |> after (solveNumbers generalize)
+        |> after (solveComparisons generalize)
 
 
 -- Defer defaulting until other uses have had a chance to require Float.
@@ -643,8 +643,13 @@ solveNumbers generalize state =
     (collect check state.numbers |> after (succeed ())) state
 
 
-solveAppends : Infer ()
-solveAppends state =
+requireAppend : Kind -> Infer Kind
+requireAppend kind =
+    \state -> Just ( kind, { state | appends = kind :: state.appends } )
+
+
+solveAppends : Bool -> Infer ()
+solveAppends generalize state =
     let
         check kind =
             \current ->
@@ -655,8 +660,18 @@ solveAppends state =
                     Custom "List" [ _ ] ->
                         succeed () current
 
-                    Parameter _ ->
-                        unify Text kind current
+                    Parameter name ->
+                        if not generalize then
+                            unify Text kind current
+
+                        else if Kind.isAppendableName name then
+                            succeed () current
+
+                        else if List.any (\( equality, other ) -> not equality && normalize current other == Parameter name) state.comparisons then
+                            unify kind (Parameter ("compappend" ++ name)) current
+
+                        else
+                            unify kind (Parameter ("appendable" ++ name)) current
 
                     _ ->
                         Nothing
@@ -721,8 +736,8 @@ solveProjections generalize state =
     pass (List.reverse state.projections) [] False state
 
 
-solveComparisons : Infer ()
-solveComparisons state =
+solveComparisons : Bool -> Infer ()
+solveComparisons generalize state =
     let
         structural kind =
             case kind of
@@ -744,9 +759,15 @@ solveComparisons state =
         check ( equality, kind ) =
             \current ->
                 case normalize current kind of
-                    Parameter _ ->
-                        -- shortcut: unconstrained operands still default to Int instead of inferring a new constraint.
-                        unify Integer kind current
+                    Parameter name ->
+                        if Kind.isNumberName name || Kind.isComparableName name then
+                            succeed () current
+
+                        else if generalize && not equality then
+                            unify kind (Parameter ("comparable" ++ name)) current
+
+                        else
+                            unify Integer kind current
 
                     resolved ->
                         if resolved == Floating || Kind.comparable resolved || (equality && structural resolved) then
@@ -954,6 +975,7 @@ instantiateSignature target =
                 Dict.toList substitutions
                     |> List.filter (Tuple.first >> Kind.isComparableName)
                     |> collect (Tuple.second >> requireComparison False)
+                    |> after (collect (Tuple.second >> requireAppend) (List.filter (Tuple.first >> Kind.isAppendableName) (Dict.toList substitutions)))
                     |> after (collect (Tuple.second >> requireNumber) (List.filter (Tuple.first >> Kind.isNumberName) (Dict.toList substitutions)))
                     |> after (succeed instance_)
             )
