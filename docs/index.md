@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Try polar coordinates
+
+Open **Polar coordinates: Float text and angles**. Call `distance` with the strings `3` and `4e0` to get `"5"`. This parses the two coordinates with `String.toFloat`, converts them with `toPolar`, then formats the radius with `String.fromFloat`. Invalid input returns `"Invalid coordinates"`. The other exports use Float directly: `heading 0 1` returns 90 degrees and `vertical 5 90` returns 5.
+
 ## Try Unicode string functions
 
 Open **Unicode: casing and character traversal**. Call `shout` with `  Straße!  ` to get `STRASSE!`. Compare `lowercase "ΟΣ ΟΣΑ"` → `"ος οσα"`: the last sigma in the first word changes form. Try `backwards "A🚀B"` → `"B🚀A"` and `digits "Room 42"` → `"42"`. Reversal keeps UTF-16 surrogate pairs together, but does not group combining marks with their base characters.

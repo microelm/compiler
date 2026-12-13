@@ -2687,6 +2687,16 @@ remainder divisor dividend = B.remainderBy divisor dividend
     assert.throws(() => exports.remainder(0, 5), WebAssembly.RuntimeError);
 });
 
+test('workbench polar coordinates combine Float text and angles', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(read('workbench/polar.txt'));
+    const call = (name, ...args) => invoke(exports, metadata.find(fn => fn.name === name), args);
+    assert.equal(call('distance', '3', '4e0'), '5');
+    assert.equal(call('distance', 'bad', '4'), 'Invalid coordinates');
+    assert.equal(call('heading', 0, 1), 90);
+    assert.equal(call('vertical', 5, 90), 5);
+});
+
 test('portable trigonometry reduces large angles and preserves quadrants and signed zero', async () => {
     const { exports } = await instantiate(`module Demo exposing (s, c, t, arcs, arcc, arct, angle, radius, vertical)
 import Basics as B exposing (atan2)

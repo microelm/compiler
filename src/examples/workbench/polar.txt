@@ -1,0 +1,20 @@
+module Polar exposing (distance, heading, vertical)
+
+distance : String -> String -> String
+distance x y =
+    case ( String.toFloat x, String.toFloat y ) of
+        ( Just a, Just b ) ->
+            String.fromFloat (Tuple.first (toPolar ( a, b )))
+
+        _ ->
+            "Invalid coordinates"
+
+
+heading : Float -> Float -> Float
+heading x y =
+    Tuple.second (toPolar ( x, y )) * 180 / pi
+
+
+vertical : Float -> Float -> Float
+vertical radius angle =
+    Tuple.second (fromPolar ( radius, degrees angle ))
