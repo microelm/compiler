@@ -7,7 +7,7 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Next: 6. Pure core APIs.** Start with the missing numeric conversions, string parsing and list operations in the [[compatibility#Pure core inventory|core inventory]].
+**Current focus: 6. Pure core APIs.** Expand execution coverage for numeric conversions, string parsing and list operations in the [[compatibility#Pure core inventory|core inventory]].
 
 Arithmetic continuations, ignored bindings, built-in operator values and concrete [[index#Call an operator as a function|function-valued exports]] now work. Both unchanged Elm modules from `elm/parser` 1.1.0 parse. The compiler recognizes the package's two fixities, not arbitrary infix declarations. Running the package still requires native implementations of its kernel operations.
 
@@ -24,7 +24,7 @@ The numeric probes cover explicit and inferred `number` signatures. Try the [[in
 | 3. Type inference | Core cases complete | Infer concrete exports before ABI selection. Generalize local functions and lambdas, check polymorphic annotations, and infer mutually recursive groups. Reject ill-typed and ambiguous uses. |
 | 4. Structural polymorphism | Core cases complete | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
 | 5. Syntax and application | Core cases complete | Handle remaining operator values, multiline expressions, ignored bindings, function-valued definitions and package fixities. Check invalid layouts as well as valid ones. |
-| 6. Pure core APIs | Next | Exercise the in-scope APIs from the inventory, implement missing native operations in Wasm and run unchanged packages against the stock Elm oracle. Document any remaining exceptions. |
+| 6. Pure core APIs | In progress | Exercise the in-scope APIs from the inventory, implement missing native operations in Wasm and run unchanged packages against the stock Elm oracle. Document any remaining exceptions. |
 
 ## How to track progress
 

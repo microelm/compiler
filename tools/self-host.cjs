@@ -51,6 +51,8 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'numeric conversions', entry: `module Demo exposing (answer)
+answer n = round (degrees 180 / pi * 2.5) + truncate -1.75 + clamp 0 40 (abs n)`, libs: [], input: [-50], expected: [42] },
     { name: 'package fixities', entry: `module Demo exposing (answer)
 import Parser exposing ((|=), (|.))
 answer n = n |= 8 |. 3 |. 2 |= 4`, libs: [{ name: 'Parser', source: `module Parser exposing ((|=), (|.))

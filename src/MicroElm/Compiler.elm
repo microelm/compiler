@@ -426,7 +426,7 @@ basicsOperators =
 
 basicsBodies : List String
 basicsBodies =
-    [ "always", "identity", "logBase", "max" ]
+    [ "abs", "always", "clamp", "degrees", "identity", "logBase", "max", "min", "negate", "radians", "turns" ]
 
 
 referencesBasics : Source -> List String
@@ -449,6 +449,12 @@ referencesBasics source =
                 || (Set.member symbol references && not (List.any (\definition -> definition.name.text == symbol) source.definitions))
     in
     List.filter needed (Dict.values basicsOperators ++ basicsBodies)
+        ++ (if needed "degrees" || needed "turns" then
+                [ "(*)" ]
+
+            else
+                []
+           )
 
 
 readBasicsBodies : List String -> String -> Result { message : String } PreludeData
@@ -503,7 +509,10 @@ readBasicsBodies names source =
                 in
                 stockDeclaration "Basics" source target |> Result.andThen project
     in
-    if List.member "max" names && not (usesKernel "Utils" "gt" source) then
+    if List.any (\name -> List.member name names) [ "min", "abs", "clamp" ] && not (usesKernel "Utils" "lt" source) then
+        Err { message = "Expected the upstream lt kernel binding" }
+
+    else if (List.member "max" names || List.member "clamp" names) && not (usesKernel "Utils" "gt" source) then
         Err { message = "Expected the upstream gt kernel binding" }
 
     else
@@ -892,7 +901,10 @@ readBasics source =
                             else
                                 Err { message = "Expected the upstream " ++ name ++ " export and kernel binding" }
                     in
-                    traverse verify [ ( "toFloat", "Int -> Float" ), ( "floor", "Float -> Int" ), ( "ceiling", "Float -> Int" ), ( "remainderBy", "Int -> Int -> Int" ) ]
+                    traverse verify [ ( "toFloat", "Int -> Float" ), ( "floor", "Float -> Int" ), ( "ceiling", "Float -> Int" )
+                        , ( "pi", "Float" ), ( "e", "Float" ), ( "round", "Float -> Int" ), ( "truncate", "Float -> Int" ), ( "sqrt", "Float -> Float" )
+                        , ( "isNaN", "Float -> Bool" ), ( "isInfinite", "Float -> Bool" ), ( "xor", "Bool -> Bool -> Bool" )
+                        , ( "remainderBy", "Int -> Int -> Int" ) ]
                 )
             |> Result.andThen (\_ -> check ( "++", [ "right", "5" ], "append" ))
             |> Result.andThen
@@ -1445,7 +1457,7 @@ preludeExports basics types sources context functions =
 
 basicsFunctions : List String
 basicsFunctions =
-    [ "ceiling", "compare", "floor", "modBy", "not", "remainderBy", "toFloat" ] ++ basicsBodies
+    [ "ceiling", "compare", "e", "floor", "isInfinite", "isNaN", "modBy", "not", "pi", "remainderBy", "round", "sqrt", "toFloat", "truncate", "xor" ] ++ basicsBodies
 
 
 moduleDataScope : DataContext -> DataContext -> Dict String ModuleExports -> Source -> Result Error DataContext
@@ -5390,6 +5402,32 @@ builtinFunction context name =
             else
                 Nothing
 
+        constant literal =
+            if context.basics then
+                Just { params = [], kind = Floating, environment = [], invocation = Direct [ Wasm.F64Const (Decimal.bits literal), Wasm.I64ReinterpretF64 ] }
+
+            else
+                Nothing
+
+        basicsOrdering key comparison =
+            if context.basicsKernel then
+                Just
+                    { params = List.repeat 2 (Parameter "comparable")
+                    , kind = Boolean
+                    , environment = []
+                    , invocation =
+                        OrderedHelper (runtimeHelperKey context key)
+                            { locals = 0
+                            , body =
+                                [ Wasm.LocalGet 0, Wasm.LocalGet 1, Wasm.LocalGet 2, Wasm.Call (runtimeHelperKey context 5)
+                                , CustomRuntime.int 0, comparison, Wasm.I64ExtendI32U
+                                ]
+                            }
+                    }
+
+            else
+                Nothing
+
         basicsUnary : Kind -> Kind -> List Instruction -> Maybe CallTarget
         basicsUnary param kind instructions =
             if context.basics then
@@ -5526,6 +5564,73 @@ builtinFunction context name =
         "toFloat" ->
             basicsUnary Integer Floating [ Wasm.F64ConvertI64S, Wasm.I64ReinterpretF64 ]
 
+        "xor" ->
+            if context.basics then
+                Just { params = [ Boolean, Boolean ], kind = Boolean, invocation = Direct [ Wasm.I64Xor ], environment = [] }
+
+            else
+                Nothing
+
+        "pi" ->
+            constant "3.141592653589793"
+
+        "e" ->
+            constant "2.718281828459045"
+
+        "sqrt" ->
+            basicsUnary Floating Floating [ Wasm.F64ReinterpretI64, Wasm.F64Sqrt, Wasm.I64ReinterpretF64 ]
+
+        "isInfinite" ->
+            basicsUnary Floating Boolean [ Wasm.F64ReinterpretI64, Wasm.F64Abs, Wasm.F64Const { high = 0x7FF00000, low = 0 }, Wasm.F64Eq, Wasm.I64ExtendI32U ]
+
+        "isNaN" ->
+            -- After clearing the sign, only NaNs have bits above +infinity.
+            basicsUnary Floating Boolean [ Wasm.F64ReinterpretI64, Wasm.F64Abs, Wasm.I64ReinterpretF64, Wasm.F64Const { high = 0x7FF00000, low = 0 }, Wasm.I64ReinterpretF64, Wasm.I64GtU, Wasm.I64ExtendI32U ]
+
+        "round" ->
+            if context.basics then
+                -- Compare the fraction instead of adding 0.5, which can
+                -- round the predecessor of 0.5 up to 1 before flooring.
+                Just
+                    { params = [ Floating ], kind = Integer, environment = []
+                    , invocation =
+                        DirectHelper (runtimeHelperKey context 80)
+                            { locals = 0
+                            , body =
+                                [ Wasm.LocalGet 0, Wasm.F64ReinterpretI64, Wasm.F64Floor, Wasm.I64TruncF64S
+                                , Wasm.LocalGet 0, Wasm.F64ReinterpretI64, Wasm.LocalGet 0, Wasm.F64ReinterpretI64, Wasm.F64Floor, Wasm.F64Sub
+                                , Wasm.F64Const { high = 0x3FE00000, low = 0 }, Wasm.F64Ge, Wasm.I64ExtendI32U, Wasm.I64Add
+                                ]
+                            }
+                    }
+
+            else
+                Nothing
+
+        "truncate" ->
+            if context.basics then
+                -- Stock Elm narrows to signed i32. Remove whole multiples
+                -- of 2^32 before conversion; non-finite remainders become NaN.
+                let
+                    modulus =
+                        Wasm.F64Const { high = 0x41F00000, low = 0 }
+                in
+                Just
+                    { params = [ Floating ], kind = Integer, environment = []
+                    , invocation =
+                        DirectHelper (runtimeHelperKey context 81)
+                            { locals = 0
+                            , body =
+                                [ Wasm.LocalGet 0, Wasm.F64ReinterpretI64, Wasm.LocalGet 0, Wasm.F64ReinterpretI64
+                                , modulus, Wasm.F64Div, Wasm.F64Trunc, modulus, Wasm.F64Mul, Wasm.F64Sub
+                                , Wasm.I64TruncSatF64S, Wasm.I64Extend32S
+                                ]
+                            }
+                    }
+
+            else
+                Nothing
+
         "floor" ->
             basicsUnary Floating Integer [ Wasm.F64ReinterpretI64, Wasm.F64Floor, Wasm.I64TruncF64S ]
 
@@ -5570,24 +5675,11 @@ builtinFunction context name =
             else
                 Nothing
 
-        "gt" ->
-            if context.basicsKernel then
-                Just
-                    { params = List.repeat 2 (Parameter "comparable")
-                    , kind = Boolean
-                    , environment = []
-                    , invocation =
-                        OrderedHelper (runtimeHelperKey context 26)
-                            { locals = 0
-                            , body =
-                                [ Wasm.LocalGet 0, Wasm.LocalGet 1, Wasm.LocalGet 2, Wasm.Call (runtimeHelperKey context 5)
-                                , CustomRuntime.int 0, Wasm.I64GtS, Wasm.I64ExtendI32U
-                                ]
-                            }
-                    }
+        "lt" ->
+            basicsOrdering 82 Wasm.I64LtS
 
-            else
-                Nothing
+        "gt" ->
+            basicsOrdering 26 Wasm.I64GtS
 
         "Elm.Kernel.Basics.log" ->
             if context.basicsKernel then

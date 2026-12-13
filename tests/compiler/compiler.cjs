@@ -2542,6 +2542,28 @@ offset x =
     }
 });
 
+test('Basics numeric conversions handle ties, large values and non-finite inputs', async () => {
+    const { exports: f } = await instantiate(`module Demo exposing (nearest, cut, root, nan, infinite, narrow)
+import Basics as B
+nearest x = B.round x
+cut x = truncate x
+root x = sqrt x
+nan x = isNaN x
+infinite x = B.isInfinite x
+narrow x = truncate x < 0
+`);
+    for (const x of [0, -0, 0.49999999999999994, 0.5, 1.5, 2.5, -0.5, -0.5000000000000001, -1.5, -1.8,
+        2147483648, -2147483649, 4294967297.75, 2 ** 52 + 1, 2 ** 64 + 4096, Number.MAX_VALUE, NaN, Infinity, -Infinity]) {
+        if (Math.abs(x) < 2 ** 63) assert.equal(f.nearest(x), Math.round(x) | 0);
+        else assert.throws(() => f.nearest(x), WebAssembly.RuntimeError);
+        assert.equal(f.cut(x), x | 0);
+        assert.equal(f.narrow(x), Number((x | 0) < 0));
+        assert.equal(f.root(x), Math.sqrt(x));
+        assert.equal(f.nan(x), Number(Number.isNaN(x)));
+        assert.equal(f.infinite(x), Number(Math.abs(x) === Infinity));
+    }
+});
+
 test('Float division and rounding use f64 internally and at the host boundary', async () => {
     const { exports } = await instantiate(`module Demo exposing (lower, upper)
 import Basics as B exposing (toFloat)
