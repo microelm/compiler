@@ -1,0 +1,19 @@
+module Unicode exposing (shout, lowercase, backwards, digits)
+
+shout : String -> String
+shout text =
+    text
+        |> String.trim
+        |> String.toUpper
+
+lowercase : String -> String
+lowercase text =
+    String.toLower text
+
+backwards : String -> String
+backwards text =
+    String.reverse text
+
+digits : String -> String
+digits text =
+    String.filter Char.isDigit text

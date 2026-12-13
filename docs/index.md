@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Try Unicode string functions
+
+Open **Unicode: casing and character traversal**. Call `shout` with `  Straße!  ` to get `STRASSE!`. Compare `lowercase "ΟΣ ΟΣΑ"` → `"ος οσα"`: the last sigma in the first word changes form. Try `backwards "A🚀B"` → `"B🚀A"` and `digits "Room 42"` → `"42"`. Reversal keeps UTF-16 surrogate pairs together, but does not group combining marks with their base characters.
+
 ## Parse and total signed integers
 
 Open **Parse and total signed integers** and enter `40 +5 ignored -3`. The `total` export returns `42`, and `largest` returns `40`. Both split the input with `String.words` and use `List.filterMap String.toInt` to keep only valid integers. If no words parse, both exports return zero.

@@ -729,6 +729,16 @@ dottedI =
     }
 });
 
+test('workbench Unicode example exports callable string transformations', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(read('workbench/unicode.txt'));
+    const call = (name, value) => invoke(exports, metadata.find(fn => fn.name === name), [value]);
+    assert.equal(call('shout', '  Straße!  '), 'STRASSE!');
+    assert.equal(call('lowercase', 'ΟΣ ΟΣΑ'), 'ος οσα');
+    assert.equal(call('backwards', 'A🚀B'), 'B🚀A');
+    assert.equal(call('digits', 'Room 42'), '42');
+});
+
 test('Unicode casing preserves expansions, supplementary letters and final sigma context', async () => {
     const { invoke } = await import('../../src/script/playground/host.js');
     const { exports, metadata } = await instantiate(`module Demo exposing (upper, lower, mapUpper, expanded, locale)
