@@ -11,7 +11,6 @@ const { compileProject } = require('../../tools/compile.cjs');
 const { Elm } = require(path.resolve(process.argv[2]));
 
 test('both unchanged elm/parser 1.1.0 modules parse, including their operator declarations', async () => {
-    // Syntax only: the native Parser kernels are not linked yet.
     for (const [name, imports] of [
         ['Parser', ['Char', 'Parser.Advanced', 'Set']],
         ['Parser.Advanced', ['Char', 'Elm.Kernel.Parser', 'Set']],
@@ -37,6 +36,45 @@ function fixture(tmp) {
     fs.copyFileSync(path.join(__dirname, 'elm.json'), path.join(root, 'elm.json'));
     return root;
 }
+
+test('unchanged elm/parser 1.1.0 executes sequences, numbers and source positions', async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'microelm-parser-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const root = fixture(home);
+    const pkg = '0.19.1/packages/elm/parser/1.1.0';
+    const parser = path.join(home, pkg);
+    fs.cpSync(path.resolve(__dirname, '../../deps/elm-parser'), parser, { recursive: true });
+    const app = JSON.parse(fs.readFileSync(path.join(root, 'elm.json')));
+    app.dependencies.direct['elm/parser'] = '1.1.0';
+    fs.writeFileSync(path.join(root, 'elm.json'), JSON.stringify(app));
+    const binary = new WebAssembly.Module(await compileProject(Elm, root, 'Parsing', home));
+    assert.deepEqual(WebAssembly.Module.imports(binary), []);
+    const { exports } = new WebAssembly.Instance(binary);
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const inputs = ['[42]', '[0xff, 0b11, 0o10, 1.25e2,]', '[]', '[1,,]', '[2]x', 'abc:foo!', 'x:\n🚀!', 'x:no', '42'];
+    const actual = inputs.map(text => ['total', 'locate', 'advanced'].map(name =>
+        invoke(exports, { name, inputs: ['String'], result: 'Int' }, [text])));
+    assert.deepEqual(actual, [
+        [42,-101,-1], [391,-101,-1], [0,-101,-1], [-1,-101,-1], [-1,-101,-1],
+        [-1,110,-1], [-1,204,-1], [-1,-105,-1], [-1,-101,42],
+    ]);
+    fs.writeFileSync(path.join(root, 'src/Private.elm'), 'module Private exposing (run)\nimport Elm.Kernel.Parser\nrun = 0');
+    await assert.rejects(compileProject(Elm, root, 'Private', home), /unexposed module: Elm.Kernel.Parser/);
+
+    // Only the stock compiler uses its JS kernel. Never bundle it with MicroElm.
+    const original = process.env.ELM_PARSER_SOURCE || path.join(process.env.ELM_HOME || path.join(os.homedir(), '.elm'), pkg);
+    const kernel = path.resolve(original, 'src/Elm/Kernel/Parser.js');
+    await t.test('compare with stock elm/parser', { skip: !fs.existsSync(kernel) && !process.env.ELM_PARSER_SOURCE && 'install elm/parser 1.1.0 or set ELM_PARSER_SOURCE' }, async () => {
+        fs.mkdirSync(path.join(parser, 'src/Elm/Kernel'), { recursive: true });
+        fs.symlinkSync(kernel, path.join(parser, 'src/Elm/Kernel/Parser.js'));
+        const result = spawnSync(process.env.ELM || 'elm', ['make', 'src/ParserOracle.elm', '--optimize', '--output=parser.js'], {
+            cwd: root, env: { ...process.env, ELM_HOME: home }, encoding: 'utf8',
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const oracle = require(path.join(root, 'parser.js')).Elm.ParserOracle.init({ flags: inputs });
+        assert.deepEqual(actual, await new Promise(resolve => oracle.ports.results.subscribe(resolve)));
+    });
+});
 
 test('offline resolver follows package-private and indirect imports only within their owners', async t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'microelm-project-'));

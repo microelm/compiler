@@ -9,7 +9,7 @@ status: reference
 
 ## Bootstrap scope
 
-Start with the pure [`MicroElm.Compiler.compile`](https://github.com/microelm/compiler/blob/release/src/MicroElm/Compiler.elm) entry point and its transitive dependencies: nine MicroElm modules, five `Wasm.Core` modules, and four vendored PEG modules (18 source modules total), plus the `elm/core` APIs they use. The browser workbench and its ports, `elm/json` integration, the PEG test helper, and `UniversalEncoder` are outside that source set. Keep the existing JavaScript workbench as a reference host rather than porting it or TEA.
+Start with the pure [`MicroElm.Compiler.compile`](https://github.com/microelm/compiler/blob/release/src/MicroElm/Compiler.elm) entry point and its transitive dependencies: eleven MicroElm modules, five `Wasm.Core` modules, and four vendored PEG modules (20 source modules total), plus the `elm/core` APIs they use. The browser workbench and its ports, `elm/json` integration, the PEG test helper, and `UniversalEncoder` are outside that source set. Keep the existing JavaScript workbench as a reference host rather than porting it or TEA.
 
 | Blocker | Evidence in the source | What the bootstrap needs |
 | --- | --- | --- |

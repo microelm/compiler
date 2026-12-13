@@ -26,7 +26,9 @@ The offline loader expects Elm 0.19.1, the bundled `elm/core` 1.0.5 projection, 
 
 `make test-compat` compares a pure [application module](tests/compat/src/Example.elm) with stock `elm make`, not with another build of MicroElm. The stock-only worker sends results via a port. The test uses an isolated copy of the Elm registry and cached core/json packages plus unchanged sources for [elm-community/maybe-extra 5.3.0](https://github.com/elm-community/maybe-extra/tree/5.3.0) ([license](deps/maybe-extra/LICENSE)) and [elm-community/dict-extra 2.4.0](https://github.com/elm-community/dict-extra/tree/2.4.0) ([license](deps/dict-extra/LICENSE)). It also checks that both compilers reject invalid programs. `make self-host` separately checks a byte-identical compiler rebuild.
 
-The compatibility suite also parses both unchanged Elm modules from [elm/parser 1.1.0](https://github.com/elm/parser/tree/1.1.0) ([license](deps/elm-parser/LICENSE)). It checks `|=` (left, precedence 5) and `|.` (left, precedence 6) with executable test implementations. This is **syntax coverage**, not a working parser package: the seven native `Elm.Kernel.Parser` operations are not implemented. The fixture contains no JavaScript kernel. Arbitrary application-defined operators are not supported.
+Both unchanged Elm modules from [elm/parser 1.1.0](https://github.com/elm/parser/tree/1.1.0) ([license](deps/elm-parser/LICENSE)) execute in Wasm. The project resolver supplies seven private [parser operations](src/core/Elm/Kernel/Parser.elm) written in Elm and compiled with the package. The [fixture](tests/compat/src/Parsing.elm) checks sequences, number formats, UTF-16 positions and failures. Only the package fixities `|=` and `|.` are supported, not arbitrary application-defined operators.
+
+`make test-compat` always runs the Wasm parser fixture. To compare it with stock Elm too, install `elm/parser` 1.1.0 in the Elm cache or set `ELM_PARSER_SOURCE` to an unpacked copy of that release. Only the stock compiler uses its JavaScript kernel. The Wasm scanner uses temporary strings, so large inputs can exhaust the normal per-instance arena.
 
 ## Compiler stages
 
@@ -78,4 +80,4 @@ Top-level helpers can use explicit constraints such as `square : number -> numbe
 
 ## Self-hosting
 
-The [self-hosting inventory](docs/self-hosting.md) describes the source closure, private compiler mailbox and two-generation check. Self-hosting verifies the compiler's own dependency graph, not compatibility with every Elm package. For example, `elm/parser` 1.1.0 uses `Elm.Kernel.Parser` and custom operators; it is not a pure Elm dependency and is not included in the passing corpus.
+The [self-hosting inventory](docs/self-hosting.md) describes the source closure, private compiler mailbox and two-generation check. Self-hosting verifies the compiler's own dependency graph, not compatibility with every Elm package. Both generations also compile and execute a fixture using unchanged `elm/parser` 1.1.0.

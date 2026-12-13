@@ -5479,8 +5479,17 @@ functionValue expected scope name index params result captures =
                     generatedCallback scope (generatedKey index 3) kind arity (captureCodes ++ capturedWitness) { kind = result, code = code, localLimit = arity, lifted = [] }
             in
             { closure | lifted = closure.lifted ++ extra.lifted, localLimit = max closure.localLimit extra.localLimit }
+        -- A lifted lambda has already checked its body. A variant such as
+        -- Done can leave the other variant's payload open for sibling calls.
+        openVariant =
+            case kind of
+                Function inputs (Custom _ _) ->
+                    name.text == "$lambda" && List.all Kind.isResolved inputs
+
+                _ ->
+                    False
     in
-    if Kind.isResolved kind then
+    if Kind.isResolved kind || openVariant then
         Result.map generate witness
 
     else

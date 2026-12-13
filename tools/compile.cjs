@@ -29,7 +29,7 @@ async function buildProject(Elm, root, entryName, home = process.env.ELM_HOME ||
         const pkg = manifest(dir);
         if (pkg.type !== 'package' || pkg.name !== id || pkg.version !== pins[id]) throw new Error(`Package mismatch: ${dir}`);
         const exposed = new Set(Object.values(pkg['exposed-modules']).flat());
-        const owner = { dirs: [path.join(dir, 'src')], deps: pkg.dependencies, exposed };
+        const owner = { id, dirs: [path.join(dir, 'src')], deps: pkg.dependencies, exposed };
         packages.set(id, owner);
         return owner;
     }
@@ -54,7 +54,15 @@ async function buildProject(Elm, root, entryName, home = process.env.ELM_HOME ||
         if (info.error) throw new Error(`${file}: ${info.error}`);
         if (info.name !== name) throw new Error(`${file}: expected module ${name}, got ${info.name}`);
         sources.set(name, { file, source });
-        for (const imported of info.imports) await visit(imported, provider);
+        for (const imported of info.imports) {
+            if (imported === 'Elm.Kernel.Parser' && name === 'Parser.Advanced' && provider.id === 'elm/parser' && pins['elm/parser'] === '1.1.0') {
+                const kernel = path.resolve(__dirname, '../src/core/Elm/Kernel/Parser.elm');
+                if (sources.has(imported)) throw new Error(`Conflicting module identities: ${imported}`);
+                sources.set(imported, { file: kernel, source: read(kernel) });
+            } else {
+                await visit(imported, provider);
+            }
+        }
     }
 
     await visit(entryName, application, true);
