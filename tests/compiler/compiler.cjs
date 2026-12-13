@@ -2716,6 +2716,26 @@ callback n = apply complement (apply (B.shiftLeftBy 2) n)
     assert.equal(exports.callback(10), ~40);
 });
 
+test('unannotated numeric helpers generalize across calls without changing concrete exports', async () => {
+    const { exports, metadata } = await instantiate(`module Demo exposing (whole, fractional, defaultSquare, forced)
+square x = x * x
+step n = square n + 1
+whole x = step x
+fractional x = step (x / 2)
+defaultSquare n = n * n
+forced x = floor (x + 1)
+`);
+    assert.deepEqual(metadata.map(item => [item.inputs[0], item.result]), [
+        ['Int', 'Int'], ['Float', 'Float'], ['Int', 'Int'], ['Float', 'Int'],
+    ]);
+    assert.equal(exports.whole(4), 17);
+    assert.equal(exports.fractional(3), 3.25);
+    assert.equal(exports.defaultSquare(-7), 49);
+    assert.equal(exports.forced(1.75), 2);
+    const bad = await compile('module Demo exposing (answer)\nsquare x = x * x\nanswer = square True');
+    assert.match(bad.error?.message, /Expected Int, got Bool/);
+});
+
 test('the Numbers workbench shares a numeric definition across Int and Float exports', async () => {
     const { exports } = await instantiate(read('workbench/numbers.txt'));
     assert.equal(exports.squareInt(12), 144);

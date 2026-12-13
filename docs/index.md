@@ -27,6 +27,10 @@ Enter `World` and select **Call**. The result is `Hello, World!`. Download the W
 
 Choose **Numbers: shared Int and Float arithmetic**, then compile. Both `squareInt` and `squareFloat` call the same `square : number -> number` helper. Try `12` and `1.5` to get `144` and `2.25`. The host only sees the concrete signatures. For a square root, call `power` with `9` and `0.5`.
 
+## Try inference without annotations
+
+Compile **Inferred exports: no type annotations**. The host sees `greet : String -> String`, `isPositive : Int -> Bool` and `half : Float -> Float`. The two mutually recursive helpers behind `isEven` are private. For a polymorphic example, switch back to **Numbers**, remove only the `square : number -> number` line and recompile. Both square exports still work.
+
 ## Pass mixed types
 
 Select **Host ABI: Bool, Float and String to Bytes** and compile it. In `pack`, check **active**, enter `21.5` for **value** and `Lab` for **name**, then click **Call**. Copy the eight hex bytes `01 00 00 ac 41 4c 61 62` into the readers:

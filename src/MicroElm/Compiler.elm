@@ -1683,7 +1683,7 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
         |> Result.andThen
             (\context ->
                 prepareFunctions context plan.start source
-                    |> Result.andThen (lowerApplication context operators modules source plan.lifts)
+                    |> Result.andThen (lowerApplication Set.empty context operators modules source plan.lifts)
                     |> Result.andThen
                         (\( inferred, groups ) ->
                             Result.map2
@@ -1713,8 +1713,8 @@ publicFunctions source functions =
         |> Result.map Dict.fromList
 
 
-lowerApplication : DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
-lowerApplication context operators modules source lifts functions =
+lowerApplication : Set String -> DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
+lowerApplication exports context operators modules source lifts functions =
     importedFunctions modules source
         |> Result.andThen
             (\imported ->
@@ -1723,7 +1723,7 @@ lowerApplication context operators modules source lifts functions =
                         Dict.union imported operators
 
                     inferred =
-                        inferFunctions context environment source functions
+                        inferFunctions exports context environment source functions
                 in
                 traverse (lowerFunction (Dict.union inferred environment) lifts context) (List.sortBy .index (Dict.values inferred))
                     |> Result.map (Tuple.pair inferred)
@@ -1753,8 +1753,8 @@ prepareFunctions dataContext start source =
             )
 
 
-inferFunctions : DataContext -> Functions -> Source -> Functions -> Functions
-inferFunctions dataContext imported source defaults =
+inferFunctions : Set String -> DataContext -> Functions -> Source -> Functions -> Functions
+inferFunctions exports dataContext imported source defaults =
     let
         fixed =
             Set.fromList (List.map (Tuple.first >> .text) source.signatures)
@@ -1803,7 +1803,7 @@ inferFunctions dataContext imported source defaults =
 
                             inferred =
                                 if acyclic && List.all (\dependency -> not (Dict.member dependency candidates) || Set.member dependency known) dependencies then
-                                    Infer.signature (environment ready) function.definition
+                                    Infer.signature (not (Set.member name exports)) (environment ready) function.definition
 
                                 else
                                     Nothing
@@ -2509,7 +2509,7 @@ lowerEntry : ExportProfile -> DataContext -> Functions -> Dict String ModuleExpo
 lowerEntry profile context operators modules source lifts declared =
     let
         lowerBodies () =
-            lowerApplication context operators modules source lifts declared
+            lowerApplication (Set.fromList (List.map .text (exportNames source))) context operators modules source lifts declared
     in
     publicTypes context source
         |> Result.andThen
@@ -5043,28 +5043,34 @@ functionValue expected scope name index params result captures =
         template =
             Function params result
 
+        -- A numeric callback with no surrounding type defaults to Int. Use
+        -- the same concrete substitution for both its signature and witness.
+        defaultNumber variable solved =
+            if Kind.isNumberName variable && not (Dict.member variable solved) then
+                Dict.insert variable Integer solved
+
+            else
+                solved
+
         substitutions =
             Kind.constrain template expected Dict.empty
+                |> Maybe.withDefault Dict.empty
+                |> Dict.map (\_ -> closeCallbackKind)
+                |> (\solved -> List.foldl defaultNumber solved (Set.toList (Kind.parameters template)))
 
         kind =
             if Kind.isResolved template then
                 template
 
             else
-                case ( expected, substitutions ) of
-                    ( Function _ _, Just solved ) ->
-                        -- Pick one consistent representation for unconstrained generic slots at this use site.
-                        Kind.instantiate (Dict.map (\_ -> closeCallbackKind) solved) template
-
-                    _ ->
-                        template
+                Kind.instantiate substitutions template
 
         witness =
             if needsComparison { params = params, result = result } then
-                comparisonArguments { scope | nextSlot = scope.nextSlot + 1 } name.span (result :: params) (Maybe.withDefault Dict.empty substitutions)
+                comparisonArguments { scope | nextSlot = scope.nextSlot + 1 } name.span (result :: params) substitutions
 
             else if needsEquality { params = params, result = result } then
-                Maybe.andThen (Dict.get equalityType) substitutions
+                Dict.get equalityType substitutions
                     |> Maybe.withDefault Unresolved
                     |> equalityWitness { scope | nextSlot = scope.nextSlot + 1 } name.span
 

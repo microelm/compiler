@@ -14,6 +14,7 @@ type alias Signature =
 type alias State =
     { next : Int
     , solutions : Dict String Kind
+    , numbers : List Kind
     , comparisons : List ( Bool, Kind )
     , projections : List Projection
     , appends : List Kind
@@ -26,7 +27,7 @@ type alias Projection =
 
 initial : State
 initial =
-    { next = 0, solutions = Dict.empty, comparisons = [], projections = [], appends = [] }
+    { next = 0, solutions = Dict.empty, numbers = [], comparisons = [], projections = [], appends = [] }
 
 
 type alias Infer a =
@@ -43,8 +44,8 @@ type alias Environment =
 {-| Infer a signature in a fresh context. Unsolved variables become the parameters
 of the signature, which the caller instantiates independently at every call.
 -}
-signature : Environment -> Definition -> Maybe Signature
-signature outer definition =
+signature : Bool -> Environment -> Definition -> Maybe Signature
+signature generalizeNumbers outer definition =
     collect (always fresh) definition.params initial
         |> Maybe.andThen
             (\( params, state ) ->
@@ -52,7 +53,7 @@ signature outer definition =
                     environment =
                         { outer | locals = parameterBindings definition.params params }
                 in
-                (infer environment definition.body |> andThen (\body -> solveDeferred |> after (succeed body))) state
+                (infer environment definition.body |> andThen (\body -> solveConstraints generalizeNumbers |> after (succeed body))) state
                     |> Maybe.map
                         (\( body, solved ) ->
                             { params = List.map (normalize solved) params, result = normalize solved body }
@@ -451,68 +452,58 @@ infer env expr =
                     )
 
         Negate value ->
-            infer env value
-                |> andThen
-                    (\kind ->
-                        if kind == Floating then
-                            succeed Floating
-
-                        else
-                            unify Integer kind |> after (succeed Integer)
-                    )
+            infer env value |> andThen requireNumber
 
         Binary operator left right ->
             let
-                operand =
-                    case operator of
-                        And ->
-                            Just Boolean
+                operands : Kind -> Infer Kind
+                operands kind =
+                    inferAs env kind left
+                        |> after (inferAs env kind right)
+                        |> after (succeed kind)
 
-                        Or ->
-                            Just Boolean
+                numeric : () -> Infer Kind
+                numeric () =
+                    case ( left.node, right.node ) of
+                        ( IntLiteral _, _ ) ->
+                            infer env right |> andThen requireNumber
 
-                        Add ->
-                            Just Integer
-
-                        Subtract ->
-                            Just Integer
-
-                        Multiply ->
-                            Just Integer
-
-                        Power ->
-                            Just Integer
-
-                        Divide ->
-                            Just Integer
-
-                        FloatDivide ->
-                            Just Floating
+                        ( _, IntLiteral _ ) ->
+                            infer env left |> andThen requireNumber
 
                         _ ->
-                            Nothing
+                            infer env left
+                                |> andThen
+                                    (\kind ->
+                                        inferAs env kind right |> after (requireNumber kind)
+                                    )
             in
-            case operand of
-                Just kind ->
-                    let
-                        operands target =
-                            inferAs env target left
-                                |> after (inferAs env target right)
-                                |> after (succeed target)
-                    in
-                    if List.member operator [ Add, Subtract, Multiply, Power ] then
-                        \state ->
-                            case operands Integer state of
-                                Nothing ->
-                                    operands Floating state
+            case operator of
+                And ->
+                    operands Boolean
 
-                                result ->
-                                    result
+                Or ->
+                    operands Boolean
 
-                    else
-                        operands kind
+                Add ->
+                    numeric ()
 
-                Nothing ->
+                Subtract ->
+                    numeric ()
+
+                Multiply ->
+                    numeric ()
+
+                Power ->
+                    numeric ()
+
+                Divide ->
+                    operands Integer
+
+                FloatDivide ->
+                    operands Floating
+
+                _ ->
                     infer env left
                         |> andThen
                             (\first ->
@@ -598,9 +589,58 @@ requireComparison allowBool kind =
         Just ( (), { state | comparisons = ( allowBool, kind ) :: state.comparisons } )
 
 
+requireNumber : Kind -> Infer Kind
+requireNumber kind =
+    \state ->
+        case normalize state kind of
+            Parameter _ ->
+                Just ( kind, { state | numbers = kind :: state.numbers } )
+
+            resolved ->
+                if resolved == Integer || resolved == Floating || Kind.isNumberVariable resolved then
+                    Just ( resolved, state )
+
+                else
+                    Nothing
+
+
 solveDeferred : Infer ()
 solveDeferred =
-    solveProjections |> after solveAppends |> after solveComparisons
+    solveConstraints False
+
+
+solveConstraints : Bool -> Infer ()
+solveConstraints generalizeNumbers =
+    solveProjections
+        |> after solveAppends
+        |> after solveComparisons
+        |> after (solveNumbers generalizeNumbers)
+
+
+-- Defer defaulting until other uses have had a chance to require Float.
+-- Non-entry top-level helpers can pass numeric evidence through the existing
+-- number calling convention; concrete ABI exports still default to Int.
+solveNumbers : Bool -> Infer ()
+solveNumbers generalize state =
+    let
+        check : Kind -> Infer ()
+        check kind =
+            \current ->
+                case normalize current kind of
+                    Parameter name ->
+                        if not generalize then
+                            unify kind Integer current
+
+                        else if Kind.isNumberName name then
+                            succeed () current
+
+                        else
+                            unify kind (Parameter ("number" ++ name)) current
+
+                    resolved ->
+                        (requireNumber resolved |> after (succeed ())) current
+    in
+    (collect check state.numbers |> after (succeed ())) state
 
 
 solveAppends : Infer ()
@@ -879,6 +919,7 @@ instantiateSignature target =
                 Dict.toList substitutions
                     |> List.filter (Tuple.first >> Kind.isComparableName)
                     |> collect (Tuple.second >> requireComparison False)
+                    |> after (collect (Tuple.second >> requireNumber) (List.filter (Tuple.first >> Kind.isNumberName) (Dict.toList substitutions)))
                     |> after (succeed instance_)
             )
 
