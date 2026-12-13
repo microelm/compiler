@@ -41,6 +41,8 @@ function compileInWasm(wasm, source, libraries, bootstrap) {
 }
 
 const fixtures = [
+    { name: 'unchanged list-extra', entry: read('tests/compat/src/Lists.elm'), exported: 'score',
+      libs: modules('deps/list-extra/src', ['List.Extra']), input: [1, 2, 40], expected: [42715, 32437, 51742] },
     { name: 'unchanged basics-extra', entry: read('tests/compat/src/Helpers.elm'), exported: 'score',
       libs: modules('deps/basics-extra/src', ['Basics.Extra']), input: [44, 0], expected: [12, 4] },
     { name: 'unchanged elm/parser', entry: `module Demo exposing (answer)

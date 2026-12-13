@@ -147,7 +147,7 @@ test('pinned Elm project agrees with stock Elm 0.19.1', async t => {
         return result;
     }
     const compile = () => compileProject(Elm, root, 'Example', home);
-    await t.test('maybe-extra, dict-extra and basics-extra: callbacks, arrays and constrained aliases', async () => {
+    await t.test('unchanged community packages: callbacks, arrays, equality and constrained aliases', async () => {
         const result = stock();
         assert.equal(result.status, 0, result.stderr);
         const inputs = [-2147483648, -1, 0, 1, 2, 10, 40, 1000000];
@@ -157,10 +157,14 @@ test('pinned Elm project agrees with stock Elm 0.19.1', async t => {
         assert.deepEqual(WebAssembly.Module.imports(binary), []);
         const { exports } = new WebAssembly.Instance(binary);
         assert.deepEqual(Object.keys(exports).sort(), ['rank', 'score']);
-        const helpers = new WebAssembly.Module(await compileProject(Elm, root, 'Helpers', home));
-        assert.deepEqual(WebAssembly.Module.imports(helpers), []);
-        const extra = new WebAssembly.Instance(helpers).exports;
-        assert.deepEqual(inputs.map(n => [n, exports.score(n), exports.rank(n), extra.score(n)]), expected);
+        async function score(moduleName) {
+            const wasm = new WebAssembly.Module(await compileProject(Elm, root, moduleName, home));
+            assert.deepEqual(WebAssembly.Module.imports(wasm), []);
+            return new WebAssembly.Instance(wasm).exports.score;
+        }
+        const helpers = await score('Helpers');
+        const lists = await score('Lists');
+        assert.deepEqual(inputs.map(n => [n, exports.score(n), exports.rank(n), helpers(n), lists(n)]), expected);
     });
     for (const [label, body, title, diagnostic] of [
         ['package visibility', 'import Elm.JsArray\nscore n = n', 'MODULE NOT FOUND', /unexposed module: Elm.JsArray/],
