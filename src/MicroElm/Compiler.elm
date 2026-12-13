@@ -210,12 +210,16 @@ compileFor profile core applicationModules source =
                     hasMaybe =
                         List.member "Maybe" imports
 
+                    reductions =
+                        listReductions
+                            |> List.filter (\( name, _ ) -> List.any (referencesCoreValues "List" [ name ]) (parsed :: libraries))
+
                     listModule =
                         if not (strings.lists || List.any (\item -> item.usesLists || List.any (\dependency -> dependency.name.text == "List") item.imports) (parsed :: libraries)) then
                             Ok Nothing
 
                         else if List.member "List" imports then
-                            loadCoreSource modules (readList hasMaybe) "List" |> Result.map Just
+                            loadCoreSource modules (readList hasMaybe (List.member "Basics" imports) (List.map Tuple.first reductions)) "List" |> Result.map Just
 
                         else
                             Err (problem "Compile" Nothing "List syntax and types require a List import in Prelude.elm")
@@ -242,7 +246,7 @@ compileFor profile core applicationModules source =
                                 (\decls ->
                                     let
                                         needed =
-                                            List.concatMap referencesBasics (parsed :: libraries) |> Set.fromList |> Set.toList
+                                            (List.map Tuple.second reductions ++ List.concatMap referencesBasics (parsed :: libraries)) |> Set.fromList |> Set.toList
                                     in
                                     if List.member "Basics" imports && not (List.isEmpty needed) then
                                         loadCoreSource modules (readBasicsBodies needed) "Basics" |> Result.map (\decl -> decl :: decls)
@@ -289,17 +293,22 @@ loadCoreSource modules parse name =
         |> Result.andThen (\text -> parse text |> Result.mapError (\error -> coreError name error.message))
 
 
+listReductions : List ( String, String )
+listReductions =
+    [ ( "sum", "(+)" ), ( "product", "(*)" ), ( "minimum", "min" ), ( "maximum", "max" ) ]
+
+
 listHelpers : List String
 listHelpers =
-    [ "all", "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "indexedMap", "isEmpty", "length", "map", "map2", "member", "partition", "range", "repeat", "reverse", "singleton", "sort", "sortBy", "take", "unzip" ]
+    [ "all", "any", "append", "concat", "concatMap", "drop", "filter", "filterMap", "foldl", "foldr", "head", "indexedMap", "intersperse", "isEmpty", "length", "map", "map2", "map3", "map4", "map5", "member", "partition", "range", "repeat", "reverse", "singleton", "sort", "sortBy", "sortWith", "tail", "take", "unzip" ]
 
 
 type alias ListModule =
     { source : Source, stock : Bool, usesMaybe : Bool }
 
 
-readList : Bool -> String -> Result { message : String } ListModule
-readList hasMaybe source =
+readList : Bool -> Bool -> List String -> String -> Result { message : String } ListModule
+readList hasMaybe hasBasics reductions source =
     let
         parse =
             Parser.parseCore >> Result.mapError (\error -> { message = error.message })
@@ -308,16 +317,19 @@ readList hasMaybe source =
             stockHeader source
 
         helpers =
-            if hasMaybe then
-                listHelpers
-
-            else
-                List.filter (\helper -> helper /= "head" && helper /= "filterMap") listHelpers
+            (listHelpers ++ reductions)
+                |> List.filter (\helper -> hasBasics || helper /= "sortWith")
+                |> List.filter (\helper -> hasMaybe || not (List.member helper [ "head", "tail", "filterMap", "minimum", "maximum" ]))
 
         natives =
             [ ( "sortBy", "sortBy : (a -> comparable) -> List a -> List a", "key xs" )
-            , ( "map2", "map2 : (a -> b -> result) -> List a -> List b -> List result", "fn left right" )
+            , ( "map2", "map2 : (a -> b -> result) -> List a -> List b -> List result", "fn xs ys" )
+            , ( "map3", "map3 : (a -> b -> c -> result) -> List a -> List b -> List c -> List result", "fn xs ys zs" )
+            , ( "map4", "map4 : (a -> b -> c -> d -> result) -> List a -> List b -> List c -> List d -> List result", "fn xs ys zs ws" )
+            , ( "map5", "map5 : (a -> b -> c -> d -> e -> result) -> List a -> List b -> List c -> List d -> List e -> List result", "fn xs ys zs ws vs" )
+            , ( "sortWith", "sortWith : (a -> a -> Order) -> List a -> List a", "compareItems xs" )
             ]
+                |> List.filter (\( name, _, _ ) -> List.member name helpers)
 
         kernelValid ( name, signature, _ ) =
             usesKernel "List" name source && String.contains ("\n" ++ signature ++ "\n") source
@@ -342,10 +354,10 @@ readList hasMaybe source =
         Err { message = "Expected the upstream (::) fixity and kernel binding" }
 
     else if not (List.all kernelValid natives) then
-        Err { message = "Expected the upstream List.sortBy and List.map2 signatures and kernel bindings" }
+        Err { message = "Expected the upstream List sorting and mapping signatures and kernel bindings" }
 
     else
-        traverse (stockDeclaration "List" source) (private ++ List.filter (\helper -> helper /= "sortBy" && helper /= "map2") helpers)
+        traverse (stockDeclaration "List" source) (private ++ List.filter (\helper -> not (List.any (\( name, _, _ ) -> name == helper) natives)) helpers)
             |> Result.andThen
                 (\bodies ->
                     parse
@@ -1335,7 +1347,7 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
             |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix, staticStrings = pool.offsets, compactParses = profile == BootstrapProfile })
             |> Result.andThen
                 (\base ->
-                    lowerCore base listImports coreLifts appCount listModule
+                    lowerCore base dataPlans listImports coreLifts appCount listModule
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 lowerPreludeFunctions base nativeModules operators dataPlans
@@ -2024,8 +2036,8 @@ inferFunctions exports dataContext imported source defaults =
         independent
 
 
-lowerCore : DataContext -> List CustomType -> Dict Int Int -> Int -> Maybe ListModule -> Result Error ( Functions, List (List IndexedFunction) )
-lowerCore dataContext imports liftIndices start core =
+lowerCore : DataContext -> List ModulePlan -> List CustomType -> Dict Int Int -> Int -> Maybe ListModule -> Result Error ( Functions, List (List IndexedFunction) )
+lowerCore dataContext plans imports liftIndices start core =
     case core of
         Nothing ->
             Ok ( Dict.empty, [] )
@@ -2033,8 +2045,29 @@ lowerCore dataContext imports liftIndices start core =
         Just { source, stock } ->
             let
                 scope =
-                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports) ++ List.map (Tuple.first >> .text) source.tuples)
+                    restrictTypes (List.map (.name >> .text) (source.customTypes ++ imports) ++ List.map (Tuple.first >> .text) source.tuples ++ (if stock then [ "Order" ] else []))
                         { dataContext | basics = stock, listKernel = stock }
+
+                -- List uses Basics callbacks, while Basics.(++) needs List.append.
+                -- Resolve their signatures before lowering either module.
+                callbacks =
+                    case List.head (List.filter (\plan -> plan.source.name.text == "Basics") plans) of
+                        Just plan ->
+                            if stock then
+                                prepareFunctions dataContext plan.start plan.source
+                                    |> Result.map
+                                        (Dict.foldl
+                                            (\name function acc ->
+                                                Dict.insert (Dict.get name basicsOperators |> Maybe.withDefault name) function acc
+                                            )
+                                            Dict.empty
+                                        )
+
+                            else
+                                Ok Dict.empty
+
+                        Nothing ->
+                            Ok Dict.empty
 
                 checked =
                     case source.imports of
@@ -2057,9 +2090,9 @@ lowerCore dataContext imports liftIndices start core =
                                                     functions
                                             )
             in
-            checked
+            Result.map2 Tuple.pair checked callbacks
                 |> Result.andThen
-                    (\functions ->
+                    (\( functions, basics ) ->
                         source.consOperator
                             |> Maybe.andThen (\name -> Dict.get name.text functions)
                             |> Result.fromMaybe (problem "Core" Nothing "Declare (::) and define its target function")
@@ -2069,10 +2102,10 @@ lowerCore dataContext imports liftIndices start core =
                                         operators =
                                             Dict.singleton "(::)" cons
                                     in
-                                    traverse (lowerFunction (Dict.union operators functions) liftIndices scope) (Dict.values functions)
+                                    traverse (lowerFunction (Dict.union operators (Dict.union functions basics)) liftIndices scope) (Dict.values functions)
                                         |> Result.map
                                             (Tuple.pair
-                                                (List.filterMap (\name -> Dict.get name functions |> Maybe.map (Tuple.pair ("List." ++ name))) listHelpers
+                                                (List.filterMap (\name -> Dict.get name functions |> Maybe.map (Tuple.pair ("List." ++ name))) (listHelpers ++ List.map Tuple.first listReductions)
                                                     |> Dict.fromList
                                                     |> Dict.union operators
                                                 )
@@ -3495,7 +3528,15 @@ lowerUnfusedCall expected functions scope name args target =
                                     contextualize original
                        )
                     |> Result.andThen
-                        (\( substitutions, values ) ->
+                        (\( solved, values ) ->
+                            let
+                                substitutions =
+                                    if applyingResult then
+                                        solved
+
+                                    else
+                                        List.foldl defaultNumber solved (Set.toList (Kind.parameters target.kind))
+                            in
                             witnessArgument scope name target substitutions
                                 |> Result.map
                                     (\witness ->
@@ -5283,20 +5324,22 @@ localCallback expected scope name local =
         |> Result.andThen (functionValue expected scope name local.index local.params local.kind)
 
 
+-- When no argument or result supplies numeric evidence (e.g. List.sum []),
+-- use the same default for the result type and its runtime witness.
+defaultNumber : String -> Dict String Kind -> Dict String Kind
+defaultNumber variable solved =
+    if Kind.isNumberName variable && (Dict.get variable solved |> Maybe.withDefault Unresolved) == Unresolved then
+        Dict.insert variable Integer solved
+
+    else
+        solved
+
+
 functionValue : Kind -> Scope -> Name -> Int -> List Kind -> Kind -> List Local -> Result Error Typed
 functionValue expected scope name index params result captures =
     let
         template =
             Function params result
-
-        -- A numeric callback with no surrounding type defaults to Int. Use
-        -- the same concrete substitution for both its signature and witness.
-        defaultNumber variable solved =
-            if Kind.isNumberName variable && not (Dict.member variable solved) then
-                Dict.insert variable Integer solved
-
-            else
-                solved
 
         substitutions =
             Kind.constrain template expected Dict.empty
@@ -5438,6 +5481,29 @@ builtinFunction context name =
         constant literal =
             if context.basics then
                 Just { params = [], kind = Floating, environment = [], invocation = Direct [ Wasm.F64Const (Decimal.bits literal), Wasm.I64ReinterpretF64 ] }
+
+            else
+                Nothing
+
+        listMap key arity =
+            if context.listKernel then
+                Maybe.map2
+                    (\nil cons ->
+                        let
+                            inputs =
+                                List.map Parameter (List.take arity [ "a", "b", "c", "d", "e" ])
+
+                            output =
+                                Parameter "result"
+                        in
+                        { params = Function inputs output :: List.map (\kind -> Custom "List" [ kind ]) inputs
+                        , kind = Custom "List" [ output ]
+                        , environment = []
+                        , invocation = DirectHelper (runtimeHelperKey context key) (CustomRuntime.listMapN arity nil.index nil.tag cons.index)
+                        }
+                    )
+                    (Dict.get "[]" context.constructors)
+                    (Dict.get "::" context.constructors)
 
             else
                 Nothing
@@ -5814,37 +5880,49 @@ builtinFunction context name =
                         , environment = []
                         , invocation =
                             OrderedHelper (runtimeHelperKey context 34)
-                                (CustomRuntime.listSortBy context.allocatorIndex nil.tag cons.index (runtimeHelperKey context 5))
+                                (CustomRuntime.listSort context.allocatorIndex nil.tag cons.index (CustomRuntime.SortBy (runtimeHelperKey context 5)))
                         }
                     )
                     (Dict.get "[]" context.constructors)
                     (Dict.get "::" context.constructors)
+
+            else
+                Nothing
+
+        "Elm.Kernel.List.sortWith" ->
+            if context.listKernel then
+                Maybe.map3
+                    (\nil cons gt ->
+                        let
+                            list =
+                                Custom "List" [ element ]
+                        in
+                        { params = [ Function [ element, element ] (Custom "Order" []), list ]
+                        , kind = list
+                        , environment = []
+                        , invocation =
+                            DirectHelper (runtimeHelperKey context 84)
+                                (CustomRuntime.listSort context.allocatorIndex nil.tag cons.index (CustomRuntime.SortWith gt.tag))
+                        }
+                    )
+                    (Dict.get "[]" context.constructors)
+                    (Dict.get "::" context.constructors)
+                    (Dict.get "GT" context.constructors)
 
             else
                 Nothing
 
         "Elm.Kernel.List.map2" ->
-            if context.listKernel then
-                Maybe.map2
-                    (\nil cons ->
-                        let
-                            second =
-                                Parameter "b"
+            listMap 43 2
 
-                            output =
-                                Parameter "result"
-                        in
-                        { params = [ Function [ element, second ] output, Custom "List" [ element ], Custom "List" [ second ] ]
-                        , kind = Custom "List" [ output ]
-                        , environment = []
-                        , invocation = DirectHelper (runtimeHelperKey context 43) (CustomRuntime.listMap2 nil.index nil.tag cons.index)
-                        }
-                    )
-                    (Dict.get "[]" context.constructors)
-                    (Dict.get "::" context.constructors)
+        "Elm.Kernel.List.map3" ->
+            listMap 85 3
 
-            else
-                Nothing
+        "Elm.Kernel.List.map4" ->
+            listMap 86 4
+
+        "Elm.Kernel.List.map5" ->
+            listMap 87 5
 
         "Elm.Kernel.String.slice" ->
             stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.vectorSlice context.allocatorIndex))

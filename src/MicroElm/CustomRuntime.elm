@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMapN, listSort, ListOrdering(..), loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -1061,22 +1061,25 @@ comparisonDescriptor allocatorIndex =
     }
 
 
-{-| Zip two lists up to the shorter length, applying the closure in order.
+{-| Zip the input lists up to the shortest length, applying the closure in order.
 -}
-listMap2 : Int -> Int -> Int -> { locals : Int, body : List Instruction }
-listMap2 nilIndex nilTag consIndex =
+listMapN : Int -> Int -> Int -> Int -> { locals : Int, body : List Instruction }
+listMapN arity nilIndex nilTag consIndex =
     let
+        inputs =
+            List.range 1 arity
+
         nil =
-            3
+            arity + 1
 
         head =
-            4
+            arity + 2
 
         tail =
-            5
+            arity + 3
 
         next =
-            6
+            arity + 4
 
         stop slot =
             [ LocalGet slot ] ++ loadTag ++ [ int nilTag, I64Eq, BrIf 1 ]
@@ -1089,22 +1092,18 @@ listMap2 nilIndex nilTag consIndex =
         [ Call nilIndex, LocalTee nil, LocalTee head, LocalSet tail
         , Block Type.EmptyBlock
             [ Loop Type.EmptyBlock
-                (stop 1
-                    ++ stop 2
-                    ++ [ LocalGet 0, LocalGet 1 ]
-                    ++ loadField 0
-                    ++ [ LocalGet 2 ]
-                    ++ loadField 0
+                (List.concatMap stop inputs
+                    ++ [ LocalGet 0 ]
+                    ++ List.concatMap (\slot -> [ LocalGet slot ] ++ loadField 0) inputs
                     ++ [ LocalGet 0 ]
                     ++ loadTag
-                    ++ [ I32WrapI64, CallIndirect 3 0, LocalGet nil, Call consIndex, LocalSet next
+                    ++ [ I32WrapI64, CallIndirect (arity + 1) 0, LocalGet nil, Call consIndex, LocalSet next
                        , LocalGet tail, LocalGet nil, I64Eq
                        , If Type.EmptyBlock [ LocalGet next, LocalSet head ]
                             [ LocalGet tail, I32WrapI64, LocalGet next, storeField 1 ]
                        , LocalGet next, LocalSet tail
                        ]
-                    ++ advance 1
-                    ++ advance 2
+                    ++ List.concatMap advance inputs
                     ++ [ Br 0 ]
                 )
             ]
@@ -1113,13 +1112,18 @@ listMap2 nilIndex nilTag consIndex =
     }
 
 
-{-| Stable bottom-up merge sort over two scratch buffers of (key, value) pairs.
-Cache each key once and take from the left run on ties. Cursors are byte offsets.
+type ListOrdering
+    = SortBy Int
+    | SortWith Int
+
+
+{-| Stable bottom-up merge sort. Cache keys once for sortBy; sortWith
+compares values directly. Take from the left run on ties.
 -}
-listSortBy : Int -> Int -> Int -> Int -> { locals : Int, body : List Instruction }
-listSortBy allocatorIndex nilTag consIndex compareIndex =
+listSort : Int -> Int -> Int -> ListOrdering -> { locals : Int, body : List Instruction }
+listSort allocatorIndex nilTag consIndex ordering =
     let
-        keyFunction =
+        callback =
             0
 
         input =
@@ -1159,7 +1163,12 @@ listSortBy allocatorIndex nilTag consIndex compareIndex =
             12
 
         entryBytes =
-            16
+            case ordering of
+                SortBy _ ->
+                    16
+
+                SortWith _ ->
+                    8
 
         at buffer offset =
             [ LocalGet buffer, LocalGet offset, I64Add ]
@@ -1179,19 +1188,27 @@ listSortBy allocatorIndex nilTag consIndex compareIndex =
         measure =
             until (isNil node ++ [ BrIf 1 ] ++ advance size ++ nextNode)
 
+        entry =
+            case ordering of
+                SortBy _ ->
+                    [ I32WrapI64, LocalGet callback, LocalGet node ]
+                        ++ loadField 0
+                        ++ [ LocalGet callback ]
+                        ++ loadTag
+                        ++ [ I32WrapI64, CallIndirect 2 0, storeTag ]
+                        ++ at source output
+                        ++ [ I32WrapI64, LocalGet node ]
+                        ++ loadField 0
+                        ++ [ storeField 0 ]
+
+                SortWith _ ->
+                    [ I32WrapI64, LocalGet node ] ++ loadField 0 ++ [ storeTag ]
+
         decorate =
             until
                 ([ LocalGet output, LocalGet size, I64GeU, BrIf 1 ]
                     ++ at source output
-                    ++ [ I32WrapI64, LocalGet keyFunction, LocalGet node ]
-                    ++ loadField 0
-                    ++ [ LocalGet keyFunction ]
-                    ++ loadTag
-                    ++ [ I32WrapI64, CallIndirect 2 0, storeTag ]
-                    ++ at source output
-                    ++ [ I32WrapI64, LocalGet node ]
-                    ++ loadField 0
-                    ++ [ storeField 0 ]
+                    ++ entry
                     ++ advance output
                     ++ nextNode
                 )
@@ -1201,13 +1218,31 @@ listSortBy allocatorIndex nilTag consIndex compareIndex =
             , If Type.EmptyBlock [ LocalGet size, LocalSet limit ] []
             ]
 
+        precedes =
+            let
+                pair =
+                    at source left ++ loadTag ++ at source right ++ loadTag
+            in
+            case ordering of
+                SortBy compareIndex ->
+                    pair ++ [ LocalGet witness, Call compareIndex, int 0, I64LeS ]
+
+                SortWith greaterTag ->
+                    [ LocalGet callback ]
+                        ++ pair
+                        ++ [ LocalGet callback ]
+                        ++ loadTag
+                        ++ [ I32WrapI64, CallIndirect 3 0 ]
+                        ++ loadTag
+                        ++ [ int greaterTag, I64Ne ]
+
         takeLeft =
             [ LocalGet right, LocalGet end, I64GeU
             , If (Type.ResultBlock Type.I32)
                 [ I32Const 1 ]
                 [ LocalGet left, LocalGet middle, I64LtU
                 , If (Type.ResultBlock Type.I32)
-                    (at source left ++ loadTag ++ at source right ++ loadTag ++ [ LocalGet witness, Call compareIndex, int 0, I64LeS ])
+                    precedes
                     [ I32Const 0 ]
                 ]
             ]
@@ -1246,11 +1281,11 @@ listSortBy allocatorIndex nilTag consIndex compareIndex =
             until
                 ([ LocalGet size, I64Eqz, BrIf 1, LocalGet size, int entryBytes, I64Sub, LocalSet size ]
                     ++ at source size
-                    ++ loadField 0
+                    ++ (if entryBytes == 8 then loadTag else loadField 0)
                     ++ [ LocalGet node, Call consIndex, LocalSet node ]
                 )
     in
-    { locals = 10
+    { locals = if entryBytes == 8 then 11 else 10
     , body =
         [ LocalGet input, LocalSet node, measure
         , LocalGet size, int entryBytes, I64LeU, If Type.EmptyBlock [ LocalGet input, Return ] []

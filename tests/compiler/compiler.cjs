@@ -1685,6 +1685,52 @@ answer =
     assert.equal(exports.answer(), 2233);
 });
 
+test('workbench totals parse signed words, skip malformed tokens and handle empty input', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(read('workbench/totals.txt'));
+    const run = text => metadata.map(fn => invoke(exports, fn, [text]));
+    assert.deepEqual(run('40 +5 ignored -3'), [42, 40]);
+    assert.deepEqual(run('-5 -2'), [-7, -2]);
+    assert.deepEqual(run(''), [0, 0]);
+});
+
+test('List reductions share their numeric and ordering witnesses with upstream folds', async () => {
+    const { exports } = await instantiate(`module Demo exposing (total, product, empty, extrema)
+import List as L exposing (sum, maximum)
+total : Float -> Float
+total x = sum [ x, 1.25, 2.5 ]
+product : Float -> Float
+product x = L.product [ x, 1.5, 2.0 ]
+empty : Float
+empty = L.product []
+extrema =
+    if maximum [ 2.5, -0.5 ] == Just 2.5 && L.minimum [ "b", "a" ] == Just "a" then
+        sum [] + L.product []
+    else
+        0
+`);
+    assert.equal(exports.total(0.25), 4);
+    assert.equal(exports.product(-1.5), -4.5);
+    assert.equal(exports.empty(), 1);
+    assert.equal(exports.extrema(), 1);
+    for (const body of ['List.sum [ True ]', 'List.product [ "x" ]', 'List.sortWith (\\a b -> a - b) [ 1 ]']) {
+        assert.ok((await compile('module Demo exposing (answer)\\nanswer = ' + body)).error);
+    }
+});
+
+test('List.mapN stops at the shortest list and sortWith preserves ties with captured callbacks', async () => {
+    const { exports } = await instantiate(String.raw`module Demo exposing (zip, stable)
+zip n =
+    List.map5 (\a b c d e -> if b then n + a + String.length c + d + e else 0)
+        [ 1, 2, 3 ] [ True, False ] [ "elm", "wasm" ] [ 4, 5 ] [ 6 ]
+        |> List.sum
+stable n =
+    List.sortWith (\a b -> compare (modBy n a) (modBy n b)) [ 5, 2, 3, 4, 1 ] == [ 2, 4, 5, 3, 1 ]
+`);
+    assert.equal(exports.zip(28), 42);
+    assert.equal(exports.stable(2), 1);
+});
+
 test('upstream List.sort and List.sortBy use stable comparable ordering in Wasm', async () => {
     const artifact = await compile(String.raw`module Demo exposing (sorted, intKeys, textKeys, tupleKeys, empty, singleton)
 

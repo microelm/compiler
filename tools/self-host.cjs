@@ -51,6 +51,12 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'list reductions', entry: `module Demo exposing (answer)
+answer n =
+    List.map3 (\\a b c -> a + b + c) [ n, 2 ] [ 1, 3 ] [ 1, 4 ]
+        |> List.sortWith (\\a b -> compare b a)
+        |> List.take 1
+        |> List.sum`, libs: [], input: [40, 0], expected: [42, 9] },
     { name: 'decimal text', entry: `module Demo exposing (answer)
 answer n = Maybe.withDefault 0 (String.toInt (String.padLeft 5 '0' (String.fromInt n)))`, libs: [], input: [42, 12345], expected: [42, 12345] },
     { name: 'numeric conversions', entry: `module Demo exposing (answer)

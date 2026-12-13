@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Parse and total signed integers
+
+Open **Parse and total signed integers** and enter `40 +5 ignored -3`. The `total` export returns `42`, and `largest` returns `40`. Both split the input with `String.words` and use `List.filterMap String.toInt` to keep only valid integers. If no words parse, both exports return zero.
+
 ## Call an operator as a function
 
 Open **Operator values: partial application and composition**. Call `twice 40` to get `42`: `inc = (+) 1` supplies the first argument of addition, and `twice = inc >> inc` applies it twice. Try `divide 3 2` for `1.5`, or `check 42` for `True`. The host calls ordinary Wasm functions, not closure pointers.

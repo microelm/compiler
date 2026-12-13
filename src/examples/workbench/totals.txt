@@ -1,0 +1,16 @@
+module Totals exposing (total, largest)
+
+numbers : String -> List Int
+numbers text =
+    String.words text
+        |> List.filterMap String.toInt
+
+total : String -> Int
+total text =
+    List.sum (numbers text)
+
+largest : String -> Int
+largest text =
+    numbers text
+        |> List.maximum
+        |> Maybe.withDefault 0
