@@ -149,6 +149,24 @@ empty _ = ()`);
     assert.equal(exports.empty(), undefined);
 });
 
+test('workbench host ABI example packs mixed arguments and reads back the same packet', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const artifact = await compile(read('workbench/host-abi.txt'));
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    const call = (name, ...args) => invoke(instance.exports, artifact.exports.find(item => item.name === name), args);
+    const packet = call('pack', true, 21.5, 'Lab');
+    assert.deepEqual(packet, Uint8Array.of(1, 0, 0, 172, 65, 76, 97, 98));
+    assert.equal(call('isActive', packet), true);
+    assert.equal(call('reading', packet), 21.5);
+    assert.equal(call('label', packet), 'Lab');
+    const second = call('pack', false, -2.25, '🌡');
+    assert.equal(call('isActive', second), false);
+    assert.equal(call('reading', second), -2.25);
+    assert.equal(call('label', second), '🌡');
+    assert.equal(call('label', packet.slice(0, 4)), 'Invalid packet');
+});
+
 test('packed Bytes round-trip through the public host adapter and import-free elm/bytes codecs', async () => {
     const { invoke } = await import('../../src/script/playground/host.js');
     const artifact = await compile(`module Demo exposing (echo, size, packet, parse, label, unpack, slice, width, count)

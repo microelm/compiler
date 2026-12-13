@@ -1,0 +1,31 @@
+module Sensor exposing (pack, isActive, reading, label)
+
+import Bytes exposing (Bytes, Endianness(..))
+import Bytes.Decode as D
+import Bytes.Encode as E
+
+-- Try True, 21.5 and "Lab". Copy the hex result into each reader.
+-- Packet: one flag byte, a little-endian float, then UTF-8 text.
+pack : Bool -> Float -> String -> Bytes
+pack active value name =
+    E.encode
+        (E.sequence
+            [ E.unsignedInt8 (if active then 1 else 0)
+            , E.float32 LE value
+            , E.string name
+            ]
+        )
+
+isActive : Bytes -> Bool
+isActive packet =
+    D.decode D.unsignedInt8 packet == Just 1
+
+reading : Bytes -> Float
+reading packet =
+    D.decode (D.map2 (\_ value -> value) D.unsignedInt8 (D.float32 LE)) packet
+        |> Maybe.withDefault (toFloat 0)
+
+label : Bytes -> String
+label packet =
+    D.decode (D.map2 (\_ name -> name) (D.bytes 5) (D.string (Bytes.width packet - 5))) packet
+        |> Maybe.withDefault "Invalid packet"

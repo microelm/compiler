@@ -98,7 +98,10 @@ function renderExport(signature, wasm) {
         label.textContent = `${name}: ${type}`;
         const input = document.createElement('input');
         if (type === 'Bool') input.type = 'checkbox';
-        if (type === 'Bytes') input.placeholder = 'Hex bytes';
+        if (type === 'Bytes') {
+            input.placeholder = 'Hex bytes';
+            input.className = 'hex';
+        }
         if (type === '()') input.disabled = true;
         if (type === 'Int' || type === 'Float') input.value = '0';
         label.append(input);
