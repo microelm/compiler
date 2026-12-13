@@ -51,6 +51,16 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'string traversal', entry: `module Demo exposing (answer)
+answer n =
+    let
+        text = String.trim "  a🚀1 "
+        mapped = String.map (\\c -> if c == 'a' then '🚀' else c) text
+    in
+    if String.endsWith "🚀🚀" (String.reverse mapped) && String.foldr String.cons "" text == text && String.any Char.isDigit text then
+        n + String.length (String.filter Char.isDigit text)
+    else
+        0`, libs: [], input: [41], expected: [42] },
     { name: 'result equality', entry: `module Demo exposing (answer)
 answer n = if Result.andThen Ok (Ok n) == Ok 42 && Char.isAlphaNum 'A' then 1 else 0`, libs: [], input: [42, 0], expected: [1, 0] },
     { name: 'list reductions', entry: `module Demo exposing (answer)

@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMapN, listSort, ListOrdering(..), loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMapN, listSort, ListOrdering(..), loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, StringOperation(..), stringWalk, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrim, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -1384,8 +1384,8 @@ stringStartsWithAt =
     }
 
 
-stringStartsWith : { locals : Int, body : List Instruction }
-stringStartsWith =
+stringStartsWith : Bool -> { locals : Int, body : List Instruction }
+stringStartsWith suffix =
     let
         width =
             2
@@ -1393,17 +1393,33 @@ stringStartsWith =
         cursor =
             3
 
+        offset =
+            4
+
         unit slot =
-            [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadTag
+            [ LocalGet slot, LocalGet cursor ]
+                ++ (if suffix && slot == 1 then
+                        [ LocalGet offset, I64Add ]
+
+                    else
+                        []
+                   )
+                ++ [ int 8, I64Mul, I64Add ] ++ loadTag
     in
-    { locals = 2
+    { locals = 3
     , body =
         [ LocalGet 0 ]
             ++ loadTag
             ++ [ LocalTee width, LocalGet 1 ]
             ++ loadTag
-            ++ [ I64GtU, If Type.EmptyBlock [ int 0, Return ] []
-               , int 1, LocalSet cursor
+            ++ [ I64GtU, If Type.EmptyBlock [ int 0, Return ] [] ]
+            ++ (if suffix then
+                    [ LocalGet 1 ] ++ loadTag ++ [ LocalGet width, I64Sub, LocalSet offset ]
+
+                else
+                    []
+               )
+            ++ [ int 1, LocalSet cursor
                , Block Type.EmptyBlock
                     [ Loop Type.EmptyBlock
                         ([ LocalGet cursor, LocalGet width, I64GtU, BrIf 1 ]
@@ -1523,37 +1539,136 @@ stringUncons charAt sliceIndex nothingIndex justIndex pairIndex =
     }
 
 
-stringFoldl : Int -> { locals : Int, body : List Instruction }
-stringFoldl charAt =
+type StringOperation
+    = FoldLeft
+    | FoldRight
+    | Reverse
+    | MapChars
+    | FilterChars
+    | AnyChar
+    | AllChars
+
+
+{-| Walk the original UTF-16 buffer without building a list. A backwards
+step only joins a low surrogate to an immediately preceding high surrogate.
+Advance before invoking a callback: a mapped Char can have a different width.
+-}
+stringWalk : Int -> Int -> StringOperation -> { locals : Int, body : List Instruction }
+stringWalk allocatorIndex charAt operation =
     let
+        text =
+            case operation of
+                Reverse ->
+                    0
+
+                FoldLeft ->
+                    2
+
+                FoldRight ->
+                    2
+
+                _ ->
+                    1
+
         length =
-            3
+            text + 1
 
         cursor =
-            4
+            text + 2
 
         char =
-            5
+            text + 3
+
+        output =
+            text + 4
+
+        destination =
+            text + 5
+
+        width =
+            text + 6
+
+        backwards =
+            operation == FoldRight || operation == Reverse
+
+        step =
+            if backwards then
+                [ LocalGet cursor, I64Eqz, BrIf 1
+                , LocalGet cursor, int 1, I64Sub, LocalSet cursor
+                ]
+                    ++ utf16Unit text [ LocalGet cursor ]
+                    ++ [ LocalTee char, int 0xDC00, I64Sub, int 0x03FF, I64LeU
+                       , LocalGet cursor, int 0, I64GtU, I32And
+                       , If Type.EmptyBlock
+                            (utf16Unit text [ LocalGet cursor, int 1, I64Sub ]
+                                ++ [ int 0xD800, I64Sub, int 0x03FF, I64LeU
+                                   , If Type.EmptyBlock
+                                        [ LocalGet text, LocalGet cursor, int 1, I64Sub, LocalTee cursor, LocalGet length, Call charAt, LocalSet char ]
+                                        []
+                                   ]
+                            )
+                            []
+                       ]
+
+            else
+                [ LocalGet cursor, LocalGet length, I64GeU, BrIf 1
+                , LocalGet text, LocalGet cursor, LocalGet length, Call charAt, LocalSet char
+                , LocalGet cursor
+                ]
+                    ++ charWidth char
+                    ++ [ I64Add, LocalSet cursor ]
+
+        walk visit =
+            [ Block Type.EmptyBlock [ Loop Type.EmptyBlock (step ++ visit ++ [ Br 0 ]) ] ]
+
+        invoke arguments =
+            [ LocalGet 0, LocalGet char ] ++ arguments ++ [ LocalGet 0 ] ++ loadTag
+                ++ [ I32WrapI64, CallIndirect (2 + List.length arguments) 0 ]
+
+        write =
+            charWidth char
+                ++ [ LocalSet width ]
+                ++ storeCharUnits destination char width
+                ++ [ LocalGet destination, LocalGet width, int 8, I64Mul, I64Add, LocalSet destination ]
+
+        -- Allocate once, then publish the exact number of units written.
+        build capacity visit =
+            [ LocalGet length, int capacity, I64Mul, int 1, I64Add, int 8, I64Mul, Call allocatorIndex
+            , LocalTee output, LocalSet destination
+            ]
+                ++ walk visit
+                ++ [ LocalGet output, I32WrapI64, LocalGet destination, LocalGet output, I64Sub, int 3, I64ShrU, storeTag, LocalGet output ]
+
+        body =
+            case operation of
+                Reverse ->
+                    build 1 write
+
+                MapChars ->
+                    build 2 (invoke [] ++ [ LocalSet char ] ++ write)
+
+                FilterChars ->
+                    build 1 (invoke [] ++ [ I32WrapI64, If Type.EmptyBlock write [] ])
+
+                AnyChar ->
+                    walk (invoke [] ++ [ I32WrapI64, If Type.EmptyBlock [ int 1, Return ] [] ]) ++ [ int 0 ]
+
+                AllChars ->
+                    walk (invoke [] ++ [ I64Eqz, If Type.EmptyBlock [ int 0, Return ] [] ]) ++ [ int 1 ]
+
+                _ ->
+                    walk (invoke [ LocalGet 1 ] ++ [ LocalSet 1 ]) ++ [ LocalGet 1 ]
     in
-    { locals = 3
+    { locals = 6
     , body =
-        [ LocalGet 2 ]
-            ++ loadTag
-            ++ [ LocalSet length
-               , Block Type.EmptyBlock
-                    [ Loop Type.EmptyBlock
-                        ([ LocalGet cursor, LocalGet length, I64GeU, BrIf 1
-                         , LocalGet 0, LocalGet 2, LocalGet cursor, LocalGet length, Call charAt, LocalTee char
-                         , LocalGet 1, LocalGet 0
-                         ]
-                            ++ loadTag
-                            ++ [ I32WrapI64, CallIndirect 3 0, LocalSet 1, LocalGet cursor ]
-                            ++ charWidth char
-                            ++ [ I64Add, LocalSet cursor, Br 0 ]
-                        )
-                    ]
-               , LocalGet 1
-               ]
+        [ LocalGet text ] ++ loadTag ++ [ LocalSet length ]
+            ++ (if backwards then
+                    [ LocalGet length, LocalSet cursor ]
+
+                else
+                    []
+               )
+            ++ body
     }
 
 
@@ -1584,33 +1699,48 @@ stringWhitespace =
     }
 
 
-stringTrimLeft : Int -> Int -> { locals : Int, body : List Instruction }
-stringTrimLeft sliceIndex whitespaceIndex =
+stringTrim : Bool -> Bool -> Int -> Int -> { locals : Int, body : List Instruction }
+stringTrim left right sliceIndex whitespaceIndex =
     let
-        length =
+        end =
             1
 
         start =
             2
+
+        skip slot move index =
+            [ Block Type.EmptyBlock
+                [ Loop Type.EmptyBlock
+                    ([ LocalGet start, LocalGet end, I64GeU, BrIf 1 ]
+                        ++ utf16Unit 0 index
+                        ++ [ Call whitespaceIndex, I64Eqz, BrIf 1
+                           , LocalGet slot, int 1, move, LocalSet slot, Br 0
+                           ]
+                    )
+                ]
+            ]
     in
     { locals = 2
     , body =
-        [ LocalGet 0 ]
+        [ LocalGet 0 ] ++ loadTag ++ [ LocalSet end ]
+            ++ (if left then
+                    skip start I64Add [ LocalGet start ]
+
+                else
+                    []
+               )
+            ++ (if right then
+                    skip end I64Sub [ LocalGet end, int 1, I64Sub ]
+
+                else
+                    []
+               )
+            ++ [ LocalGet start, I64Eqz, LocalGet end, LocalGet 0 ]
             ++ loadTag
-            ++ [ LocalSet length
-               , Block Type.EmptyBlock
-                    [ Loop Type.EmptyBlock
-                        ([ LocalGet start, LocalGet length, I64GeU, BrIf 1 ]
-                            ++ utf16Unit 0 [ LocalGet start ]
-                            ++ [ Call whitespaceIndex, I64Eqz, BrIf 1
-                               , LocalGet start, int 1, I64Add, LocalSet start, Br 0
-                               ]
-                        )
-                    ]
-               , LocalGet start, I64Eqz
+            ++ [ I64Eq, I32And
                , If (Type.ResultBlock Type.I64)
                     [ LocalGet 0 ]
-                    [ LocalGet start, LocalGet length, LocalGet 0, Call sliceIndex ]
+                    [ LocalGet start, LocalGet end, LocalGet 0, Call sliceIndex ]
                ]
     }
 

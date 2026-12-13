@@ -667,6 +667,15 @@ readString needs source =
             , ( "cons", "Char -> String -> String", "char text" )
             , ( "length", "String -> Int", "text" )
             , ( "trimLeft", "String -> String", "text" )
+            , ( "trimRight", "String -> String", "text" )
+            , ( "trim", "String -> String", "text" )
+            , ( "endsWith", "String -> String -> Bool", "suffix text" )
+            , ( "reverse", "String -> String", "text" )
+            , ( "map", "(Char -> Char) -> String -> String", "fn text" )
+            , ( "filter", "(Char -> Bool) -> String -> String", "fn text" )
+            , ( "any", "(Char -> Bool) -> String -> Bool", "fn text" )
+            , ( "all", "(Char -> Bool) -> String -> Bool", "fn text" )
+            , ( "foldr", "(Char -> b -> b) -> b -> String -> b", "step state text" )
             , ( "contains", "String -> String -> Bool", "needle text" )
             , ( "foldl", "(Char -> b -> b) -> b -> String -> b", "step state text" )
             ]
@@ -5585,6 +5594,20 @@ builtinFunction context name =
         charReader =
             runtimeFunction readCharAt 3 Character CustomRuntime.utf16CharAt
 
+        walk key operation params result =
+            stringKernel params result
+                (LinkedHelper (runtimeHelperKey context key) (CustomRuntime.stringWalk context.allocatorIndex readCharAt operation) [ charReader ])
+
+        foldChars key operation =
+            let
+                accumulator =
+                    Parameter "b"
+            in
+            walk key operation [ Function [ Character, accumulator ] accumulator, accumulator, Text ] accumulator
+
+        predicate =
+            [ Function [ Character ] Boolean, Text ]
+
         stringChunks : (Int -> Int -> Invocation) -> Maybe CallTarget
         stringChunks helper =
             Maybe.map2 (\nil cons -> helper nil.index cons.index) (Dict.get "[]" context.constructors) (Dict.get "::" context.constructors)
@@ -5930,7 +5953,10 @@ builtinFunction context name =
             stringKernel [ Integer, Integer, Text ] Text (DirectHelper (runtimeHelperKey context 8) (CustomRuntime.vectorSlice context.allocatorIndex))
 
         "Elm.Kernel.String.startsWith" ->
-            stringKernel [ Text, Text ] Boolean (DirectHelper (runtimeHelperKey context 9) CustomRuntime.stringStartsWith)
+            stringKernel [ Text, Text ] Boolean (DirectHelper (runtimeHelperKey context 9) (CustomRuntime.stringStartsWith False))
+
+        "Elm.Kernel.String.endsWith" ->
+            stringKernel [ Text, Text ] Boolean (DirectHelper (runtimeHelperKey context 88) (CustomRuntime.stringStartsWith True))
 
         "Elm.Kernel.String.cons" ->
             stringKernel [ Character, Text ] Text (DirectHelper (runtimeHelperKey context 10) (CustomRuntime.stringCons context.allocatorIndex))
@@ -5959,19 +5985,38 @@ builtinFunction context name =
                     (\helper -> stringKernel [ Text ] (Custom "Maybe" [ Custom "(,)" [ Character, Text ] ]) (stringSliceHelper 46 helper [ charReader ]))
 
         "Elm.Kernel.String.foldl" ->
-            let
-                accumulator =
-                    Parameter "b"
-            in
-            stringKernel [ Function [ Character, accumulator ] accumulator, accumulator, Text ] accumulator
-                (LinkedHelper (runtimeHelperKey context 47) (CustomRuntime.stringFoldl readCharAt) [ charReader ])
+            foldChars 47 CustomRuntime.FoldLeft
+
+        "Elm.Kernel.String.foldr" ->
+            foldChars 89 CustomRuntime.FoldRight
+
+        "Elm.Kernel.String.reverse" ->
+            walk 90 CustomRuntime.Reverse [ Text ] Text
+
+        "Elm.Kernel.String.map" ->
+            walk 91 CustomRuntime.MapChars [ Function [ Character ] Character, Text ] Text
+
+        "Elm.Kernel.String.filter" ->
+            walk 92 CustomRuntime.FilterChars predicate Text
+
+        "Elm.Kernel.String.any" ->
+            walk 93 CustomRuntime.AnyChar predicate Boolean
+
+        "Elm.Kernel.String.all" ->
+            walk 94 CustomRuntime.AllChars predicate Boolean
 
         "Elm.Kernel.String.length" ->
             stringKernel [ Text ] Integer (Direct CustomRuntime.loadTag)
 
         "Elm.Kernel.String.trimLeft" ->
             stringKernel [ Text ] Text
-                (stringWhitespaceHelper 36 (CustomRuntime.stringTrimLeft slice whitespace))
+                (stringWhitespaceHelper 36 (CustomRuntime.stringTrim True False slice whitespace))
+
+        "Elm.Kernel.String.trimRight" ->
+            stringKernel [ Text ] Text (stringWhitespaceHelper 95 (CustomRuntime.stringTrim False True slice whitespace))
+
+        "Elm.Kernel.String.trim" ->
+            stringKernel [ Text ] Text (stringWhitespaceHelper 96 (CustomRuntime.stringTrim True True slice whitespace))
 
         "Elm.Kernel.String.lines" ->
             stringChunks (\nil cons -> stringSliceHelper 37 (CustomRuntime.stringLines slice nil cons) [])

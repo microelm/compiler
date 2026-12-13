@@ -2093,6 +2093,40 @@ large count = String.length (fromList (List.repeat count '🚀'))
     assert.deepEqual([-2147483648, 0, 1, 6000, 1].map(exports.large), [0, 0, 2, 12000, 2]);
 });
 
+test('String scans preserve UTF-16 boundaries, change widths and short-circuit predicates', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(String.raw`module Demo exposing (reverse, rebuild, mapped, digits, some, every, trimmed, right, suffix)
+reverse text = String.reverse text
+rebuild text = String.foldr String.cons "" text
+mapped replacement text =
+    String.map (\c -> if c == 'a' then Char.fromCode replacement else if c == '🚀' then 'z' else c) text
+digits text = String.filter Char.isDigit text
+some text = String.any Char.isDigit text
+every text = String.all Char.isDigit text
+trimmed text = String.trim text
+right text = String.trimRight text
+suffix part text = String.endsWith part text
+`);
+    const call = (name, ...args) => invoke(exports, metadata.find(fn => fn.name === name), args);
+    for (const text of ['', 'a🚀b23', '123', '🚀🧪', '\\ud800a\\udc00', '\\udc00🚀\\ud800', '\\ufeff \\t\\n', '\\u2000  a🚀 \\r\\n', 'a'.repeat(5000)]) {
+        assert.equal(call('reverse', text), [...text].reverse().join(''));
+        if (text.length < 100) assert.equal(call('rebuild', text), text);
+        assert.equal(call('mapped', 0x1f9ea, text), text.replaceAll('a', '🧪').replaceAll('🚀', 'z'));
+        assert.equal(call('digits', text), text.replace(/[^0-9]/g, ''));
+        assert.equal(call('some', text), /[0-9]/.test(text));
+        assert.equal(call('every', text), !/[^0-9]/.test(text));
+        assert.equal(call('trimmed', text), text.trim());
+        assert.equal(call('right', text), text.trimEnd());
+        for (const part of ['', text, '🚀', '3', text + 'x', '\\ude80']) {
+            assert.equal(call('suffix', part, text), text.endsWith(part));
+        }
+    }
+    const short = await instantiate(`module Demo exposing (answer)
+check c = if c == 'x' then modBy 0 1 == 0 else c == '1'
+answer = String.any check "1x1" && not (String.all check "0x0")`);
+    assert.equal(short.exports.answer(), 1);
+});
+
 test('String.toInt accepts signed decimal digits and rejects malformed UTF-16 input', async () => {
     const { invoke } = await import('../../src/script/playground/host.js');
     const { exports, metadata } = await instantiate(`module Demo exposing (normalize)

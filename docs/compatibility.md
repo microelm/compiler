@@ -15,7 +15,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | 3. Type inference | 8 / 8 |
 | 4. Structural polymorphism | 11 / 11 |
 | 5. Syntax and application | 11 / 11 |
-| 6. Pure core APIs | 210 / 236 |
+| 6. Pure core APIs | 219 / 236 |
 
 ## 2. Numbers
 
@@ -205,19 +205,19 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | Dict.diff | Pass |
 | Dict.merge | Pass |
 | String.append | Pass |
-| String.reverse | Gap: run: Unknown or unexposed name: String.reverse |
-| String.endsWith | Gap: run: Unknown or unexposed name: String.endsWith |
+| String.reverse | Pass |
+| String.endsWith | Pass |
 | String.toFloat | Gap: run: Unknown or unexposed name: String.toFloat |
 | String.fromFloat | Gap: run: Unknown or unexposed name: String.fromFloat |
 | String.toUpper | Gap: run: Unknown or unexposed name: String.toUpper |
 | String.toLower | Gap: run: Unknown or unexposed name: String.toLower |
-| String.trim | Gap: run: Unknown or unexposed name: String.trim |
-| String.trimRight | Gap: run: Unknown or unexposed name: String.trimRight |
-| String.map | Gap: run: Unknown or unexposed name: String.map |
-| String.filter | Gap: run: Unknown or unexposed name: String.filter |
-| String.foldr | Gap: run: Unknown or unexposed name: String.foldr |
-| String.any | Gap: run: Unknown or unexposed name: String.any |
-| String.all | Gap: run: Unknown or unexposed name: String.all |
+| String.trim | Pass |
+| String.trimRight | Pass |
+| String.map | Pass |
+| String.filter | Pass |
+| String.foldr | Pass |
+| String.any | Pass |
+| String.all | Pass |
 | String.indexes | Pass |
 | String.indices | Pass |
 | String.isEmpty | Pass |
@@ -341,5 +341,5 @@ Public values and operators from the pinned elm/core 1.0.5 exposing lists. Only 
 | [Maybe](https://github.com/elm/core/blob/1.0.5/src/Maybe.elm) | 7 | 0 | 0 |
 | [Result](https://github.com/elm/core/blob/1.0.5/src/Result.elm) | 10 | 0 | 0 |
 | [Set](https://github.com/elm/core/blob/1.0.5/src/Set.elm) | 17 | 0 | 0 |
-| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 31 | 13 | 0 |
+| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 40 | 4 | 0 |
 | [Tuple](https://github.com/elm/core/blob/1.0.5/src/Tuple.elm) | 6 | 0 | 0 |
