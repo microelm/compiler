@@ -729,6 +729,39 @@ dottedI =
     }
 });
 
+test('Unicode casing preserves expansions, supplementary letters and final sigma context', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(`module Demo exposing (upper, lower, mapUpper, expanded, locale)
+upper text = String.toUpper text
+lower text = String.toLower text
+mapUpper text = String.map Char.toUpper text
+expanded =
+    let
+        ligature = Char.toUpper 'ﬃ'
+        sharp = Char.toUpper 'ß'
+    in
+    if Char.toCode ligature == 70 && 'F' < ligature && ligature < 'G' && Char.toUpper ligature == ligature then
+        String.fromList [ ligature, sharp, Char.toLower ligature, Char.toLower sharp, Char.toUpper (Char.toLower 'İ') ]
+    else
+        ""
+locale = String.fromList [ Char.toLocaleUpper 'ß', Char.toLocaleLower 'İ' ]
+`);
+    const call = (name, ...args) => invoke(exports, metadata.find(fn => fn.name === name), args);
+    assert.equal(call('expanded'), 'FFISSffissI\u0307');
+    assert.equal(call('locale'), 'SSi\u0307');
+    const check = text => {
+        assert.equal(call('upper', text), text.toUpperCase());
+        assert.equal(call('lower', text), text.toLowerCase());
+        assert.equal(call('mapUpper', text), text.toUpperCase());
+    };
+    for (const text of ['', 'Straße İı ﬃ ᾷ ΐ', '𐐀𐐨🚀', 'Σ ΣΣ ΣΣΣ', 'ΟΣ! ΟΣΑ', 'AΣ\u0301B AΣ\u0301!', 'A\u0345Σ', 'AΣ.ΣΣ', '\ud800Σ\udc00']) check(text);
+    if (process.versions.unicode === '16.0') {
+        for (let point = 0; point <= 0x10ffff; point += 4096) {
+            check(String.fromCodePoint(...Array.from({ length: 4096 }, (_, i) => point + i)));
+        }
+    }
+});
+
 test('Char requires the upstream source and keeps kernel operations private', async () => {
     const demo = body => `module Demo exposing (answer)\nanswer = ${body}`;
     const source = demo("Char.toCode (Char.toLower 'A')");
@@ -1663,8 +1696,8 @@ mixed n =
     assert.equal(invoke(exports, metadata[1], ['abc']), true);
     assert.equal(invoke(exports, metadata[1], ['xy']), false);
     assert.deepEqual([exports.ok(42), exports.ok(41), exports.mixed(0), exports.mixed(1)], [1, 0, 1, 0]);
-    const invalid = await compile('module Demo exposing (answer)\\nanswer = Ok 42 == Ok "42"');
-    assert.ok(invalid.error);
+    const invalid = await compile('module Demo exposing (answer)\nanswer = Ok 42 == Ok "42"');
+    assert.equal(invalid.error?.stage, 'Compile');
 });
 
 test('upstream Maybe.map5 and Result.map5 propagate absence and the first error', async () => {
@@ -1749,7 +1782,7 @@ extrema =
     assert.equal(exports.empty(), 1);
     assert.equal(exports.extrema(), 1);
     for (const body of ['List.sum [ True ]', 'List.product [ "x" ]', 'List.sortWith (\\a b -> a - b) [ 1 ]']) {
-        assert.ok((await compile('module Demo exposing (answer)\\nanswer = ' + body)).error);
+        assert.equal((await compile('module Demo exposing (answer)\nanswer = ' + body)).error?.stage, 'Compile');
     }
 });
 
@@ -2108,7 +2141,7 @@ right text = String.trimRight text
 suffix part text = String.endsWith part text
 `);
     const call = (name, ...args) => invoke(exports, metadata.find(fn => fn.name === name), args);
-    for (const text of ['', 'a🚀b23', '123', '🚀🧪', '\\ud800a\\udc00', '\\udc00🚀\\ud800', '\\ufeff \\t\\n', '\\u2000  a🚀 \\r\\n', 'a'.repeat(5000)]) {
+    for (const text of ['', 'a🚀b23', '123', '🚀🧪', '\ud800a\udc00', '\udc00🚀\ud800', '\ufeff \t\n', '\u2000  a🚀 \r\n', 'a'.repeat(5000)]) {
         assert.equal(call('reverse', text), [...text].reverse().join(''));
         if (text.length < 100) assert.equal(call('rebuild', text), text);
         assert.equal(call('mapped', 0x1f9ea, text), text.replaceAll('a', '🧪').replaceAll('🚀', 'z'));
@@ -2117,7 +2150,7 @@ suffix part text = String.endsWith part text
         assert.equal(call('every', text), !/[^0-9]/.test(text));
         assert.equal(call('trimmed', text), text.trim());
         assert.equal(call('right', text), text.trimEnd());
-        for (const part of ['', text, '🚀', '3', text + 'x', '\\ude80']) {
+        for (const part of ['', text, '🚀', '3', text + 'x', '\ude80']) {
             assert.equal(call('suffix', part, text), text.endsWith(part));
         }
     }
@@ -2140,7 +2173,7 @@ normalize text =
     for (const text of ['0', '-0', '+00042', '-123', '4294967295', '9007199254740991', '0'.repeat(5000) + '42']) {
         assert.equal(parse(text), String(BigInt(text)));
     }
-    for (const text of ['', '+', '-', '--1', '+-2', ' 1', '1 ', '42\\n', '1.0', '1e3', '0x10', '3_4', '１２', '٣', '1🚀', '\\ud800', '1\\0']) {
+    for (const text of ['', '+', '-', '--1', '+-2', ' 1', '1 ', '42\n', '1.0', '1e3', '0x10', '3_4', '１２', '٣', '1🚀', '\ud800', '1\0']) {
         assert.equal(parse(text), 'invalid', JSON.stringify(text));
     }
 });

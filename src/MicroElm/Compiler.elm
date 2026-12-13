@@ -203,6 +203,8 @@ compileFor profile core applicationModules source =
                     strings =
                         { lists = stringNeeds stringListValues
                         , uncons = stringNeeds [ "uncons" ]
+                        , lower = stringNeeds [ "toLower" ]
+                        , upper = stringNeeds [ "toUpper" ]
                         , toInt = stringNeeds [ "toInt" ]
                         , repeat = stringNeeds [ "repeat", "pad", "padLeft", "padRight" ]
                         }
@@ -235,7 +237,9 @@ compileFor profile core applicationModules source =
                                                 readString strings
 
                                             "Char" ->
-                                                readChar (List.any (referencesCoreValues "Char" [ "toLower" ]) (parsed :: libraries))
+                                                readChar
+                                                    (List.any (referencesCoreValues "Char" [ "toLower", "toLocaleLower" ]) (parsed :: libraries))
+                                                    (List.any (referencesCoreValues "Char" [ "toUpper", "toLocaleUpper" ]) (parsed :: libraries))
 
                                             _ ->
                                                 readPreludeData hasMaybe name
@@ -631,7 +635,7 @@ referencesCoreValues moduleName names source =
     List.any needs names
 
 
-readString : { lists : Bool, uncons : Bool, toInt : Bool, repeat : Bool } -> String -> Result { message : String } PreludeData
+readString : { lists : Bool, uncons : Bool, toInt : Bool, repeat : Bool, lower : Bool, upper : Bool } -> String -> Result { message : String } PreludeData
 readString needs source =
     let
         header =
@@ -679,6 +683,18 @@ readString needs source =
             , ( "contains", "String -> String -> Bool", "needle text" )
             , ( "foldl", "(Char -> b -> b) -> b -> String -> b", "step state text" )
             ]
+                ++ (if needs.lower then
+                        [ ( "toLower", "String -> String", "text" ) ]
+
+                    else
+                        []
+                   )
+                ++ (if needs.upper then
+                        [ ( "toUpper", "String -> String", "text" ) ]
+
+                    else
+                        []
+                   )
                 ++ (if needs.lists then
                         stringListKernels
 
@@ -755,8 +771,8 @@ readString needs source =
                 )
 
 
-readChar : Bool -> String -> Result { message : String } PreludeData
-readChar withToLower source =
+readChar : Bool -> Bool -> String -> Result { message : String } PreludeData
+readChar withToLower withToUpper source =
     let
         header =
             stockHeader source
@@ -768,13 +784,19 @@ readChar withToLower source =
             [ ( "toCode", "Char -> Int" )
             , ( "fromCode", "Int -> Char" )
             , ( "toLower", "Char -> Char" )
+            , ( "toLocaleLower", "Char -> Char" )
+            , ( "toUpper", "Char -> Char" )
+            , ( "toLocaleUpper", "Char -> Char" )
             ]
 
         native ( name, signature ) =
             if not (usesKernel "Char" name source && String.contains ("\n" ++ name ++ " : " ++ signature ++ "\n") source) then
                 Err { message = "Expected the upstream Char signature and kernel binding for " ++ name }
 
-            else if name == "toLower" && not withToLower then
+            else if List.member name [ "toLower", "toLocaleLower" ] && not withToLower then
+                Ok Nothing
+
+            else if List.member name [ "toUpper", "toLocaleUpper" ] && not withToUpper then
                 Ok Nothing
 
             else
@@ -5990,6 +6012,31 @@ builtinFunction context name =
         "Elm.Kernel.String.foldr" ->
             foldChars 89 CustomRuntime.FoldRight
 
+        "Elm.Kernel.String.toUpper" ->
+            let
+                convert =
+                    runtimeHelperKey context 97
+            in
+            stringKernel [ Text ] Text
+                (LinkedHelper (runtimeHelperKey context 100)
+                    (CustomRuntime.stringWalk context.allocatorIndex readCharAt (CustomRuntime.Uppercase convert))
+                    [ charReader, runtimeFunction convert 1 Character CustomRuntime.charToUpper ]
+                )
+
+        "Elm.Kernel.String.toLower" ->
+            let
+                convert =
+                    runtimeHelperKey context 33
+
+                classify =
+                    runtimeHelperKey context 98
+            in
+            stringKernel [ Text ] Text
+                (LinkedHelper (runtimeHelperKey context 99)
+                    (CustomRuntime.stringWalk context.allocatorIndex readCharAt (CustomRuntime.Lowercase convert classify))
+                    [ charReader, runtimeFunction convert 1 Character CustomRuntime.charToLower, runtimeFunction classify 1 Integer CustomRuntime.caseClass ]
+                )
+
         "Elm.Kernel.String.reverse" ->
             walk 90 CustomRuntime.Reverse [ Text ] Text
 
@@ -6067,6 +6114,16 @@ builtinFunction context name =
 
         "Elm.Kernel.Char.fromCode" ->
             charKernel 32 Integer Character CustomRuntime.charFromCode
+
+        "Elm.Kernel.Char.toUpper" ->
+            charKernel 97 Character Character CustomRuntime.charToUpper
+
+        -- Standalone libraries have no ambient locale: use Unicode default casing.
+        "Elm.Kernel.Char.toLocaleUpper" ->
+            charKernel 97 Character Character CustomRuntime.charToUpper
+
+        "Elm.Kernel.Char.toLocaleLower" ->
+            charKernel 33 Character Character CustomRuntime.charToLower
 
         "Elm.Kernel.Char.toLower" ->
             charKernel 33 Character Character CustomRuntime.charToLower

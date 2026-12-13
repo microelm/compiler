@@ -15,7 +15,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | 3. Type inference | 8 / 8 |
 | 4. Structural polymorphism | 11 / 11 |
 | 5. Syntax and application | 11 / 11 |
-| 6. Pure core APIs | 219 / 236 |
+| 6. Pure core APIs | 224 / 236 |
 
 ## 2. Numbers
 
@@ -176,10 +176,10 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | Char.isAlphaNum | Pass |
 | Char.isOctDigit | Pass |
 | Char.isHexDigit | Pass |
-| Char.toUpper | Gap: run: Unknown or unexposed name: Char.toUpper |
+| Char.toUpper | Pass |
 | Char.toLower | Pass |
-| Char.toLocaleUpper | Gap: run: Unknown or unexposed name: Char.toLocaleUpper |
-| Char.toLocaleLower | Gap: run: Unknown or unexposed name: Char.toLocaleLower |
+| Char.toLocaleUpper | Pass |
+| Char.toLocaleLower | Pass |
 | Char.toCode | Pass |
 | Char.fromCode | Pass |
 | Dict.get | Pass |
@@ -209,8 +209,8 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | String.endsWith | Pass |
 | String.toFloat | Gap: run: Unknown or unexposed name: String.toFloat |
 | String.fromFloat | Gap: run: Unknown or unexposed name: String.fromFloat |
-| String.toUpper | Gap: run: Unknown or unexposed name: String.toUpper |
-| String.toLower | Gap: run: Unknown or unexposed name: String.toLower |
+| String.toUpper | Pass |
+| String.toLower | Pass |
 | String.trim | Pass |
 | String.trimRight | Pass |
 | String.map | Pass |
@@ -335,11 +335,11 @@ Public values and operators from the pinned elm/core 1.0.5 exposing lists. Only 
 | [Array](https://github.com/elm/core/blob/1.0.5/src/Array.elm) | 18 | 0 | 0 |
 | [Basics](https://github.com/elm/core/blob/1.0.5/src/Basics.elm) | 45 | 10 | 0 |
 | [Bitwise](https://github.com/elm/core/blob/1.0.5/src/Bitwise.elm) | 7 | 0 | 0 |
-| [Char](https://github.com/elm/core/blob/1.0.5/src/Char.elm) | 10 | 3 | 0 |
+| [Char](https://github.com/elm/core/blob/1.0.5/src/Char.elm) | 13 | 0 | 0 |
 | [Dict](https://github.com/elm/core/blob/1.0.5/src/Dict.elm) | 22 | 0 | 0 |
 | [List](https://github.com/elm/core/blob/1.0.5/src/List.elm) | 37 | 0 | 0 |
 | [Maybe](https://github.com/elm/core/blob/1.0.5/src/Maybe.elm) | 7 | 0 | 0 |
 | [Result](https://github.com/elm/core/blob/1.0.5/src/Result.elm) | 10 | 0 | 0 |
 | [Set](https://github.com/elm/core/blob/1.0.5/src/Set.elm) | 17 | 0 | 0 |
-| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 40 | 4 | 0 |
+| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 42 | 2 | 0 |
 | [Tuple](https://github.com/elm/core/blob/1.0.5/src/Tuple.elm) | 6 | 0 | 0 |
