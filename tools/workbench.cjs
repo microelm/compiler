@@ -7,7 +7,7 @@ const read = file => fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8'
 const modules = (root, names) => names.map(name => ({ name, source: read(`${root}/${name.replaceAll('.', '/')}.elm`) }));
 const core = {
     prelude: read('src/core/Prelude.elm'),
-    modules: modules('src/core', ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'Set', 'String', 'Tuple']),
+    modules: modules('src/core', ['Basics', 'Bitwise', 'Bytes', 'Bytes.Encode', 'Bytes.Decode', 'Char', 'Elm.JsArray', 'List', 'Maybe', 'Result', 'Set', 'String', 'Tuple']),
 };
 
 function request(Elm, port, input, response = 'compiled') {

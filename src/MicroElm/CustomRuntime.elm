@@ -3,8 +3,8 @@ module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStr
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
 Internal values use the same i64 lane, including i32 memory pointers and table indices.
-The arena is shared by internal calls but reset for each host invocation of Elm.
-No pointer crosses either host ABI.
+Scalar-only exports reset the arena on invocation. Buffer hosts reset it explicitly.
+Only packed transfer buffers cross the library ABI, never internal Elm values.
 -}
 
 import Bitwise
@@ -15,7 +15,7 @@ import Wasm.Core.Type as Type
 
 
 type alias Entry =
-    { name : String, function : Int, arity : Int }
+    { name : String, function : Int, inputs : List String, result : String }
 
 
 type alias ConstructorLayout =
@@ -40,20 +40,48 @@ mutableWord initial =
 attach : Bool -> Int -> List ConstructorLayout -> List Entry -> Core.Module -> Core.Module
 attach usesArena allocatorIndex constructors entries mod =
     let
+        buffers =
+            List.any (\entry -> List.any isBuffer (entry.result :: entry.inputs)) entries
+
         runtime =
-            if usesArena then
+            if usesArena || buffers then
                 attachArena 1 arenaPages allocatorIndex constructors mod
 
             else
                 mod
 
-        wrappers =
-            List.indexedMap (\offset -> wrap usesArena (List.length runtime.functions + offset)) entries
+        first =
+            List.length runtime.functions
+
+        reset =
+            [ I32Const 0, GlobalSet 0 ]
+
+        support =
+            if buffers then
+                [ { name = "__microelm_reset", inputs = [], outputs = [], locals = [], body = reset }
+                , { name = "__microelm_alloc", inputs = [ Type.I32 ], outputs = [ Type.I32 ], locals = []
+                  , body = [ LocalGet 0, I64ExtendI32U, Call allocatorIndex, I32WrapI64 ]
+                  }
+                ]
+
+            else
+                []
+
+        endpoints =
+            List.map (wrap allocatorIndex (if usesArena && not buffers then reset else [])) entries ++ support
+
+        functions : List Core.Function
+        functions =
+            List.indexedMap (\offset endpoint -> { typeIndex = first + offset, locals = endpoint.locals, body = endpoint.body }) endpoints
+
+        exports : List Core.Export
+        exports =
+            List.indexedMap (\offset endpoint -> { name = endpoint.name, description = FunctionRef (first + offset) }) endpoints
     in
     { runtime
-        | types = runtime.types ++ List.map (.arity >> signature Type.I32) entries
-        , functions = runtime.functions ++ List.map Tuple.first wrappers
-        , exports = List.map Tuple.second wrappers
+        | types = runtime.types ++ List.map (\endpoint -> [ { final = True, supertype = Nothing, composite = Type.FunctionType endpoint.inputs endpoint.outputs } ]) endpoints
+        , functions = runtime.functions ++ functions
+        , exports = exports ++ (if buffers then [ { name = "memory", description = MemoryRef 0 } ] else [])
     }
 
 
@@ -61,7 +89,7 @@ type alias BootstrapEntry =
     { function : Int, nilTag : Int, consTag : Int }
 
 
-attachBootstrap : Int -> List ConstructorLayout -> BootstrapEntry -> List Int -> Core.Module -> ( Core.Module, List { name : String, parameters : List String } )
+attachBootstrap : Int -> List ConstructorLayout -> BootstrapEntry -> List Int -> Core.Module -> ( Core.Module, List { name : String, parameters : List String, inputs : List String, result : String } )
 attachBootstrap allocatorIndex constructors entry staticBytes mod =
     let
         cache =
@@ -104,7 +132,7 @@ attachBootstrap allocatorIndex constructors entry staticBytes mod =
                 runtime.data ++ [ { mode = Core.ActiveData 0 [ I32Const staticStringBase ], bytes = staticBytes } ]
         , exports = exports
       }
-    , List.map (\endpoint -> { name = endpoint.name, parameters = endpoint.parameters }) endpoints
+    , List.map (\endpoint -> { name = endpoint.name, parameters = endpoint.parameters, inputs = List.repeat (List.length endpoint.parameters) "Int", result = "Int" }) endpoints
     )
 
 
@@ -347,22 +375,151 @@ valueSignature =
     signature Type.I64
 
 
-wrap : Bool -> Int -> Entry -> ( Core.Function, Core.Export )
-wrap usesArena index entry =
+isBuffer : String -> Bool
+isBuffer kind =
+    kind == "String" || kind == "Bytes"
+
+
+hostLanes : String -> List Type.ValueType
+hostLanes kind =
+    if isBuffer kind then
+        [ Type.I32, Type.I32 ]
+
+    else if kind == "()" then
+        []
+
+    else if kind == "Float" then
+        [ Type.F64 ]
+
+    else
+        [ Type.I32 ]
+
+
+type alias Endpoint =
+    { name : String, inputs : List Type.ValueType, outputs : List Type.ValueType, locals : List Type.ValueType, body : List Instruction }
+
+
+wrap : Int -> List Instruction -> Entry -> Endpoint
+wrap allocatorIndex reset entry =
     let
-        reset =
-            if usesArena then
-                [ I32Const 0, GlobalSet 0 ]
+        inputs =
+            List.concatMap hostLanes entry.inputs
+
+        slot =
+            List.length inputs
+
+        read : String -> ( Int, List (List Instruction) ) -> ( Int, List (List Instruction) )
+        read kind ( index, reversed ) =
+            let
+                code =
+                    case kind of
+                        "()" ->
+                            [ int 0 ]
+
+                        "Float" ->
+                            [ LocalGet index, I64ReinterpretF64 ]
+
+                        _ ->
+                            if isBuffer kind then
+                                [ LocalGet index, LocalSet (slot + 1), LocalGet (index + 1), LocalSet (slot + 2) ]
+                                    ++ transferBuffer allocatorIndex slot kind True
+
+                            else
+                                [ LocalGet index, I64ExtendI32S ]
+            in
+            ( index + List.length (hostLanes kind), code :: reversed )
+
+        arguments =
+            List.foldl read ( 0, [] ) entry.inputs |> Tuple.second |> List.reverse |> List.concat
+
+        result =
+            case entry.result of
+                "()" ->
+                    [ Drop ]
+
+                "Float" ->
+                    [ F64ReinterpretI64 ]
+
+                _ ->
+                    if isBuffer entry.result then
+                        transferBuffer allocatorIndex slot entry.result False
+
+                    else
+                        [ I32WrapI64 ]
+    in
+    { name = entry.name
+    , inputs = inputs
+    , outputs = hostLanes entry.result
+    , locals = if List.any isBuffer (entry.result :: entry.inputs) then [ Type.I64, Type.I32, Type.I32, Type.I32 ] else []
+    , body = reset ++ arguments ++ [ Call entry.function ] ++ result
+    }
+
+
+{-| Host strings are packed little-endian UTF-16. Internal strings use one
+i64 per unit; internal Bytes have a length tag and a packed payload.
+-}
+transferBuffer : Int -> Int -> String -> Bool -> List Instruction
+transferBuffer allocatorIndex value kind incoming =
+    let
+        pointer =
+            value + 1
+
+        length =
+            value + 2
+
+        cursor =
+            value + 3
+
+        width =
+            [ LocalGet length, I64ExtendI32U ]
+
+        size shift =
+            if kind == "String" then
+                width ++ [ int shift, I64Shl ]
 
             else
-                []
+                width
+
+        host =
+            [ LocalGet pointer, LocalGet cursor, I32Const 1, I32Shl, I32Add ]
+
+        internal =
+            [ LocalGet value, I32WrapI64, LocalGet cursor, I32Const 3, I32Shl, I32Add ]
+
+        unit =
+            if incoming then
+                internal ++ host ++ [ I64Load16U packedInput, storeField 0 ]
+
+            else
+                host ++ internal ++ [ I64Load (field 8), I64Store16 packedInput ]
+
+        payload =
+            [ LocalGet value, I32WrapI64, I32Const 8, I32Add ]
+
+        copy =
+            if kind == "Bytes" then
+                (if incoming then payload ++ [ LocalGet pointer ] else [ LocalGet pointer ] ++ payload)
+                    ++ [ LocalGet length, MemoryCopy 0 0 ]
+
+            else
+                [ I32Const 0, LocalSet cursor
+                , Block Type.EmptyBlock
+                    [ Loop Type.EmptyBlock
+                        ([ LocalGet cursor, LocalGet length, I32GeU, BrIf 1 ]
+                            ++ unit
+                            ++ [ LocalGet cursor, I32Const 1, I32Add, LocalSet cursor, Br 0 ]
+                        )
+                    ]
+                ]
     in
-    ( { typeIndex = index
-      , locals = []
-      , body = reset ++ List.concatMap (\slot -> [ LocalGet slot, I64ExtendI32S ]) (List.range 0 (entry.arity - 1)) ++ [ Call entry.function, I32WrapI64 ]
-      }
-    , { name = entry.name, description = FunctionRef index }
-    )
+    if incoming then
+        size 3 ++ [ int 8, I64Add, Call allocatorIndex, LocalTee value, I32WrapI64 ]
+            ++ width ++ [ storeTag ] ++ copy ++ [ LocalGet value ]
+
+    else
+        [ LocalTee value ] ++ loadTag ++ [ I32WrapI64, LocalSet length ]
+            ++ size 1 ++ [ Call allocatorIndex, I32WrapI64, LocalSet pointer ]
+            ++ copy ++ [ LocalGet pointer, LocalGet length ]
 
 
 construct : Int -> Int -> { tag : Int, arity : Int } -> Core.Function

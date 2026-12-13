@@ -7,7 +7,7 @@ const { encodeRequest, decodeResponse } = require('./bootstrap-protocol.cjs');
 
 const { read, modules, core, request } = require('./workbench.cjs');
 const closure = [
-    ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.CustomRuntime', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
+    ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.ByteRuntime', 'MicroElm.CustomRuntime', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
         'Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type']),
     ...modules('deps/elm-peg/src', ['Peg', 'Peg.Parse', 'Peg.PegInPeg', 'Peg.Rule']),
     ...modules('src/core', ['Array', 'Dict']),
@@ -64,6 +64,16 @@ async function main() {
     console.log(`Stock compiler emitted generation 1 (${firstArtifact.bytes.length} bytes).`);
     const oracle = await Promise.all(fixtures.map(fixture => stock(Elm, fixture.entry, fixture.libs, false)));
     const verify = (wasm, label) => {
+        const buffers = machine(compileInWasm(wasm, read('src/examples/workbench/buffers.txt'), [], false), `${label}: buffer ABI`);
+        buffers.__microelm_reset();
+        const text = 'hello 🚀';
+        const ptr = buffers.__microelm_alloc(text.length * 2);
+        Buffer.from(buffers.memory.buffer).write(text, ptr, 'utf16le');
+        const encoded = buffers.encode(ptr, text.length);
+        assert.deepEqual(Buffer.from(buffers.memory.buffer, ...encoded), Buffer.from(text));
+        const [result, units] = buffers.decode(...encoded);
+        assert.equal(Buffer.from(buffers.memory.buffer, result, units * 2).toString('utf16le'), text);
+        console.log(`${label}: String and Bytes ABI`);
         fixtures.forEach((fixture, index) => {
             const reference = oracle[index];
             console.log(`${label}: ${fixture.name}`);

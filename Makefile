@@ -11,9 +11,9 @@ PORT ?= 8888
 
 SCRIPTS := $(patsubst $(SRC)/%,$(BUILD_DIR)/%,$(wildcard $(SRC)/script/playground/*.js $(SRC)/script/playground/*.css))
 EXAMPLES := $(patsubst $(SRC)/%,$(BUILD_DIR)/%,$(wildcard $(SRC)/examples/workbench/*.txt))
-CORE_FILES := $(addprefix $(BUILD_DIR)/core/, Prelude.elm Basics.elm Bitwise.elm Char.elm Elm/JsArray.elm List.elm Maybe.elm Result.elm Set.elm String.elm Tuple.elm LICENSE.elm-core)
+CORE_FILES := $(addprefix $(BUILD_DIR)/core/, Prelude.elm Basics.elm Bitwise.elm Char.elm Elm/JsArray.elm List.elm Maybe.elm Result.elm Set.elm String.elm Tuple.elm Bytes.elm Bytes/Encode.elm Bytes/Decode.elm LICENSE.elm-core LICENSE.elm-bytes)
 PEG_SRCS := $(shell find deps/elm-peg/src -name '*.elm')
-WORKBENCH_SRCS := $(addprefix $(SRC)/MicroElm/, Workbench.elm Compiler.elm Parser.elm Bindings.elm CustomRuntime.elm Infer.elm Kind.elm Patterns.elm) \
+WORKBENCH_SRCS := $(addprefix $(SRC)/MicroElm/, Workbench.elm Compiler.elm Parser.elm Bindings.elm ByteRuntime.elm CustomRuntime.elm Infer.elm Kind.elm Patterns.elm) \
 	$(SRC)/Wasm/Core.elm $(wildcard $(SRC)/Wasm/Core/*.elm) $(PEG_SRCS) elm.json
 
 run: build

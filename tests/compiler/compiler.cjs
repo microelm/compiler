@@ -16,7 +16,7 @@ cons : a -> List a -> List a
 cons head tail = Cons head tail
 `;
 const preludeCore = readCore('Prelude.elm');
-const coreData = ['Basics', 'Bitwise', 'Char', 'Elm.JsArray', 'Maybe', 'Result', 'Set', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
+const coreData = ['Basics', 'Bitwise', 'Bytes', 'Bytes.Encode', 'Bytes.Decode', 'Char', 'Elm.JsArray', 'Maybe', 'Result', 'Set', 'String', 'Tuple'].map(name => ({ name, source: readCore(`${name.replaceAll('.', '/')}.elm`) }));
 
 function requestCompilation(port, request, list, prelude, data) {
     return new Promise(resolve => {
@@ -94,14 +94,144 @@ test('bootstrap compiler request framing matches the stock Workbench oracle', as
     }
 });
 
+test('host ABI packs multiple UTF-16 buffers and retains results until explicit reset', async () => {
+    const { exports: wasm, metadata } = await instantiate(`module Demo exposing (join, echo, size, constant)
+join : String -> Bool -> () -> Int -> String -> String
+join left flag _ n right = if flag then left ++ String.fromInt n ++ right else right
+echo : String -> String
+echo s = s
+size : String -> Int
+size s = String.length s
+constant : String
+constant = "🚀"
+`);
+    assert.deepEqual(metadata[0].inputs, ['String', 'Bool', '()', 'Int', 'String']);
+    assert.equal(metadata[0].result, 'String');
+    const put = s => {
+        const ptr = wasm.__microelm_alloc(s.length * 2);
+        Buffer.from(wasm.memory.buffer).write(s, ptr, 'utf16le');
+        return [ptr, s.length];
+    };
+    const get = ([ptr, len]) => Buffer.from(wasm.memory.buffer, ptr, len * 2).toString('utf16le');
+    for (const s of ['', 'a\0🚀\ud800', 'ab'.repeat(50000), 'end']) {
+        wasm.__microelm_reset();
+        assert.equal(wasm.__microelm_alloc(1), 0);
+        const left = put(s);
+        const right = put('!');
+        const output = wasm.join(...left, 1, -42, ...right);
+        assert.equal(wasm.size(...left), s.length);
+        assert.equal(get(wasm.echo(...left)), s);
+        assert.equal(get(wasm.constant()), '🚀');
+        assert.equal(get(output), s + '-42!');
+        assert.equal(get(left), s);
+    }
+    assert.throws(() => wasm.__microelm_alloc(-1), WebAssembly.RuntimeError);
+    assert.throws(() => wasm.echo(0, -1), WebAssembly.RuntimeError);
+    wasm.__microelm_reset();
+    assert.equal(get(wasm.constant()), '🚀');
+    const conflict = await compile('module Demo exposing (memory)\nmemory : String\nmemory = ""');
+    assert.match(conflict.error.message, /reserved/);
+});
+
+test('scalar ABI uses native f64, boolean i32 and zero lanes for unit without memory exports', async () => {
+    const { exports } = await instantiate(`module Demo exposing (ratio, flip, empty)
+ratio : () -> Float -> Int -> Float
+ratio _ x n = x / toFloat n
+flip : Bool -> Bool
+flip flag = not flag
+empty : () -> ()
+empty _ = ()`);
+    assert.deepEqual(Object.keys(exports), ['ratio', 'flip', 'empty']);
+    assert.equal(exports.ratio(2.5, 2), 1.25);
+    assert.equal(exports.ratio(-0, 1), -0);
+    assert.equal(exports.flip(1), 0);
+    assert.equal(exports.flip(0), 1);
+    assert.equal(exports.empty(), undefined);
+});
+
+test('packed Bytes round-trip through the public host adapter and import-free elm/bytes codecs', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const artifact = await compile(`module Demo exposing (echo, size, packet, parse, label, unpack, slice, width, count)
+import Bytes exposing (Bytes, Endianness(..))
+import Bytes.Encode as E
+import Bytes.Decode as D
+
+echo : Bytes -> Bytes
+echo input = input
+size : Bytes -> Int
+size input = Bytes.width input
+packet : Int -> Float -> Bytes -> Bytes
+packet n f tail = E.encode (E.sequence [E.signedInt8 -1, E.signedInt16 BE n, E.unsignedInt32 LE 4294967295, E.float32 BE f, E.float64 LE f, E.bytes tail])
+parse : Bytes -> Int
+parse b =
+    D.decode (D.map5 (\\a c d f g -> if d == 4294967295 then a + c + floor f + floor g else 0) D.signedInt8 (D.signedInt16 BE) (D.unsignedInt32 LE) (D.float32 BE) (D.float64 LE)) b
+        |> Maybe.withDefault -1000
+label : String -> Bytes
+label text = E.encode (E.string text)
+width : String -> Int
+width text = E.getStringWidth text
+unpack : Bytes -> String
+unpack b = D.decode (D.string (Bytes.width b)) b |> Maybe.withDefault "invalid"
+slice : Int -> Bytes -> Bytes
+slice n b = D.decode (D.bytes n) b |> Maybe.withDefault (E.encode (E.sequence []))
+count : Bytes -> Int
+count b = D.decode (D.loop 0 step) b |> Maybe.withDefault -1
+step : Int -> D.Decoder (D.Step Int Int)
+step n = D.map (\\x -> if x == 0 then D.Done n else D.Loop (n + 1)) D.unsignedInt8
+`);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const module = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    const wasm = new WebAssembly.Instance(module).exports;
+    const call = (name, ...args) => invoke(wasm, artifact.exports.find(item => item.name === name), args);
+    const input = Uint8Array.from({ length: 70003 }, (_, i) => i);
+    const saved = call('echo', input);
+    assert.equal(call('size', input), input.length);
+    assert.deepEqual(call('slice', 33, input), input.slice(0, 33));
+    assert.deepEqual(call('slice', -1, input), new Uint8Array());
+    assert.deepEqual(call('slice', 70004, input), new Uint8Array());
+    const packet = call('packet', -42, 3.25, Uint8Array.of(0, 255));
+    const expected = Buffer.alloc(21, 255);
+    expected.writeInt16BE(-42, 1);
+    expected.writeFloatBE(3.25, 7);
+    expected.writeDoubleLE(3.25, 11);
+    expected[19] = 0;
+    assert.deepEqual(Buffer.from(packet), expected);
+    assert.equal(call('parse', packet), -37);
+    assert.equal(call('parse', packet.slice(0, 18)), -1000);
+    assert.equal(call('count', Uint8Array.of(7, 8, 0)), 2);
+    assert.equal(call('count', Uint8Array.of(7, 8)), -1);
+    for (const text of ['', '\ufeffA\0é世🚀', '🌍'.repeat(5000), '\ud800']) {
+        const bytes = call('label', text);
+        assert.deepEqual(Buffer.from(bytes), Buffer.from(text));
+        assert.equal(call('width', text), bytes.length);
+        assert.equal(call('unpack', bytes), Buffer.from(text).toString());
+    }
+    for (const bytes of [[0x80], [0xc0, 0xaf], [0xf0, 0x9f], [0xed, 0xa0, 0x80]]) {
+        assert.equal(call('unpack', Uint8Array.from(bytes)), 'invalid');
+    }
+    assert.deepEqual(saved, input);
+});
+
+test('Bytes stays opaque and its internal kernels are unavailable to application code', async () => {
+    for (const [body, problem] of [
+        ['answer : Bytes -> Int\nanswer b = Elm.Kernel.Bytes.read_u8 b 0', /Unknown.*Elm.Kernel.Bytes/],
+        ['answer : Bytes -> Bool\nanswer b = b == b', /Unsupported equality/],
+        ['answer : Bytes\nanswer = Bytes', /Unknown name: Bytes/],
+    ]) {
+        const { error } = await compile('module Demo exposing (answer)\nimport Bytes exposing (Bytes)\n' + body);
+        assert.match(error?.message, problem);
+    }
+});
+
 test('workbench examples compile and export directly callable Wasm functions', async () => {
     const answer = await instantiate(read('workbench/answer.txt'));
     assert.equal(answer.exports.answer(), 42);
 
     const calls = await instantiate(read('workbench/calls.txt'));
     assert.deepEqual(calls.metadata, [
-        { name: 'add', parameters: ['x', 'y'] },
-        { name: 'doubleThenAdd', parameters: ['x', 'y'] },
+        { name: 'add', parameters: ['x', 'y'], inputs: ['Int', 'Int'], result: 'Int' },
+        { name: 'doubleThenAdd', parameters: ['x', 'y'], inputs: ['Int', 'Int'], result: 'Int' },
     ]);
     assert.equal(calls.exports.doubleThenAdd(20, 2), 42);
 
@@ -137,7 +267,7 @@ identity x = x
     assert.equal(artifact.error, null, JSON.stringify(artifact.error));
     const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
     assert.deepEqual(Object.keys(instance.exports), ['answer']);
-    assert.deepEqual(artifact.exports, [{ name: 'answer', parameters: ['base'] }]);
+    assert.deepEqual(artifact.exports, [{ name: 'answer', parameters: ['base'], inputs: ['Int'], result: 'Int' }]);
     assert.equal(instance.exports.answer(40), 42);
 });
 
@@ -999,11 +1129,11 @@ run input =
     const module = new WebAssembly.Module(Uint8Array.from(artifact.bytes));
     assert.deepEqual(WebAssembly.Module.imports(module), []);
     assert.deepEqual(artifact.exports, [
-        { name: 'begin', parameters: ['unitCount'] },
-        { name: 'pushUnit', parameters: ['unit'] },
-        { name: 'run', parameters: [] },
-        { name: 'resultLen', parameters: [] },
-        { name: 'resultAt', parameters: ['index'] },
+        { name: 'begin', parameters: ['unitCount'], inputs: ['Int'], result: 'Int' },
+        { name: 'pushUnit', parameters: ['unit'], inputs: ['Int'], result: 'Int' },
+        { name: 'run', parameters: [], inputs: [], result: 'Int' },
+        { name: 'resultLen', parameters: [], inputs: [], result: 'Int' },
+        { name: 'resultAt', parameters: ['index'], inputs: ['Int'], result: 'Int' },
     ]);
     assert.deepEqual(WebAssembly.Module.exports(module), artifact.exports.map(({ name }) => ({ name, kind: 'function' })));
     const wasm = new WebAssembly.Instance(module).exports;
@@ -1142,7 +1272,7 @@ encode fixture input =
     assert.equal(readByte(6, 256, -1), -2);
 });
 
-test('text literal and type errors are reported without widening the host ABI', async () => {
+test('text literal and unsupported Char export errors are reported', async () => {
     const header = 'module Demo exposing (answer)\n';
     for (const [body, stage, message] of [
         ['answer = String.length "unterminated', 'Parse', 'Unterminated string literal'],
@@ -1153,7 +1283,6 @@ test('text literal and type errors are reported without widening the host ABI', 
         ["answer = Char.toCode 'a", 'Parse', 'Unterminated character literal'],
         ["answer = String.length 'a'", 'Compile', 'Expected String, got Char'],
         ['answer = Char.toCode "a"', 'Compile', 'Expected Char, got String'],
-        ['answer : String\nanswer = "no host string"', 'Compile', 'must take and return only Int'],
         ["answer : Char\nanswer = 'a'", 'Compile', 'must take and return only Int'],
     ]) {
         const { error, bytes } = await compile(header + body);
@@ -1354,8 +1483,8 @@ answer n =
         Err _ -> 0
 `);
     assert.equal(exports.answer(42), 42);
-    const { error } = await compile('module Demo exposing (answer)\nanswer : ()\nanswer = ()');
-    assert.match(error?.message, /only Int/);
+    const unit = await instantiate('module Demo exposing (answer)\nanswer : ()\nanswer = ()');
+    assert.equal(unit.exports.answer(), undefined);
 });
 
 test('string patterns compare UTF-16 content with a fallback and nested coverage', async () => {
@@ -2268,7 +2397,7 @@ special mode =
     assert.equal((await compile(source, listCore, preludeCore, mutated)).error?.stage, 'Core');
 });
 
-test('Float division and rounding use f64 internally without widening the host ABI', async () => {
+test('Float division and rounding use f64 internally and at the host boundary', async () => {
     const { exports } = await instantiate(`module Demo exposing (lower, upper)
 import Basics as B exposing (toFloat)
 ratio : Int -> Float
@@ -2278,8 +2407,8 @@ upper n = ceiling (ratio n)
 `);
     assert.deepEqual([-7, -6, 6, 7].map(exports.lower), [-4, -3, 3, 3]);
     assert.deepEqual([-7, -6, 6, 7].map(exports.upper), [-3, -3, 3, 4]);
-    const { error } = await compile('module Demo exposing (answer)\nanswer : Float\nanswer = toFloat 42');
-    assert.equal(error?.stage, 'Compile');
+    const floating = await instantiate('module Demo exposing (answer)\nanswer : Float\nanswer = toFloat 42');
+    assert.equal(floating.exports.answer(), 42);
 });
 
 test('a selected cons import can pass the operator as an ungrouped argument', async () => {
@@ -2301,7 +2430,7 @@ answer _ value _ =
     in
     keep 1 value 2
 `);
-    assert.deepEqual(metadata, [{ name: 'answer', parameters: ['_', 'value', '_'] }]);
+    assert.deepEqual(metadata, [{ name: 'answer', parameters: ['_', 'value', '_'], inputs: ['Int', 'Int', 'Int'], result: 'Int' }]);
     assert.equal(exports.answer(1, 42, 2), 42);
 });
 
@@ -3014,8 +3143,8 @@ build amount = Leaf amount
         assert.deepEqual(bytes, []);
     }
 
-    const boolExport = await compile('module Demo exposing (flag)\nflag : Bool\nflag = True');
-    assert.match(boolExport.error?.message, /Export flag must take and return only Int/);
+    const boolExport = await instantiate('module Demo exposing (flag)\nflag : Bool\nflag = True');
+    assert.equal(boolExport.exports.flag(), 1);
 });
 
 test('parameterized constructors work at multiple concrete types with one runtime layout', async () => {

@@ -2,6 +2,7 @@ module MicroElm.Compiler exposing (Artifact, CoreSources, Error, FunctionExport,
 
 import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
+import MicroElm.ByteRuntime as ByteRuntime
 import MicroElm.CustomRuntime as CustomRuntime
 import MicroElm.Infer as Infer exposing (Signature)
 import MicroElm.Kind as Kind exposing (Kind(..))
@@ -22,7 +23,7 @@ type alias Error =
 
 
 type alias FunctionExport =
-    { name : String, parameters : List String }
+    { name : String, parameters : List String, inputs : List String, result : String }
 
 
 type alias Artifact =
@@ -78,6 +79,7 @@ type alias DataContext =
     , fuseStringSuffix : Bool
     , charKernel : Bool
     , jsArrayKernel : Bool
+    , byteKernel : Bool
     , allocatorIndex : Int
     }
 
@@ -138,12 +140,12 @@ type Invocation
 
 
 type ExportProfile
-    = IntegerProfile
+    = LibraryProfile
     | BootstrapProfile
 
 
 type ExportPlan
-    = IntegerExports (List ( Int, FunctionExport ))
+    = LibraryExports (List ( Int, FunctionExport ))
     | BootstrapExport CustomRuntime.BootstrapEntry
 
 
@@ -154,7 +156,7 @@ compile core =
 
 compileWithModules : CoreSources -> List { name : String, source : String } -> String -> Result Error Artifact
 compileWithModules =
-    compileFor IntegerProfile
+    compileFor LibraryProfile
 
 
 {-| Compile an exposed `run : String -> List Int` to the private bootstrap mailbox ABI.
@@ -923,6 +925,46 @@ readBitwise source =
         Err { message = "Expected the upstream Bitwise export list" }
 
 
+isBytesModule : String -> Bool
+isBytesModule name =
+    List.member name [ "Bytes", "Bytes.Encode", "Bytes.Decode" ]
+
+
+readBytes : String -> String -> Result Error Source
+readBytes name source =
+    let
+        parse text =
+            parseSource text |> Result.mapError (inModule name)
+    in
+    case name of
+        "Bytes" ->
+            if String.contains "\ntype Bytes = Bytes\n" source && String.contains "\ntype Endianness = LE | BE\n" source && String.contains "\nwidth : Bytes -> Int\nwidth =\n  Elm.Kernel.Bytes.width\n" source then
+                parse "module Bytes exposing (Bytes, width, Endianness(..))\ntype Bytes = Bytes\ntype Endianness = LE | BE\nwidth : Bytes -> Int\nwidth value = Elm.Kernel.Bytes.width value"
+
+            else
+                Err (coreError name "Expected elm/bytes 1.0.8 declarations")
+
+        "Bytes.Encode" ->
+            let
+                binding =
+                    "\nencode =\n  Elm.Kernel.Bytes.encode\n"
+
+                implementation =
+                    "\nencode builder =\n    let\n        target = Elm.Kernel.Bytes.allocate (getWidth builder)\n    in\n    Elm.Kernel.Bytes.finish target (write builder target 0)\n"
+            in
+            if String.contains binding source then
+                source
+                    |> String.replace binding implementation
+                    |> String.replace "\ngetStringWidth =\n  Elm.Kernel.Bytes.getStringWidth\n" "\ngetStringWidth str =\n  Elm.Kernel.Bytes.getStringWidth str\n"
+                    |> parse
+
+            else
+                Err (coreError name "Expected the upstream Bytes.Encode binding")
+
+        _ ->
+            parse source
+
+
 readSet : String -> Result Error Source
 readSet source =
     parseSource source
@@ -990,6 +1032,9 @@ loadImports trusted core inputs entry =
                             (if name.text == "Elm.JsArray" then
                                 loadCore readJsArray
 
+                             else if isBytesModule name.text then
+                                loadCore (readBytes name.text)
+
                              else if name.text == "Set" then
                                 loadCore readSet
 
@@ -1037,7 +1082,7 @@ loadImports trusted core inputs entry =
         Err (problem "Compile" Nothing "Duplicate supplied module name")
 
     else
-        case List.filter (\item -> Set.member item.name trusted || item.name == "Elm.JsArray" || item.name == "Set") inputs |> List.head of
+        case List.filter (\item -> Set.member item.name trusted || item.name == "Elm.JsArray" || item.name == "Set" || isBytesModule item.name) inputs |> List.head of
             Just item ->
                 Err (problem "Compile" Nothing ("Supply " ++ item.name ++ " as a trusted core module, not an application module"))
 
@@ -1633,6 +1678,7 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
             (\context ->
                 { context
                     | jsArrayKernel = source.name.text == "Elm.JsArray"
+                    , byteKernel = isBytesModule source.name.text
                     , compactParses = context.compactParses && source.name.text == "MicroElm.Compiler"
                 }
             )
@@ -2040,6 +2086,7 @@ baseDataContext allocatorIndex coreTypes tuples basics recordKeys =
                     , fuseStringSuffix = False
                     , charKernel = False
                     , jsArrayKernel = False
+                    , byteKernel = False
                     , allocatorIndex = allocatorIndex
                     }
             )
@@ -2289,10 +2336,10 @@ assemble usesRecords dataContext staticBytes groups exportPlan =
 
         ( wrapped, exports ) =
             case exportPlan of
-                IntegerExports entries ->
+                LibraryExports entries ->
                     let
                         entry ( index, info ) =
-                            { name = info.name, function = index, arity = List.length info.parameters }
+                            { name = info.name, function = index, inputs = info.inputs, result = info.result }
 
                         usesArena =
                             usesRecords || not (List.isEmpty generated) || not (Dict.isEmpty dataContext.catalog) || List.any (.body >> needsArena dataContext.allocatorIndex) compiled.functions
@@ -2464,8 +2511,8 @@ exportNames source =
 planExports : ExportProfile -> DataContext -> Functions -> Source -> Result Error ExportPlan
 planExports profile context functions source =
     case profile of
-        IntegerProfile ->
-            selectExports functions source |> Result.map IntegerExports
+        LibraryProfile ->
+            selectExports functions source |> Result.map LibraryExports
 
         BootstrapProfile ->
             selectBootstrapEntry context functions source |> Result.map BootstrapExport
@@ -2541,25 +2588,57 @@ selectExports functions source =
         names =
             exportNames source
 
+        hostType : Kind -> String
+        hostType kind =
+            if kind == Custom "Bytes.Bytes" [] then
+                "Bytes"
+
+            else
+                Kind.text kind
+
+        select : Name -> Result Error ( Int, FunctionExport )
         select name =
             case Dict.get name.text functions of
                 Just function ->
-                    if function.signature == integerSignature (List.length function.definition.params) then
+                    let
+                        signature =
+                            function.signature
+
+                        supported : Kind -> Bool
+                        supported kind =
+                            List.member kind [ Integer, Floating, Boolean, Unit, Text, Custom "Bytes.Bytes" [] ]
+                    in
+                    if List.all supported (signature.result :: signature.params) then
                         Ok
                             ( function.index
                             , { name = name.text
                               , parameters = List.map (\param -> if String.startsWith "$ignore" param.text then "_" else param.text) function.definition.params
+                              , inputs = List.map hostType signature.params
+                              , result = hostType signature.result
                               }
                             )
 
                     else
-                        Err (at name.span ("Export " ++ name.text ++ " must take and return only Int values"))
+                        Err (at name.span ("Export " ++ name.text ++ " must take and return only Int, Float, Bool, (), String or Bytes values"))
 
                 Nothing ->
                     Err (at name.span ("Export is not defined: " ++ name.text))
     in
     unique "export" (List.map (\name -> ( name, () )) names)
         |> Result.andThen (\_ -> traverse select names)
+        |> Result.andThen
+            (\entries ->
+                case List.filter (\name -> name.text == "memory") names |> List.head of
+                    Just name ->
+                        if List.any (\( _, info ) -> List.any (\kind -> kind == "String" || kind == "Bytes") (info.result :: info.inputs)) entries then
+                            Err (at name.span "Export memory is reserved for buffer transfers")
+
+                        else
+                            Ok entries
+
+                    Nothing ->
+                        Ok entries
+            )
 
 
 lowerFunction : Functions -> Dict Int Int -> DataContext -> TopFunction -> Result Error (List IndexedFunction)
@@ -5444,7 +5523,17 @@ builtinFunction context name =
             primitive "Char" Character Integer (Direct [])
 
         _ ->
-            Nothing
+            if context.byteKernel && String.startsWith "Elm.Kernel.Bytes." name then
+                ByteRuntime.kernel context.allocatorIndex (String.dropLeft 17 name)
+                    |> Maybe.map
+                        (\helper ->
+                            { params = helper.params, kind = helper.result, environment = []
+                            , invocation = DirectHelper (runtimeHelperKey context helper.key) { locals = helper.locals, body = helper.body }
+                            }
+                        )
+
+            else
+                Nothing
 
 
 stringSplitHelper : DataContext -> Constructor -> Constructor -> Invocation
@@ -5733,8 +5822,8 @@ copyLayout context span site depth kind graph =
             object (\current -> fields (Dict.values layout) current |> Result.map (Tuple.mapFirst (clone words)))
 
         Custom owner args ->
-            if owner == "Elm.JsArray.JsArray" then
-                Err (at span "Parser compaction does not support native arrays in its result")
+            if owner == "Elm.JsArray.JsArray" || owner == "Bytes.Bytes" then
+                Err (at span "Parser compaction does not support native arrays or byte buffers in its result")
 
             else
                 object (custom args)
@@ -5871,6 +5960,10 @@ equalityPlan scope span site depth left right kind graph =
     in
     if kind == Integer || kind == Boolean || kind == Character || kind == Unit then
         Ok ( left ++ right ++ [ Wasm.I64Eq ], graph )
+
+    else if kind == Custom "Bytes.Bytes" [] then
+        -- Its runtime tag is a byte count, not the opaque source constructor.
+        unsupported
 
     else if isEnum scope.dataContext kind then
         Ok ( left ++ CustomRuntime.loadTag ++ right ++ CustomRuntime.loadTag ++ [ Wasm.I64Eq ], graph )

@@ -1,0 +1,18 @@
+module Greeting exposing (greet, encode, decode)
+
+import Bytes exposing (Bytes)
+import Bytes.Decode as Decode
+import Bytes.Encode as Encode
+
+greet : String -> String
+greet name =
+    "Hello, " ++ name ++ "!"
+
+encode : String -> Bytes
+encode text =
+    Encode.encode (Encode.string text)
+
+decode : Bytes -> String
+decode data =
+    Decode.decode (Decode.string (Bytes.width data)) data
+        |> Maybe.withDefault "Invalid UTF-8"
