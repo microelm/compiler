@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, charToUpper, caseClass, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMapN, listSort, ListOrdering(..), loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, StringOperation(..), stringWalk, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrim, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, charToUpper, caseClass, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMapN, listSort, ListOrdering(..), loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, expandedByteCount, storeField, storeTag, stringChars, stringCons, stringContains, StringOperation(..), stringWalk, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringToInt, stringTrim, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -96,7 +96,7 @@ attachBootstrap allocatorIndex constructors entry staticBytes mod =
             memoizeBootstrap mod
 
         scratchStart =
-            staticStringBase + List.length staticBytes
+            staticStringBase + expandedByteCount staticBytes
 
         runtime =
             attachArena ((scratchStart + 65535) // 65536) bootstrapArenaPages allocatorIndex constructors { mod | functions = List.reverse cache.functions }
@@ -119,10 +119,17 @@ attachBootstrap allocatorIndex constructors entry staticBytes mod =
         exports : List Core.Export
         exports =
             List.indexedMap (\offset endpoint -> { name = endpoint.name, description = FunctionRef (first + offset) }) endpoints
+
+        startIndex =
+            first + List.length endpoints
+
+        initializer =
+            { typeIndex = startIndex, locals = [ Type.I32 ], body = expandStaticStrings (List.length staticBytes) }
     in
     ( { runtime
-        | types = runtime.types ++ List.map (.parameters >> List.length >> signature Type.I32) endpoints
-        , functions = runtime.functions ++ functions
+        | types = runtime.types ++ List.map (.parameters >> List.length >> signature Type.I32) endpoints ++ [ [ { final = True, supertype = Nothing, composite = Type.FunctionType [] [] } ] ]
+        , functions = runtime.functions ++ functions ++ [ initializer ]
+        , start = Just startIndex
         , globals = runtime.globals ++ [ mutableWord unavailable, mutableWord 0, mutableWord unavailable, mutableWord 0 ] ++ List.reverse cache.globals
         , data =
             if List.isEmpty staticBytes then
@@ -699,6 +706,33 @@ utf16Units value =
     String.toList value |> List.concatMap units
 
 
+{-| Keep both lengths and UTF-16 units as u32 in the Wasm data segment.
+The start function widens them in place, backwards so no unread slot is
+overwritten. All compiled addresses point at the expanded i64 slots.
+-}
+expandedByteCount : List Int -> Int
+expandedByteCount bytes =
+    2 * List.length bytes
+
+
+expandStaticStrings : Int -> List Instruction
+expandStaticStrings packedLength =
+    let
+        packed =
+            { memory = 0, alignment = 2, offset = { high = 0, low = staticStringBase } }
+    in
+    [ I32Const packedLength, LocalSet 0
+    , Block Type.EmptyBlock
+        [ Loop Type.EmptyBlock
+            [ LocalGet 0, I32Eqz, BrIf 1
+            , LocalGet 0, I32Const 4, I32Sub, LocalTee 0, I32Const 1, I32Shl
+            , LocalGet 0, I64Load32U packed, I64Store (field staticStringBase)
+            , Br 0
+            ]
+        ]
+    ]
+
+
 staticStringBytes : String -> List Int
 staticStringBytes value =
     let
@@ -707,7 +741,7 @@ staticStringBytes value =
 
         word : Int -> List Int
         word number =
-            List.map (\shift -> Bitwise.and 255 (Bitwise.shiftRightZfBy shift number)) [ 0, 8, 16, 24 ] ++ [ 0, 0, 0, 0 ]
+            List.map (\shift -> Bitwise.and 255 (Bitwise.shiftRightZfBy shift number)) [ 0, 8, 16, 24 ]
     in
     word (List.length units) ++ List.concatMap word units
 

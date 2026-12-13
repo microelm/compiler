@@ -1134,6 +1134,31 @@ run input =
     }
 });
 
+test('bootstrap startup expands packed literal lengths and units before the first request', async () => {
+    const build = text => compileBootstrap(`module Demo exposing (run)
+run : String -> List Int
+run input =
+    let
+        label = "${text}"
+    in
+    if String.endsWith "🚀" label then
+        [ String.length label // 65536, String.length label - 65536, String.length input ]
+    else
+        []
+`);
+    const artifact = await build('a'.repeat(65536) + '🚀');
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const small = await build('🚀');
+    // A u32 per added unit plus the variable-length section sizes.
+    assert.ok(artifact.bytes.length - small.bytes.length < 65536 * 4 + 128);
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    for (const input of ['abc', '']) {
+        writeBootstrapInput(instance.exports, input);
+        assert.equal(instance.exports.run(), 0);
+        assert.deepEqual(readBootstrapResult(instance.exports), [1, 2, input.length]);
+    }
+});
+
 test('bootstrap mailbox bounds UTF-16 input and packed output across requests and failures', async () => {
     const inputCapacity = 1048576;
     const resultCapacity = 1048576;

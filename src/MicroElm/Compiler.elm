@@ -1272,7 +1272,7 @@ staticStrings profile sources =
                 bytes =
                     CustomRuntime.staticStringBytes text
             in
-            { offsets = Dict.insert text pool.next pool.offsets, chunks = bytes :: pool.chunks, next = pool.next + List.length bytes }
+            { offsets = Dict.insert text pool.next pool.offsets, chunks = bytes :: pool.chunks, next = pool.next + CustomRuntime.expandedByteCount bytes }
     in
     case profile of
         BootstrapProfile ->
