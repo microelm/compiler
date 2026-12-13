@@ -2,7 +2,7 @@ const keywords = new Set('module exposing import as port type alias if then else
 
 export function* elmTokens(source) {
     // Match whole identifiers so keyword prefixes and trailing apostrophes stay intact.
-    const tokens = /--[^\r\n]*|\{-|[a-zA-Z_][\w']*|0x[\da-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|->|==|\/=|<=|>=|[=:+*<>|.^-]/g;
+    const tokens = /--[^\r\n]*|\{-|[a-zA-Z_][\w']*|0x[\da-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|->|==|\/=|<=|>=|\/\/|\+\+|::|&&|\|\||\|[>=.]|<\||<<|>>|[=:+*<>|.^\/-]/g;
     const commentDelimiters = /\{-|-\}/g;
     let end = 0;
     for (let match; (match = tokens.exec(source));) {

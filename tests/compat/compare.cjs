@@ -6,8 +6,20 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
+const { request } = require('../../tools/workbench.cjs');
 const { compileProject } = require('../../tools/compile.cjs');
 const { Elm } = require(path.resolve(process.argv[2]));
+
+test('both unchanged elm/parser 1.1.0 modules parse, including their operator declarations', async () => {
+    // Syntax only: the native Parser kernels are not linked yet.
+    for (const [name, imports] of [
+        ['Parser', ['Char', 'Parser.Advanced', 'Set']],
+        ['Parser.Advanced', ['Char', 'Elm.Kernel.Parser', 'Set']],
+    ]) {
+        const source = fs.readFileSync(path.resolve(__dirname, '../../deps/elm-parser/src', name.replace('.', '/') + '.elm'), 'utf8');
+        assert.deepEqual(await request(Elm, 'inspectSource', source, 'inspected'), { name, imports, error: null });
+    }
+});
 
 // Give stock Elm the vendored package without modifying the developer's cache.
 function fixture(tmp) {

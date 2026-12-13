@@ -2972,6 +2972,51 @@ test('Bitwise loads on explicit import, including from a dependency, and validat
     assert.match(unimported.error.message, /Unknown or unexposed name: Bitwise.and/);
 });
 
+test('function-valued exports call aliases, partial applications and compositions', async () => {
+    const { exports, metadata } = await instantiate(read('workbench/operator-values.txt'));
+    assert.deepEqual(metadata.map(item => item.inputs), [['Int'], ['Int'], ['Float', 'Float'], ['Int']]);
+    assert.equal(exports.inc(41), 42);
+    assert.equal(exports.twice(40), 42);
+    assert.equal(exports.divide(3, 2), 1.5);
+    assert.equal(exports.check(42), 1);
+});
+
+test('elm/parser fixities bind left at 5 and 6, including imported operator aliases', async () => {
+    const declarations = `infix left 5 (|=) = keeper
+infix left 6 (|.) = ignorer
+keeper : Int -> Int -> Int
+ignorer : Int -> Int -> Int`;
+    const advanced = `module Parser.Advanced exposing ((|=), (|.))
+${declarations}
+keeper a b = a * 10 + b
+ignorer a b = a - b`;
+    const facade = `module Parser exposing ((|=), (|.))
+import Parser.Advanced as A exposing ((|=), (|.))
+${declarations}
+keeper = (|=)
+ignorer = (|.)`;
+    const modules = [{ name: 'Parser.Advanced', source: advanced }, { name: 'Parser', source: facade }];
+    const run = (source, libs = modules) => compile(source, listCore, preludeCore, coreData, libs);
+    const entry = `module Demo exposing (answer)
+import Parser exposing ((|=), (|.))
+answer =
+    1
+        |= 8
+        |. 3
+        |. 2
+        |= 4`;
+    const artifact = await run(entry);
+    assert.equal(artifact.error, null, JSON.stringify(artifact.error));
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(artifact.bytes));
+    assert.equal(instance.exports.answer(), 134);
+    for (const bad of [entry.replace('(|=), (|.)', '(|=)'), entry.replace('1\n', 'keeper 1 2\n'), advanced, advanced.replace('Parser.Advanced', 'Demo')]) {
+        assert.ok((await run(bad)).error, bad);
+    }
+    for (const wrong of ['infix right 5', 'infix left 4']) {
+        assert.ok((await run(entry, [modules[0], { ...modules[1], source: facade.replace('infix left 5', wrong) }])).error);
+    }
+});
+
 test('operator values use infix semantics for scalar and structural operands', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer, divide, float)
 answer =

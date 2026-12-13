@@ -31,6 +31,7 @@ type alias Source =
     , usesLists : Bool
     , firstPipe : Maybe Span
     , consOperator : Maybe Name
+    , fixities : List ( Name, Name )
     }
 
 
@@ -181,10 +182,12 @@ Header        <- 'module' Gap1 <ModuleName> {moduleName} Gap1 'exposing' Gap '('
 ModuleHeader  <- 'module' Gap1 ModuleName Gap1 'exposing' Gap
 ModuleName    <- Upper ('.' Upper)*
 Import        <- 'import' H1 <ModuleName> {importName} (H1 'as' H1 <Upper> {importAlias})? (H1 'exposing' !IdentTail Gap '(' Gap ('..' {importAll} / ImportedItem (Gap ',' Gap ImportedItem)*) Gap ')')? H LineComment? (Eol / !. / {expectedImportEnd}) Gap
-ImportedItem  <- <Name> {importValue} / '(' Gap <'::'> {importValue} Gap ')' / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
+ImportedItem  <- <Name> {importValue} / <PackageOp> {importValue} / '(' Gap <'::'> {importValue} Gap ')' / <Upper> {importType} (AllConstructors {importConstructors})? / {expectedImportedItem}
 Exports       <- '..' {exportAll} / Export (Gap ',' Gap Export)*
-Export        <- <Name> {export} / <Upper> {exportType} (AllConstructors {exportConstructors})?
-Declaration   <- &{topLevel} (TypeAlias / CustomType / CoreInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
+Export        <- <Name> {export} / <PackageOp> {export} / <Upper> {exportType} (AllConstructors {exportConstructors})?
+Declaration   <- &{topLevel} (TypeAlias / CustomType / CoreInfix / PackageInfix / Signature / Definition) H LineComment? (Eol / !. / {expectedLineEnd}) Gap
+PackageOp     <- '(|=)' / '(|.)'
+PackageInfix  <- 'infix' H1 'left' H1 ('5' H1 '(|=)' H '=' H <'keeper'> !IdentTail {keeperFixity} / '6' H1 '(|.)' H '=' H <'ignorer'> !IdentTail {ignorerFixity})
 CoreInfix     <- &{trusted} 'infix' H1 'right' H1 '5' H1 '(::)' H '=' H <Name> {consOperator}
 CustomType    <- 'type' !IdentTail H1 (<Upper> {typeName} / {expectedTypeName}) (H1 <Name> {typeParam})* Gap ('=' / {expectedTypeEquals}) Gap Variant (Gap '|' Gap Variant)* {typeEnd}
 TypeAlias     <- 'type' H1 'alias' H1 <Upper> {typeName} (H1 <Name> {typeParam})* Gap '=' Gap (ArrowType / {expectedAliasType}) {aliasEnd}
@@ -238,11 +241,11 @@ OrOp          <- H '||' / Gap &{logicalIndent} '||'
 AndOp         <- H '&&' / Gap &{logicalIndent} '&&'
 Comparison    <- AppendOrCons (H ( '==' H Compared {equal} / '/=' H Compared {notEqual} / '<=' H Compared {lessOrEqual} / '>=' H Compared {greaterOrEqual} / '<' !('|' / '<') H Compared {less} / '>' !'>' H Compared {greater} ))?
 Compared      <- AppendOrCons / {expectedOperand}
-AppendOrCons  <- Sum (ConsOp Gap (AppendOrCons / {expectedListExpr}) {exprCons} / AppendOp Gap (AppendOrCons / {expectedOperand}) {append})?
+AppendOrCons  <- Sum ((OperatorGap '|=' OperatorGap (Sum / {expectedOperand}) {keeper})+ / ConsOp Gap (AppendOrCons / {expectedListExpr}) {exprCons} / AppendOp Gap (AppendOrCons / {expectedOperand}) {append})?
 ConsOp        <- H '::' / Gap &{pipeIndent} '::'
 AppendOp      <- H '++' / Gap &{pipeIndent} '++'
 OperatorGap   <- H (LineComment? Eol Gap &{operatorIndent})?
-Sum           <- Product (OperatorGap ('+' !'+' OperatorGap (Product / {expectedOperand}) {add} / '-' !'-' OperatorGap (Product / {expectedOperand}) {subtract}))*
+Sum           <- Product (OperatorGap ('|.' OperatorGap (Product / {expectedOperand}) {ignorer} / '+' !'+' OperatorGap (Product / {expectedOperand}) {add} / '-' !'-' OperatorGap (Product / {expectedOperand}) {subtract}))*
 Product       <- Power (OperatorGap ('*' OperatorGap (Power / {expectedOperand}) {multiply} / '//' OperatorGap (Power / {expectedOperand}) {divide} / '/' ![=/] OperatorGap (Power / {expectedOperand}) {floatDivide}))*
 Power         <- Composition (OperatorGap '^' OperatorGap (Power / {expectedOperand}) {power})?
 Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOperand}) {composeBackward})+)?
@@ -258,7 +261,7 @@ IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
 Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (Negative / Atom) {callArg})* {callEnd}
 NamedCallee   <- (<(Qualified / Name / ConstructorRef)> !'.' / <('.' Name / OperatorRef)>) {callStart}
-OperatorRef   <- '(+)' / '(-)' / '(*)' / '(/)' / '(//)' / '(^)' / '(==)' / '(/=)' / '(<)' / '(>)' / '(<=)' / '(>=)' / '(&&)' / '(||)' / '(++)' / '(::)' / '(|>)' / '(<|)' / '(>>)' / '(<<)'
+OperatorRef   <- PackageOp / '(+)' / '(-)' / '(*)' / '(/)' / '(//)' / '(^)' / '(==)' / '(/=)' / '(<)' / '(>)' / '(<=)' / '(>=)' / '(&&)' / '(||)' / '(++)' / '(::)' / '(|>)' / '(<|)' / '(>>)' / '(<<)'
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*
 FieldSuffix   <- '.' <Name> {fieldAccess}
@@ -374,6 +377,7 @@ type alias State =
     , tuples : List ( Name, Int )
     , usesLists : Bool
     , consOperator : Maybe Name
+    , fixities : List ( Name, Name )
     , trusted : Bool
     , bodyStart : Int
     }
@@ -420,6 +424,7 @@ initial =
     , tuples = []
     , usesLists = False
     , consOperator = Nothing
+    , fixities = []
     , trusted = False
     , bodyStart = 0
     }
@@ -571,6 +576,7 @@ parseWithTrust trusted source =
                 , usesLists = state.usesLists
                 , firstPipe = state.firstPipe
                 , consOperator = state.consOperator
+                , fixities = state.fixities
                 }
             )
 
@@ -691,6 +697,9 @@ predicate lines event _ offset state =
                     in
                     onSameLine layout.thenEnd
                         || column == layout.column
+                        || (startOfLine lines layout.afterKeyword > ifLine
+                                && column == layout.afterKeyword - startOfLine lines layout.afterKeyword - 4
+                           )
                         || (column == layout.start - ifLine
                                 && within state.groups (\start -> start < layout.start)
                            )
@@ -833,6 +842,23 @@ action source lines event value offset state =
         named =
             { name = name, pattern = Nothing }
 
+        fixity operator =
+            if not (List.member state.moduleName.text [ "Parser", "Parser.Advanced" ]) then
+                Err "Infix declarations are restricted to supported packages"
+
+            else if List.any (\( symbol, _ ) -> symbol.text == operator) state.fixities then
+                Err ("Duplicate infix declaration for " ++ operator)
+
+            else
+                Ok { state | fixities = ( { name | text = operator }, name ) :: state.fixities }
+
+        packageCall operator =
+            binaryNode
+                (\left right ->
+                    Apply { text = operator, span = { start = left.span.end, end = right.span.start } } [ left, right ]
+                )
+                state
+
         addLambdaParam : Parameter -> State -> Result String State
         addLambdaParam parameter current =
             case current.lambdas of
@@ -925,6 +951,12 @@ action source lines event value offset state =
 
         "export" ->
             Ok { state | exports = name :: state.exports }
+
+        "keeperFixity" ->
+            fixity "(|=)"
+
+        "ignorerFixity" ->
+            fixity "(|.)"
 
         "consOperator" ->
             if state.consOperator == Nothing then
@@ -1582,6 +1614,12 @@ action source lines event value offset state =
 
                 _ ->
                     Err "Missing case subject"
+
+        "keeper" ->
+            packageCall "(|=)"
+
+        "ignorer" ->
+            packageCall "(|.)"
 
         "add" ->
             binary Add state

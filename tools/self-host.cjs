@@ -51,6 +51,13 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'package fixities', entry: `module Demo exposing (answer)
+import Parser exposing ((|=), (|.))
+answer n = n |= 8 |. 3 |. 2 |= 4`, libs: [{ name: 'Parser', source: `module Parser exposing ((|=), (|.))
+infix left 5 (|=) = keeper
+infix left 6 (|.) = ignorer
+keeper a b = a * 10 + b
+ignorer a b = a - b` }], input: [1], expected: [134] },
     { name: 'operator values', entry: `module Demo exposing (answer)
 answer n =
     let

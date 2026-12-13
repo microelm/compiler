@@ -5,6 +5,8 @@ const source = "module Demo exposing (..)\nif' ifx IntList = {- outer {- nested 
 assert.deepEqual([...elmTokens('1.25e-3 2E+4 0xFE')].filter(([kind]) => kind === 'number'), [
     ['number', '1.25e-3'], ['number', '2E+4'], ['number', '0xFE'],
 ]);
+assert.deepEqual([...elmTokens('(/) (//) (&&) (|=) (|.) (>>)')].filter(([kind]) => kind).map(([, text]) => text),
+    ['/', '//', '&&', '|=', '|.', '>>']);
 const tokens = [...elmTokens(source)];
 assert.equal(tokens.map(([, text]) => text).join(''), source);
 assert.deepEqual(tokens.filter(([kind]) => kind), [

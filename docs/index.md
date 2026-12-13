@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Call an operator as a function
+
+Open **Operator values: partial application and composition**. Call `twice 40` to get `42`: `inc = (+) 1` supplies the first argument of addition, and `twice = inc >> inc` applies it twice. Try `divide 3 2` for `1.5`, or `check 42` for `True`. The host calls ordinary Wasm functions, not closure pointers.
+
 ## Try numeric polymorphism
 
 Choose **Numbers: shared Int and Float arithmetic**, then compile. Both `squareInt` and `squareFloat` call the same `square : number -> number` helper. Try `12` and `1.5` to get `144` and `2.25`. The host only sees the concrete signatures. For a square root, call `power` with `9` and `0.5`.

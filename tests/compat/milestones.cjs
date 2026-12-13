@@ -51,6 +51,8 @@ module.exports = [
         ['Append and order values', '(++) "a" "b" == "ab" && (<) [ 1 ] [ 2 ]'],
         ['Equality operator as a value', '((==) 1) 1'],
         ['Multiline arithmetic', '1\n        + 2 == 3'],
+        ['Function-valued definitions', 'twice 40 == 42', 'inc : Int -> Int\ninc = (+) 1\ntwice : Int -> Int\ntwice = inc >> inc'],
+        ['Aligned then and else', 'pick True == 42', 'pick yes =\n    if yes\n        then 42\n        else 0'],
         ['Top-level lambda', 'inc 41 == 42', 'inc : Int -> Int\ninc = \\x -> x + 1'],
         ['Ignored let binding', 'let\n        _ = 1\n    in\n    True'],
     ]],

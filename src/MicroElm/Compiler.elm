@@ -174,7 +174,15 @@ compileFor profile core applicationModules source =
         |> Result.andThen
             (\imports ->
                 parseSource source
-                    |> Result.andThen (\entry -> loadImports (Set.fromList ("Bitwise" :: imports)) core.modules applicationModules entry |> Result.map (Tuple.pair entry))
+                    |> Result.andThen
+                        (\entry ->
+                            case entry.fixities of
+                                ( symbol, _ ) :: _ ->
+                                    Err (at symbol.span "Application modules cannot declare infix operators")
+
+                                [] ->
+                                    loadImports (Set.fromList ("Bitwise" :: imports)) core.modules applicationModules entry |> Result.map (Tuple.pair entry)
+                        )
                     |> Result.map (Tuple.pair imports)
             )
         |> Result.andThen
@@ -1756,34 +1764,103 @@ lowerLibrary base operators plan ( modules, latest, lowered ) =
         |> Result.mapError (inModule source.name.text)
 
 
+-- The two elm/parser operators are aliases, not additional Wasm functions.
+packageOperators : Source -> Functions -> Result Error Functions
+packageOperators source functions =
+    let
+        operator ( symbol, target ) =
+            case Dict.get target.text functions of
+                Just function ->
+                    checkArity target 2 (List.length function.signature.params)
+                        |> Result.map (always ( symbol.text, function ))
+
+                Nothing ->
+                    Err (at target.span ("Missing operator implementation: " ++ target.text))
+    in
+    traverse operator source.fixities |> Result.map Dict.fromList
+
+
 publicFunctions : Source -> Functions -> Result Error Functions
 publicFunctions source functions =
     let
-        expose name =
-            Dict.get name.text functions
+        expose visible name =
+            Dict.get name.text visible
                 |> Result.fromMaybe (at name.span ("Export is not defined: " ++ name.text))
                 |> Result.map (Tuple.pair name.text)
     in
     unique "export" (List.map (\name -> ( name, () )) (exportNames source))
-        |> Result.andThen (\_ -> traverse expose (exportNames source))
+        |> Result.andThen (\_ -> packageOperators source functions)
+        |> Result.andThen (\aliases -> traverse (expose (Dict.union aliases functions)) (exportNames source))
         |> Result.map Dict.fromList
 
 
 lowerApplication : Set String -> DataContext -> Functions -> Dict String ModuleExports -> Source -> Dict Int Int -> Functions -> Result Error ( Functions, List (List IndexedFunction) )
 lowerApplication exports context operators modules source lifts functions =
-    importedFunctions modules source
+    let
+        targets =
+            List.foldl (\( _, target ) names -> Set.insert target.text names) exports source.fixities
+
+        prepare name function =
+            if Set.member name targets then
+                expandFunctionValue function
+
+            else
+                function
+
+        declared =
+            Dict.map prepare functions
+    in
+    Result.map2 Tuple.pair (importedFunctions modules source) (packageOperators source declared)
         |> Result.andThen
-            (\imported ->
+            (\( imported, aliases ) ->
                 let
+                    -- Parser forwards the operators it imports from Parser.Advanced.
                     environment =
-                        Dict.union imported operators
+                        Dict.union imported (Dict.union aliases operators)
 
                     inferred =
-                        inferFunctions exports context environment source functions
+                        inferFunctions exports context environment source declared |> Dict.map prepare
                 in
                 traverse (lowerFunction (Dict.union inferred environment) lifts context) (List.sortBy .index (Dict.values inferred))
                     |> Result.map (Tuple.pair inferred)
             )
+
+
+-- Give a function-valued export ordinary arguments instead of exposing a
+-- closure pointer. Private definitions still use their original calling form.
+expandFunctionValue : TopFunction -> TopFunction
+expandFunctionValue function =
+    let
+        definition =
+            function.definition
+
+        body =
+            definition.body
+    in
+    case ( definition.params, function.signature.result ) of
+        ( [], Function params result ) ->
+            let
+                names =
+                    List.indexedMap (\i _ -> { text = "$ignore" ++ String.fromInt i, span = definition.name.span }) params
+
+                args =
+                    List.map (\name -> { node = Apply name [], span = name.span }) names
+
+                call =
+                    case body.node of
+                        Apply name given ->
+                            Apply name (given ++ args)
+
+                        _ ->
+                            Invoke body args
+            in
+            { function
+                | definition = { definition | params = names, body = { body | node = call } }
+                , signature = { params = params, result = result }
+            }
+
+        _ ->
+            function
 
 
 localIndices : Int -> Source -> Dict Int Int

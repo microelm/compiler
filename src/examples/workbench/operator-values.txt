@@ -1,0 +1,12 @@
+module Demo exposing (inc, twice, divide, check)
+
+inc : Int -> Int
+inc = (+) 1
+
+twice : Int -> Int
+twice = inc >> inc
+
+divide : Float -> Float -> Float
+divide = (/)
+
+check = (==) 42
