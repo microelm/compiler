@@ -114,6 +114,9 @@ bindNames names bound =
 references : Set String -> Expr -> List Name -> List Name
 references bound expr found =
     case expr.node of
+        FloatLiteral _ ->
+            found
+
         IntLiteral _ ->
             found
 
@@ -216,6 +219,9 @@ bindPattern pattern bound =
 localFunctionOffsets : Expr -> List Int -> List Int
 localFunctionOffsets expr found =
     case expr.node of
+        FloatLiteral _ ->
+            found
+
         IntLiteral _ ->
             found
 

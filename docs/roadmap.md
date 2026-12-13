@@ -7,7 +7,7 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Current focus: 2. Numbers.** The [[compatibility|executable scorecard]] tracks numeric examples and includes an [[compatibility#Pure core inventory|inventory of all 11 pure core modules]]. Start with concrete Float arithmetic, then address literals, comparisons and polymorphic code. The scorecard measures individual programs; the milestones below describe the larger outcomes.
+**Current focus: 2. Numbers.** The [[compatibility|executable scorecard]] tracks numeric examples and includes an [[compatibility#Pure core inventory|inventory of all 11 pure core modules]]. Concrete Float arithmetic, direct comparisons and decimal and scientific literals now pass their probes. The remaining numeric cases cover variable negation, exponentiation and polymorphic `number`. The scorecard measures individual programs; the milestones below describe the larger outcomes.
 
 | Milestone | State | Completion criteria |
 | --- | --- | --- |

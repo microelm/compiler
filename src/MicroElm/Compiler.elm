@@ -4,6 +4,7 @@ import Dict exposing (Dict)
 import MicroElm.Bindings as Bindings
 import MicroElm.ByteRuntime as ByteRuntime
 import MicroElm.CustomRuntime as CustomRuntime
+import MicroElm.Decimal as Decimal
 import MicroElm.Infer as Infer exposing (Signature)
 import MicroElm.Kind as Kind exposing (Kind(..))
 import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Source, Span, TypeAlias, TypeExposure, TypeRef(..))
@@ -2778,6 +2779,9 @@ lowerWithExpected expected functions scope expr =
             { kind = kind, code = code, localLimit = scope.nextSlot, lifted = [] }
     in
     case expr.node of
+        FloatLiteral literal ->
+            Ok (emit Floating [ Wasm.F64Const (Decimal.bits literal), Wasm.I64ReinterpretF64 ])
+
         IntLiteral number ->
             if expected == Floating then
                 Ok (emit Floating [ CustomRuntime.int number, Wasm.F64ConvertI64S, Wasm.I64ReinterpretF64 ])

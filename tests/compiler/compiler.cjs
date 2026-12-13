@@ -2415,6 +2415,42 @@ special mode =
     assert.equal((await compile(source, listCore, preludeCore, mutated)).error?.stage, 'Core');
 });
 
+test('decimal literals round once to binary64, including halfway cases and subnormals', async () => {
+    const halfway = '1.00000000000000011102230246251565404236316680908203125';
+    const literals = [
+        '0.1', '-0.0', '3.141592653589793', '-2.5e+2', '1E-3', '4e0', '9007199254740993.0',
+        halfway, halfway + '0'.repeat(800) + '1', '1.00000000000000033306690738754696212708950042724609375',
+        '1.99999999999999999', '1.7976931348623157e308', '1.7976931348623159e308',
+        '2.2250738585072014e-308', '2.225073858507201e-308', '5e-324',
+        '2.4703282292062327e-324', '2.4703282292062328e-324', '-1e-9999999999999', '0e9999999999999',
+    ];
+    const definitions = literals.map((value, i) => `x${i} : Float\nx${i} = ${value}\n`);
+    const { exports } = await instantiate('module Demo exposing (..)\n' + definitions.join(''));
+    literals.forEach((value, i) => assert.equal(exports['x' + i](), Number(value), value));
+});
+
+test('Float literals work in calls and inferred bindings, but not Int positions or patterns', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+scale : Float -> Float -> Float
+scale x factor = x * factor
+answer : Float
+answer =
+    let
+        quarter = 2.5e-1
+    in
+    scale -1.5 quarter-0.125
+`);
+    assert.equal(exports.answer(), -0.5);
+    for (const bad of ['1.', '.25', '1e', '1e+', '1.2e-', '1.2.3', '01.25']) {
+        const result = await compile(`module Demo exposing (x)\nx : Float\nx = ${bad}`);
+        assert.ok(result.error, bad);
+    }
+    const typed = await compile('module Demo exposing (x)\nx : Int\nx = 1.0');
+    assert.match(typed.error.message, /Expected Int, got Float/);
+    const pattern = await compile('module Demo exposing (x)\nx n = case n of\n    1.0 -> 1\n    _ -> 0');
+    assert.equal(pattern.error.stage, 'Parse');
+});
+
 test('concrete Float arithmetic and comparisons preserve f64 semantics and reject typed Int operands', async () => {
     const { exports } = await instantiate(`module Demo exposing (area, scaled, same, different, less, bounded, above, offset)
 area : Float -> Float -> Float

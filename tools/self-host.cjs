@@ -7,7 +7,7 @@ const { encodeRequest, decodeResponse } = require('./bootstrap-protocol.cjs');
 
 const { read, modules, core, request } = require('./workbench.cjs');
 const closure = [
-    ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.ByteRuntime', 'MicroElm.CustomRuntime', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
+    ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.ByteRuntime', 'MicroElm.CustomRuntime', 'MicroElm.Decimal', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
         'Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type']),
     ...modules('deps/elm-peg/src', ['Peg', 'Peg.Parse', 'Peg.PegInPeg', 'Peg.Rule']),
     ...modules('src/core', ['Array', 'Dict']),
@@ -41,6 +41,12 @@ function compileInWasm(wasm, source, libraries, bootstrap) {
 }
 
 const fixtures = [
+    { name: 'decimal literals', entry: 'module Demo exposing (answer)\nanswer : Float -> Float\nanswer x = x * -1.25e+1 + 0.1', libs: [], input: [0, 2], expected: [0.1, -24.9] },
+    { name: 'binary64 boundaries', entry: `module Demo exposing (answer)
+answer : Int -> Float
+answer n =
+    if n == 0 then -0.0 else if n == 1 then 5E-324 else if n == 2 then 1.7976931348623157e308 else 1.00000000000000011102230246251565404236316680908203125`,
+        libs: [], input: [0, 1, 2, 3], expected: [-0, Number.MIN_VALUE, Number.MAX_VALUE, 1] },
     { name: 'signed Int', entry: 'module Demo exposing (answer)\nanswer n = n + 1', libs: [], input: [-2147483648, 41, 2147483647], expected: [-2147483647, 42, -2147483648] },
     { name: 'module and UTF-16', entry: 'module Demo exposing (answer)\nimport Token\nanswer n = if String.length Token.word == 2 then n + 2 else 0',
         libs: [{ name: 'Token', source: 'module Token exposing (word)\nword : String\nword = "🚀"' }], input: [40, -2], expected: [42, 0] },

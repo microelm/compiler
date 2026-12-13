@@ -367,6 +367,9 @@ parameterBindings names params =
 infer : Environment -> Expr -> Infer Kind
 infer env expr =
     case expr.node of
+        FloatLiteral _ ->
+            succeed Floating
+
         IntLiteral _ ->
             succeed Integer
 

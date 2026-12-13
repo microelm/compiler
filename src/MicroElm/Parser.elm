@@ -75,6 +75,7 @@ type alias Expr =
 
 type Expression
     = IntLiteral Int
+    | FloatLiteral String
     | BoolLiteral Bool
     | StringLiteral String
     | CharLiteral Char
@@ -245,7 +246,9 @@ ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward?
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
 ComposeRightOp <- H '>>' / Gap &{pipeIndent} '>>'
 Value         <- Application / NegativeLiteral / '-' Group {negate} / Atom
-NegativeLiteral <- <'-' IntegerDigits> {integer}
+NegativeLiteral <- <'-' FloatDigits> {float} / <'-' IntegerDigits> {integer}
+FloatDigits   <- ('0' / [1-9] [0-9]*) ('.' [0-9]+ Exponent? / Exponent)
+Exponent      <- [eE] ('+' / '-')? [0-9]+
 IntegerDigits <- '0x' [0-9A-Fa-f]+ / !'0x' [0-9]+
 Qualified     <- ModuleName '.' Name
 Application   <- (NamedCallee / DynamicCallee {valueCallStart}) (Gap1 &{callArgIndent} (NegativeLiteral / Atom) {callArg})* {callEnd}
@@ -254,7 +257,7 @@ OperatorRef   <- '(+)' / '(-)' / '(*)' / '(::)' / '(|>)' / '(<|)' / '(>>)' / '(<
 DynamicCallee <- Group FieldSuffix* / <(Qualified / Name)> {reference} FieldSuffix+
 Atom          <- Primary FieldSuffix*
 FieldSuffix   <- '.' <Name> {fieldAccess}
-Primary       <- UnitToken {unitReference} / <OperatorRef> {reference} / Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
+Primary       <- UnitToken {unitReference} / <OperatorRef> {reference} / Group / ListExpr / RecordExpr / TextLiteral / CharacterLiteral / <FloatDigits> {float} / <IntegerDigits> {integer} / <BooleanLiteral> {boolean} / <(Qualified / Name / ConstructorRef / '.' Name)> {reference}
 UnitToken     <- <'(' Gap ')'>
 BooleanLiteral <- ('True' / 'False') !IdentTail
 TripleQuote   <- '\"\"\"'
@@ -1080,6 +1083,9 @@ action source lines event value offset state =
 
                 _ ->
                     Err "Expected one function body"
+
+        "float" ->
+            push token (FloatLiteral value) state
 
         "integer" ->
             parseInteger value |> Result.andThen (\number -> push token (IntLiteral number) state)

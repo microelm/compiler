@@ -11,7 +11,7 @@ All 47 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 
 | Milestone | Passing probes |
 | --- | ---: |
-| 2. Numbers | 8 / 14 |
+| 2. Numbers | 11 / 14 |
 | 3. Type inference | 1 / 5 |
 | 4. Structural polymorphism | 1 / 5 |
 | 5. Syntax and application | 2 / 5 |
@@ -22,14 +22,14 @@ All 47 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 | Probe | MicroElm |
 | --- | --- |
 | Division | Pass |
-| Decimal literals | Gap: Unexpected token; expected the end of the declaration |
-| Scientific notation | Gap: Unexpected token; expected the end of the declaration |
+| Decimal literals | Pass |
+| Scientific notation | Pass |
 | Float addition | Pass |
 | Float subtraction | Pass |
 | Float multiplication | Pass |
 | Float context for integer literals | Pass |
 | Fractional intermediates | Pass |
-| Negative decimal | Gap: Unexpected token; expected the end of the declaration |
+| Negative decimal | Pass |
 | Float ordering | Pass |
 | Float equality | Pass |
 | Numeric polymorphism | Gap: Unknown type: number |
