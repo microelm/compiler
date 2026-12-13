@@ -7,7 +7,7 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Current focus: 5. Syntax and application.** Arithmetic continuations, ignored bindings and direct top-level lambda definitions are supported. Next, broaden operator values and package fixities.
+**Current focus: 5. Syntax and application.** Arithmetic continuations, ignored bindings, direct top-level lambda definitions and built-in operator values are supported. Next, broaden function-valued definitions and package fixities.
 
 Explicit and inferred extensible record updates and patterns preserve extra fields. Try [[index#Update two record layouts|one helper with two record layouts]]. Private top-level helpers can infer `appendable`, `compappend` and `comparable`. Ordering supports Float values, including those nested in lists and tuples. These cases do not establish full row inference for arbitrary combinations of local functions, callbacks and recursive definitions.
 

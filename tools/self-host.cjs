@@ -51,6 +51,16 @@ answer n =
 ordered x y = if x < y then x ++ y else y ++ x
 answer n = if ordered "b" "a" == "ab" && ordered [ 1.5 ] [ -0.5 ] == [ -0.5, 1.5 ] then n else 0`,
         libs: [], input: [42], expected: [42] },
+    { name: 'operator values', entry: `module Demo exposing (answer)
+answer n =
+    let
+        _ = n + 1
+    in
+    if List.any ((==) n) [ 1, 42 ] then
+        (/) 3 2
+            + 0.5
+    else
+        0.0`, libs: [], input: [42, 0], expected: [2, 0] },
     { name: 'signed Int', entry: 'module Demo exposing (answer)\nanswer n = n + 1', libs: [], input: [-2147483648, 41, 2147483647], expected: [-2147483647, 42, -2147483648] },
     { name: 'module and UTF-16', entry: 'module Demo exposing (answer)\nimport Token\nanswer n = if String.length Token.word == 2 then n + 2 else 0',
         libs: [{ name: 'Token', source: 'module Token exposing (word)\nword : String\nword = "🚀"' }], input: [40, -2], expected: [42, 0] },

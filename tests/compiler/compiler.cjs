@@ -1318,6 +1318,7 @@ test('runs historical examples supported by the integer subset', async () => {
         ['V003', 'main', [], 3],
         ['V004', 'main', [], 3],
         ['V005', 'main', [], 13],
+        ['V006', 'doDiv8And4', [], 2],
         ['V007', 'doAdd', [], 242],
         ['V008', 'doAdd', [22, 20], 42],
     ]) {
@@ -2969,6 +2970,27 @@ test('Bitwise loads on explicit import, including from a dependency, and validat
     const unimported = await compile('module Demo exposing (answer)\nanswer = Bitwise.and 255 42');
     assert.equal(unimported.error?.stage, 'Compile');
     assert.match(unimported.error.message, /Unknown or unexposed name: Bitwise.and/);
+});
+
+test('operator values use infix semantics for scalar and structural operands', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer, divide, float)
+answer =
+    List.any ((==) 42) [ 1, 42 ]
+        && ((/=) { x = "no" }) { x = "yes" }
+        && (==) [ 1, 2 ] [ 1, 2 ]
+        && (&&) True ((||) False True)
+        && (>) "z" "a" && (<=) [ 1 ] [ 2 ] && (>=) 2 2 && (<) -1.5 0.5
+        && (++) [ True ] [ False ] == [ True, False ]
+        && (++) "a" "b" == "ab"
+        && (//) -7 2 == -3 && (^) 2 3 == 8
+divide n = (/) n 2
+float n = (+) 0.5 ((*) n 2.0)
+`);
+    assert.equal(exports.answer(), 1);
+    assert.equal(exports.divide(3), 1.5);
+    assert.equal(exports.float(1.25), 3);
+    const bad = await compile('module Demo exposing (answer)\nanswer = (==) True 1');
+    assert.equal(bad.error?.stage, 'Compile');
 });
 
 test('pipe and composition values link the private Basics implementations without exposing their names', async () => {

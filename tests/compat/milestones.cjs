@@ -46,6 +46,9 @@ module.exports = [
     ['5. Syntax and application', [
         ['Tuple destructuring', 'let\n        ( a, b ) = ( 1, 2 )\n    in\n    a + b == 3'],
         ['Calling a returned function', 'choose True 42 == 42', 'choose : Bool -> (Int -> Int)\nchoose yes = if yes then identity else (\\x -> x + 1)'],
+        ['Partial equality predicate', 'List.any ((==) 42) [ 1, 42 ]'],
+        ['Float operator values', '(/) 3 2 == 1.5 && (+) 0.5 2.0 == 2.5'],
+        ['Append and order values', '(++) "a" "b" == "ab" && (<) [ 1 ] [ 2 ]'],
         ['Equality operator as a value', '((==) 1) 1'],
         ['Multiline arithmetic', '1\n        + 2 == 3'],
         ['Top-level lambda', 'inc 41 == 42', 'inc : Int -> Int\ninc = \\x -> x + 1'],

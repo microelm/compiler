@@ -236,7 +236,7 @@ compileFor profile core applicationModules source =
                                 (\decls ->
                                     let
                                         needed =
-                                            List.filter (\name -> List.any (referencesBasics name) (parsed :: libraries)) (Dict.values basicsOperators ++ basicsBodies)
+                                            List.concatMap referencesBasics (parsed :: libraries) |> Set.fromList |> Set.toList
                                     in
                                     if List.member "Basics" imports && not (List.isEmpty needed) then
                                         loadCoreSource modules (readBasicsBodies needed) "Basics" |> Result.map (\decl -> decl :: decls)
@@ -406,7 +406,14 @@ stockDeclaration moduleName source name =
 
 basicsOperators : Dict String String
 basicsOperators =
-    Dict.fromList [ ( "apR", "(|>)" ), ( "apL", "(<|)" ), ( "composeR", "(>>)" ), ( "composeL", "(<<)" ) ]
+    Dict.fromList
+        [ ( "apR", "(|>)" ), ( "apL", "(<|)" ), ( "composeR", "(>>)" ), ( "composeL", "(<<)" )
+        , ( "add", "(+)" ), ( "sub", "(-)" ), ( "mul", "(*)" ), ( "fdiv", "(/)" )
+        , ( "idiv", "(//)" ), ( "pow", "(^)" )
+        , ( "eq", "(==)" ), ( "neq", "(/=)" ), ( "lt", "(<)" ), ( "gt", "(>)" )
+        , ( "le", "(<=)" ), ( "ge", "(>=)" )
+        , ( "and", "(&&)" ), ( "or", "(||)" ), ( "append", "(++)" )
+        ]
 
 
 basicsBodies : List String
@@ -414,8 +421,8 @@ basicsBodies =
     [ "always", "identity", "logBase", "max" ]
 
 
-referencesBasics : String -> Source -> Bool
-referencesBasics symbol source =
+referencesBasics : Source -> List String
+referencesBasics source =
     let
         qualifier =
             source.imports
@@ -424,13 +431,16 @@ referencesBasics symbol source =
                 |> Maybe.map (.qualifier >> .text)
                 |> Maybe.withDefault "Basics"
 
-        implicit =
-            not (List.any (\definition -> definition.name.text == symbol) source.definitions)
+        references =
+            List.concatMap (\definition -> Bindings.free definition.params definition.body) source.definitions
+                |> List.map .text
+                |> Set.fromList
 
-        needs name =
-            name.text == qualifier ++ "." ++ symbol || (implicit && name.text == symbol)
+        needed symbol =
+            Set.member (qualifier ++ "." ++ symbol) references
+                || (Set.member symbol references && not (List.any (\definition -> definition.name.text == symbol) source.definitions))
     in
-    List.any (\definition -> List.any needs (Bindings.free definition.params definition.body)) source.definitions
+    List.filter needed (Dict.values basicsOperators ++ basicsBodies)
 
 
 readBasicsBodies : List String -> String -> Result { message : String } PreludeData
@@ -448,7 +458,42 @@ readBasicsBodies names source =
                 Err { message = "Expected the upstream Basics." ++ name ++ " export" }
 
             else
-                stockDeclaration "Basics" source (implementation name)
+                let
+                    target =
+                        implementation name
+
+                    kernel =
+                        case target of
+                            "eq" ->
+                                "Utils.equal"
+
+                            "neq" ->
+                                "Utils.notEqual"
+
+                            _ ->
+                                if List.member target [ "lt", "gt", "le", "ge", "append" ] then
+                                    "Utils." ++ target
+
+                                else
+                                    "Basics." ++ target
+
+                    -- Preserve the upstream type but implement kernel operators
+                    -- through the same lowering as the corresponding infix use.
+                    project body =
+                        if not (Dict.member target basicsOperators) || List.member target [ "apR", "apL", "composeR", "composeL" ] then
+                            Ok body
+
+                        else if String.contains ("\n" ++ target ++ " =\n  Elm.Kernel." ++ kernel ++ "\n") body then
+                            let
+                                signature =
+                                    String.lines body |> List.head |> Maybe.withDefault ""
+                            in
+                            Ok (signature ++ "\n" ++ target ++ " x y = x " ++ String.slice 1 -1 name ++ " y")
+
+                        else
+                            Err { message = "Expected the upstream operator binding for " ++ name }
+                in
+                stockDeclaration "Basics" source target |> Result.andThen project
     in
     if List.member "max" names && not (usesKernel "Utils" "gt" source) then
         Err { message = "Expected the upstream gt kernel binding" }
@@ -819,8 +864,16 @@ readBasics source =
                     )
     in
     if String.startsWith "module Basics exposing" header then
-        traverse check [ ( "^", [ "right", "8" ], "pow" ), ( "//", [ "left", "7" ], "idiv" ), ( "/", [ "left", "7" ], "fdiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
+        traverse check [ ( "+", [ "left", "6" ], "add" ), ( "-", [ "left", "6" ], "sub" ), ( "*", [ "left", "7" ], "mul" ), ( "^", [ "right", "8" ], "pow" ), ( "//", [ "left", "7" ], "idiv" ), ( "/", [ "left", "7" ], "fdiv" ), ( "&&", [ "right", "3" ], "and" ), ( "||", [ "right", "2" ], "or" ) ]
             |> Result.andThen (traverse checkKernel)
+            |> Result.andThen
+                (\_ ->
+                    traverse check
+                        [ ( "==", [ "non", "4" ], "eq" ), ( "/=", [ "non", "4" ], "neq" )
+                        , ( "<", [ "non", "4" ], "lt" ), ( ">", [ "non", "4" ], "gt" )
+                        , ( "<=", [ "non", "4" ], "le" ), ( ">=", [ "non", "4" ], "ge" )
+                        ]
+                )
             |> Result.andThen
                 (\_ ->
                     let
@@ -1229,9 +1282,12 @@ lower profile fuseStringSuffix source libraries listModule importedData basics b
             |> Result.map (\base -> { base | fuseStringSuffix = fuseStringSuffix, staticStrings = pool.offsets, compactParses = profile == BootstrapProfile })
             |> Result.andThen
                 (\base ->
-                    Result.map2 (\( operators, coreGroups ) ( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
-                        (lowerCore base listImports coreLifts appCount listModule)
-                        (lowerPreludeFunctions base nativeModules dataPlans)
+                    lowerCore base listImports coreLifts appCount listModule
+                        |> Result.andThen
+                            (\( operators, coreGroups ) ->
+                                lowerPreludeFunctions base nativeModules operators dataPlans
+                                    |> Result.map (\( helpers, dataGroups ) -> ( Dict.union operators helpers, coreGroups ++ dataGroups ))
+                            )
                         |> Result.andThen
                             (\( operators, coreGroups ) ->
                                 List.foldl (\library -> Result.andThen (lowerLibrary base operators library))
@@ -1904,8 +1960,8 @@ lowerCore dataContext imports liftIndices start core =
                 |> Result.mapError (.message >> coreError "List")
 
 
-lowerPreludeFunctions : DataContext -> Dict String ModuleExports -> List ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
-lowerPreludeFunctions base nativeModules plans =
+lowerPreludeFunctions : DataContext -> Dict String ModuleExports -> Functions -> List ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
+lowerPreludeFunctions base nativeModules listFunctions plans =
     let
         lowerModule : ModulePlan -> Result Error ( Functions, List (List IndexedFunction) )
         lowerModule plan =
@@ -1941,8 +1997,19 @@ lowerPreludeFunctions base nativeModules plans =
                     if stringKernel then
                         importedFunctions nativeModules source
 
+                    else if context.basicsKernel then
+                        Ok listFunctions
+
                     else
                         Ok Dict.empty
+
+                prepare : String -> TopFunction -> TopFunction
+                prepare name function =
+                    if context.basicsKernel && List.member name [ "eq", "neq" ] then
+                        { function | signature = { params = [ Parameter equalityType, Parameter equalityType ], result = Boolean } }
+
+                    else
+                        function
 
                 public : Functions -> Functions
                 public functions =
@@ -1966,7 +2033,7 @@ lowerPreludeFunctions base nativeModules plans =
                     in
                     Dict.foldl expose Dict.empty functions
             in
-            Result.map2 Tuple.pair (prepareFunctions context plan.start source) imports
+            Result.map2 Tuple.pair (prepareFunctions context plan.start source |> Result.map (Dict.map prepare)) imports
                 |> Result.andThen
                     (\( functions, imported ) ->
                         Result.map2 Tuple.pair
@@ -5195,49 +5262,44 @@ closeCallbackKind kind =
 
 resolveGlobal : Functions -> DataContext -> Name -> Result Error CallTarget
 resolveGlobal functions dataContext name =
-    case prefixOperator name.text of
-        Just instruction ->
-            Ok { params = [ Integer, Integer ], kind = Integer, invocation = Direct [ instruction ], environment = [] }
+    case Dict.get name.text functions of
+        Just function ->
+            Ok
+                { params = function.signature.params
+                , kind = function.signature.result
+                , environment = []
+                , invocation =
+                    if needsComparison function.signature then
+                        DirectOrdered function.index
+
+                    else if needsEquality function.signature then
+                        DirectEquality function.index
+
+                    else
+                        Direct [ Wasm.Call function.index ]
+                }
 
         Nothing ->
-            case Dict.get name.text functions of
-                Just function ->
+            case Dict.get name.text dataContext.constructors of
+                Just constructor ->
                     Ok
-                        { params = function.signature.params
-                        , kind = function.signature.result
+                        { params = constructor.fields
+                        , kind = Custom constructor.owner (List.map Parameter constructor.params)
                         , environment = []
-                        , invocation =
-                            if needsComparison function.signature then
-                                DirectOrdered function.index
-
-                            else if needsEquality function.signature then
-                                DirectEquality function.index
-
-                            else
-                                Direct [ Wasm.Call function.index ]
+                        , invocation = Direct [ Wasm.Call constructor.index ]
                         }
 
                 Nothing ->
-                    case Dict.get name.text dataContext.constructors of
-                        Just constructor ->
-                            Ok
-                                { params = constructor.fields
-                                , kind = Custom constructor.owner (List.map Parameter constructor.params)
-                                , environment = []
-                                , invocation = Direct [ Wasm.Call constructor.index ]
-                                }
+                    case builtinFunction dataContext name.text of
+                        Just target ->
+                            Ok target
 
                         Nothing ->
-                            case builtinFunction dataContext name.text of
-                                Just target ->
-                                    Ok target
+                            if String.contains "." name.text then
+                                Err (at name.span ("Unknown or unexposed name: " ++ name.text))
 
-                                Nothing ->
-                                    if String.contains "." name.text then
-                                        Err (at name.span ("Unknown or unexposed name: " ++ name.text))
-
-                                    else
-                                        Err (at name.span ("Unknown name: " ++ name.text))
+                            else
+                                Err (at name.span ("Unknown name: " ++ name.text))
 
 
 builtinFunction : DataContext -> String -> Maybe CallTarget
@@ -5750,22 +5812,6 @@ coreCompare context =
 
     else
         Nothing
-
-
-prefixOperator : String -> Maybe Instruction
-prefixOperator name =
-    case name of
-        "(+)" ->
-            Just Wasm.I64Add
-
-        "(-)" ->
-            Just Wasm.I64Sub
-
-        "(*)" ->
-            Just Wasm.I64Mul
-
-        _ ->
-            Nothing
 
 
 equalityWitness : Scope -> Span -> Kind -> Result Error Witness
