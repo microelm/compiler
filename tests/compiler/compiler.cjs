@@ -4409,6 +4409,15 @@ answer n =
     assert.equal(exports.answer(30), 42);
 });
 
+test('workbench curried callbacks retain each mapped value behind the host ABI', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(read('workbench/curried.txt'));
+    const call = (name, value) => invoke(exports, metadata.find(fn => fn.name === name), [value]);
+    assert.equal(call('labels', 'Go'), 'Start: Go | End: Go');
+    assert.equal(call('total', 14), 42);
+    assert.equal(call('labels', '🚀'), 'Start: 🚀 | End: 🚀');
+});
+
 test('unary combinators curry flat callbacks without losing captures, types or argument order', async () => {
     const { exports } = await instantiate(String.raw`module Demo exposing (digits, captured, pair, plain)
 apply : (a -> b) -> a -> b

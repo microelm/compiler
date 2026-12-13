@@ -1,0 +1,18 @@
+module Curried exposing (labels, total)
+
+labels : String -> String
+labels text =
+    let
+        prefixes =
+            List.map String.append [ "Start: ", "End: " ]
+    in
+    String.join " | " (List.map (\prefix -> prefix text) prefixes)
+
+
+total : Int -> Int
+total value =
+    let
+        adjustments =
+            List.map (+) [ -2, 0, 2 ]
+    in
+    List.sum (List.map (\adjust -> adjust value) adjustments)

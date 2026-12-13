@@ -23,6 +23,10 @@ greet name =
 
 Enter `World` and select **Call**. The result is `Hello, World!`. Download the Wasm file to use it outside the workbench.
 
+## Build a list of functions
+
+Open **Curried callbacks: a list of functions**. `List.map String.append [ "Start: ", "End: " ]` supplies only the first argument of each append. The result is a list of functions, each remembering a different prefix. Call `labels` with `Go` to get `"Start: Go | End: Go"`. In `total`, mapping `(+)` over three offsets works the same way. Calling `total 14` adds 12, 14 and 16 to give 42.
+
 ## Try polar coordinates
 
 Open **Polar coordinates: Float text and angles**. Call `distance` with the strings `3` and `4e0` to get `"5"`. This parses the two coordinates with `String.toFloat`, converts them with `toPolar`, then formats the radius with `String.fromFloat`. Invalid input returns `"Invalid coordinates"`. The other exports use Float directly: `heading 0 1` returns 90 degrees and `vertical 5 90` returns 5.
