@@ -15,7 +15,7 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | 3. Type inference | 8 / 8 |
 | 4. Structural polymorphism | 11 / 11 |
 | 5. Syntax and application | 11 / 11 |
-| 6. Pure core APIs | 225 / 236 |
+| 6. Pure core APIs | 227 / 236 |
 
 ## 2. Numbers
 
@@ -207,8 +207,8 @@ All 284 examples compile and return True in Elm 0.19.1. A pass means MicroElm al
 | String.append | Pass |
 | String.reverse | Pass |
 | String.endsWith | Pass |
-| String.toFloat | Gap: run: Unknown or unexposed name: String.toFloat |
-| String.fromFloat | Gap: run: Unknown or unexposed name: String.fromFloat |
+| String.toFloat | Pass |
+| String.fromFloat | Pass |
 | String.toUpper | Pass |
 | String.toLower | Pass |
 | String.trim | Pass |
@@ -341,5 +341,5 @@ Public values and operators from the pinned elm/core 1.0.5 exposing lists. Only 
 | [Maybe](https://github.com/elm/core/blob/1.0.5/src/Maybe.elm) | 7 | 0 | 0 |
 | [Result](https://github.com/elm/core/blob/1.0.5/src/Result.elm) | 10 | 0 | 0 |
 | [Set](https://github.com/elm/core/blob/1.0.5/src/Set.elm) | 17 | 0 | 0 |
-| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 42 | 2 | 0 |
+| [String](https://github.com/elm/core/blob/1.0.5/src/String.elm) | 44 | 0 | 0 |
 | [Tuple](https://github.com/elm/core/blob/1.0.5/src/Tuple.elm) | 6 | 0 | 0 |

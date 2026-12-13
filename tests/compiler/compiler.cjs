@@ -2214,6 +2214,50 @@ answer = String.any check "1x1" && not (String.all check "0x0")`);
     assert.equal(short.exports.answer(), 1);
 });
 
+test('String.fromFloat emits shortest round-trip text with stock notation thresholds', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(`module Demo exposing (format, parse)
+import String exposing (fromFloat)
+format x = fromFloat x
+parse text = Maybe.withDefault (0 / 0) (String.toFloat text)
+`);
+    const call = (name, value) => invoke(exports, metadata.find(fn => fn.name === name), [value]);
+    const bits = new DataView(new ArrayBuffer(8));
+    let state = 123456789;
+    const random = () => state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const samples = [0, -0, -Infinity, Infinity, NaN, 1, -1.25, 1e-6, 1e-7, 1e20, 1e21, 0.1 + 0.2,
+        Number.MIN_VALUE, Number.MAX_VALUE, 2 ** -1022, 2 ** 53, 1000000000000000128, 1.2345678901234567];
+    for (let i = 0; i < 256; i++) {
+        bits.setUint32(0, random());
+        bits.setUint32(4, random());
+        samples.push(bits.getFloat64(0));
+    }
+    for (const n of samples) {
+        const text = call('format', n);
+        assert.equal(text, String(n), String(n));
+        assert.equal(call('parse', text), n === 0 ? 0 : n, text);
+    }
+});
+
+test('String.toFloat rounds decimal input once and rejects malformed numbers', async () => {
+    const { invoke } = await import('../../src/script/playground/host.js');
+    const { exports, metadata } = await instantiate(`module Demo exposing (parse)
+parse : String -> Float
+parse text = Maybe.withDefault (0 / 0) (String.toFloat text)
+`);
+    const parse = text => invoke(exports, metadata[0], [text]);
+    const midpoint = '1.00000000000000011102230246251565404236316680908203125';
+    for (const text of ['0', '-0', '+.2', '1.', '1.e3', '001.2300E-6', '-1.25e2', '5e-324',
+        '2.4703282292062327e-324', '2.4703282292062328e-324', '2.2250738585072014e-308',
+        '1.7976931348623157e308', '1.8e308', '1e99999', '-1e-9999', '-Infinity', '+Infinity',
+        '0Xff', '0B101', '0O77', '0X20000000000003', '0X' + 'F'.repeat(260), '9007199254740993', midpoint, midpoint + '0'.repeat(800) + '1']) {
+        assert.equal(parse(text), Number(text), text);
+    }
+    for (const text of ['', '+', '-', '.', '-.', 'e2', '1e', '1e+', '2..3', '4e2e3', ' 1', '1 ', '0x10', '0Xb', '-0X12', '0B2', '0O8', '1_0', 'NaN', '１２', '1🚀']) {
+        assert.ok(Number.isNaN(parse(text)), text);
+    }
+});
+
 test('String.toInt accepts signed decimal digits and rejects malformed UTF-16 input', async () => {
     const { invoke } = await import('../../src/script/playground/host.js');
     const { exports, metadata } = await instantiate(`module Demo exposing (normalize)

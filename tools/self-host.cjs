@@ -7,7 +7,7 @@ const { encodeRequest, decodeResponse } = require('./bootstrap-protocol.cjs');
 
 const { read, modules, core, request } = require('./workbench.cjs');
 const closure = [
-    ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.ByteRuntime', 'MicroElm.CustomRuntime', 'MicroElm.Decimal', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
+    ...modules('src', ['MicroElm.Compiler', 'MicroElm.Bindings', 'MicroElm.ByteRuntime', 'MicroElm.CustomRuntime', 'MicroElm.Decimal', 'MicroElm.FloatText', 'MicroElm.Infer', 'MicroElm.Kind', 'MicroElm.Parser', 'MicroElm.Patterns',
         'Wasm.Core', 'Wasm.Core.Bytes', 'Wasm.Core.Immediate', 'Wasm.Core.Instruction', 'Wasm.Core.Type']),
     ...modules('deps/elm-peg/src', ['Peg', 'Peg.Parse', 'Peg.PegInPeg', 'Peg.Rule']),
     ...modules('src/core', ['Array', 'Dict']),
@@ -80,6 +80,8 @@ answer n =
         |> List.sortWith (\\a b -> compare b a)
         |> List.take 1
         |> List.sum`, libs: [], input: [40, 0], expected: [42, 9] },
+    { name: 'binary64 text', entry: `module Demo exposing (answer)
+answer n = if String.toFloat "5e-324" == Just 5e-324 && String.toFloat "1e+" == Nothing && String.fromFloat 5e-324 == "5e-324" then n else 0`, libs: [], input: [42], expected: [42] },
     { name: 'decimal text', entry: `module Demo exposing (answer)
 answer n = Maybe.withDefault 0 (String.toInt (String.padLeft 5 '0' (String.fromInt n)))`, libs: [], input: [42, 12345], expected: [42, 12345] },
     { name: 'numeric conversions', entry: `module Demo exposing (answer)

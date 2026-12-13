@@ -5,6 +5,7 @@ import MicroElm.Bindings as Bindings
 import MicroElm.ByteRuntime as ByteRuntime
 import MicroElm.CustomRuntime as CustomRuntime
 import MicroElm.Decimal as Decimal
+import MicroElm.FloatText as FloatText
 import MicroElm.Infer as Infer exposing (Signature)
 import MicroElm.Kind as Kind exposing (Kind(..))
 import MicroElm.Parser as Parser exposing (Binding, CaseArm, CustomType, Definition, Exports(..), Expr, Expression(..), Name, Operator(..), Source, Span, TypeAlias, TypeExposure, TypeRef(..))
@@ -206,6 +207,7 @@ compileFor profile core applicationModules source =
                         , lower = stringNeeds [ "toLower" ]
                         , upper = stringNeeds [ "toUpper" ]
                         , toInt = stringNeeds [ "toInt" ]
+                        , toFloat = stringNeeds [ "toFloat" ]
                         , repeat = stringNeeds [ "repeat", "pad", "padLeft", "padRight" ]
                         }
 
@@ -274,6 +276,9 @@ compileFor profile core applicationModules source =
                 in
                 if strings.toInt && not hasMaybe then
                     Err (problem "Compile" Nothing "String.toInt requires a Maybe import in Prelude.elm")
+
+                else if strings.toFloat && not hasMaybe then
+                    Err (problem "Compile" Nothing "String.toFloat requires a Maybe import in Prelude.elm")
 
                 else if strings.uncons && not hasMaybe then
                     Err (problem "Compile" Nothing "String.uncons requires a Maybe import in Prelude.elm")
@@ -635,7 +640,7 @@ referencesCoreValues moduleName names source =
     List.any needs names
 
 
-readString : { lists : Bool, uncons : Bool, toInt : Bool, repeat : Bool, lower : Bool, upper : Bool } -> String -> Result { message : String } PreludeData
+readString : { lists : Bool, uncons : Bool, toInt : Bool, toFloat : Bool, repeat : Bool, lower : Bool, upper : Bool } -> String -> Result { message : String } PreludeData
 readString needs source =
     let
         header =
@@ -665,6 +670,7 @@ readString needs source =
 
         natives =
             [ ( "fromInt", "Int -> String", "value" )
+            , ( "fromFloat", "Float -> String", "value" )
             , ( "append", "String -> String -> String", "leftText rightText" )
             , ( "slice", "Int -> Int -> String -> String", "start end text" )
             , ( "startsWith", "String -> String -> Bool", "prefix text" )
@@ -701,6 +707,12 @@ readString needs source =
                     else
                         []
                    )
+                ++ (if needs.toFloat then
+                        [ ( "toFloat", "String -> Maybe Float", "text" ) ]
+
+                    else
+                        []
+                   )
                 ++ (if needs.toInt then
                         [ ( "toInt", "String -> Maybe Int", "text" ) ]
 
@@ -733,6 +745,9 @@ readString needs source =
                         "fromInt" ->
                             "fromNumber"
 
+                        "fromFloat" ->
+                            "fromNumber"
+
                         "indices" ->
                             "indexes"
 
@@ -748,6 +763,9 @@ readString needs source =
             if String.contains binding source && String.contains ("\n" ++ declaration ++ "\n") source then
                 if name == "append" then
                     Ok (declaration ++ "\nappend x y = x ++ y")
+
+                else if name == "fromFloat" then
+                    Ok (declaration ++ "\nfromFloat value = Elm.Kernel.String.fromFloat value")
 
                 else
                     Ok (declaration ++ "\n" ++ name ++ " " ++ args ++ " = Elm.Kernel.String." ++ kernel ++ " " ++ args)
@@ -3569,7 +3587,8 @@ lowerUnfusedCall expected functions scope name args target =
                             Err original
                 in
                 check
-                    (if List.any Kind.isNumberName (Set.toList (Kind.parameters target.kind)) then
+                    (if List.any Kind.isNumberName (Set.toList (Kind.parameters target.kind))
+                        || (Dict.member name.text scope.dataContext.constructors && List.member Floating (Dict.values (specialize Dict.empty))) then
                         specialize Dict.empty
 
                      else
@@ -6016,6 +6035,13 @@ builtinFunction context name =
                             (DirectHelper (runtimeHelperKey context 44) (CustomRuntime.stringFromList context.allocatorIndex nil.tag))
                     )
 
+        "Elm.Kernel.String.toFloat" ->
+            Maybe.map2 (\nothing just -> FloatText.parse context.allocatorIndex nothing.index just.index)
+                (Dict.get "Nothing" context.constructors)
+                (Dict.get "Just" context.constructors)
+                |> Maybe.andThen
+                    (\helper -> stringKernel [ Text ] (Custom "Maybe" [ Floating ]) (DirectHelper (runtimeHelperKey context 101) helper))
+
         "Elm.Kernel.String.toInt" ->
             Maybe.map2 (\nothing just -> CustomRuntime.stringToInt nothing.index just.index)
                 (Dict.get "Nothing" context.constructors)
@@ -6117,6 +6143,9 @@ builtinFunction context name =
 
         "String.length" ->
             primitive "String" Text Integer (Direct CustomRuntime.loadTag)
+
+        "Elm.Kernel.String.fromFloat" ->
+            stringKernel [ Floating ] Text (DirectHelper (runtimeHelperKey context 102) (FloatText.format context.allocatorIndex))
 
         "Elm.Kernel.String.fromNumber" ->
             stringKernel [ Integer ] Text (DirectHelper (runtimeHelperKey context 2) (CustomRuntime.formatInt context.allocatorIndex))
