@@ -52,6 +52,7 @@ answer n =
         libs: [{ name: 'Token', source: 'module Token exposing (word)\nword : String\nword = "🚀"' }], input: [40, -2], expected: [42, 0] },
     { name: 'parse diagnostic', entry: 'module Demo exposing (answer)\nanswer = String.length "🚀" +', libs: [], expected: null },
     ...[
+        ['rows', 'score', [15, -6], [42, 0]],
         ['inferred-exports', 'half', [2.5, -1.5], [1.25, -0.75]],
         ['numbers', 'squareFloat', [1.5, -0.5], [2.25, 0.25]],
         ['bitwise', 'secondByte', [42 * 256, -1], [42, 255]],

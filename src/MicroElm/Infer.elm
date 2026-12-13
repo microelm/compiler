@@ -611,7 +611,7 @@ solveDeferred =
 
 solveConstraints : Bool -> Infer ()
 solveConstraints generalizeNumbers =
-    solveProjections
+    solveProjections generalizeNumbers
         |> after solveAppends
         |> after solveComparisons
         |> after (solveNumbers generalizeNumbers)
@@ -664,9 +664,36 @@ solveAppends state =
     (collect check state.appends |> after (succeed ())) state
 
 
-solveProjections : Infer ()
-solveProjections state =
+solveProjections : Bool -> Infer ()
+solveProjections generalize state =
     let
+        -- Leave concrete sibling constraints first refusal. Only unresolved
+        -- projections in a generalized signature introduce a fresh row tail.
+        extend : Projection -> Kind -> Infer ()
+        extend projection tail =
+            fresh |> andThen (\rest -> unify tail (OpenRecord rest (Dict.singleton projection.field projection.result)))
+
+        resolve : Projection -> Infer ()
+        resolve projection =
+            \current ->
+                case normalize current projection.base of
+                    Parameter _ ->
+                        extend projection projection.base current
+
+                    OpenRecord tail fields ->
+                        case Dict.get projection.field fields of
+                            Just kind ->
+                                unify kind projection.result current
+
+                            Nothing ->
+                                extend projection tail current
+
+                    Record fields ->
+                        Dict.get projection.field fields |> Maybe.andThen (\kind -> unify kind projection.result current)
+
+                    _ ->
+                        Nothing
+
         pass pending delayed solved current =
             case pending of
                 [] ->
@@ -676,6 +703,9 @@ solveProjections state =
                     else if solved then
                         pass (List.reverse delayed) [] False current
 
+                    else if generalize then
+                        (collect resolve delayed |> after (succeed ())) current
+
                     else
                         Nothing
 
@@ -684,13 +714,9 @@ solveProjections state =
                         Parameter _ ->
                             pass rest (projection :: delayed) solved current
 
-                        Record fields ->
-                            Dict.get projection.field fields
-                                |> Maybe.andThen (\field -> unify field projection.result current)
-                                |> Maybe.andThen (\( _, updated ) -> pass rest delayed True updated)
-
                         _ ->
-                            Nothing
+                            resolve projection current
+                                |> Maybe.andThen (\( _, updated ) -> pass rest delayed True updated)
     in
     pass (List.reverse state.projections) [] False state
 
@@ -863,8 +889,9 @@ inferPattern env kind pattern =
         BoolPattern _ _ ->
             unify Boolean kind |> after (succeed Dict.empty)
 
-        RecordPattern _ _ ->
-            fail
+        RecordPattern _ names ->
+            collect (\name -> projectField name.text kind |> andThen (Tuple.pair name.text >> succeed)) names
+                |> andThen (Dict.fromList >> succeed)
 
 
 inferField : Environment -> Expr -> String -> Infer Kind
@@ -878,6 +905,14 @@ projectField field kind =
         case normalize state kind of
             Record fields ->
                 Dict.get field fields |> Maybe.map (\found -> ( found, state ))
+
+            OpenRecord tail fields ->
+                case Dict.get field fields of
+                    Just found ->
+                        Just ( found, state )
+
+                    Nothing ->
+                        projectField field tail state
 
             Parameter _ ->
                 (fresh
@@ -1013,6 +1048,30 @@ unify left right =
                 else
                     Just ( (), { state | solutions = Dict.insert name kind state.solutions } )
 
+            matchFields required actual =
+                let
+                    check ( field, kind ) =
+                        case Dict.get field actual of
+                            Just found ->
+                                unify kind found
+
+                            Nothing ->
+                                fail
+                in
+                collect check (Dict.toList required)
+
+            matchRow tail required actual =
+                (matchFields required actual
+                    |> after (unify tail (Record (Dict.diff actual required)))
+                ) state
+
+            extend tail fields =
+                if Dict.isEmpty fields then
+                    tail
+
+                else
+                    OpenRecord tail fields
+
             children leftKinds rightKinds =
                 collect (\( x, y ) -> unify x y) (List.map2 Tuple.pair leftKinds rightKinds) state
                     |> Maybe.map (Tuple.mapFirst (always ()))
@@ -1041,6 +1100,35 @@ unify left right =
 
                     else
                         Nothing
+
+                ( OpenRecord first xs, OpenRecord second ys ) ->
+                    let
+                        common =
+                            Dict.intersect xs ys
+
+                        join tail =
+                            unify first (extend tail (Dict.diff ys xs))
+                                |> after (unify second (extend tail (Dict.diff xs ys)))
+                    in
+                    (matchFields common ys
+                        |> after
+                            (if first == second then
+                                if Dict.size common == Dict.size xs && Dict.size xs == Dict.size ys then
+                                    succeed ()
+
+                                else
+                                    fail
+
+                             else
+                                fresh |> andThen join
+                            )
+                    ) state
+
+                ( OpenRecord tail required, Record actual ) ->
+                    matchRow tail required actual
+
+                ( Record actual, OpenRecord tail required ) ->
+                    matchRow tail required actual
 
                 ( Record leftFields, Record rightFields ) ->
                     if Dict.keys leftFields == Dict.keys rightFields then

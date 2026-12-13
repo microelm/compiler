@@ -1,0 +1,18 @@
+module Counters exposing (score)
+
+increment model =
+    { model | count = model.count + 1 }
+
+readCount { count } =
+    count
+
+score start =
+    let
+        original = { count = start, bonus = 10 }
+        updated = increment original
+        other = increment { count = 0, label = "visits" }
+    in
+    if other.label == "visits" then
+        readCount original + readCount updated + updated.bonus + readCount other
+    else
+        0

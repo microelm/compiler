@@ -27,6 +27,10 @@ Enter `World` and select **Call**. The result is `Hello, World!`. Download the W
 
 Choose **Numbers: shared Int and Float arithmetic**, then compile. Both `squareInt` and `squareFloat` call the same `square : number -> number` helper. Try `12` and `1.5` to get `144` and `2.25`. The host only sees the concrete signatures. For a square root, call `power` with `9` and `0.5`.
 
+## Update two record layouts
+
+Open **Extensible records: one update, two layouts** and call `score 15`. The result is `42`: the original count (15), the updated count (16), the untouched bonus (10) and the second counter (1). The same unannotated `increment` helper works on records with a bonus or a label. The exported function still takes and returns an Int.
+
 ## Try inference without annotations
 
 Compile **Inferred exports: no type annotations**. The host sees `greet : String -> String`, `isPositive : Int -> Bool` and `half : Float -> Float`. The two mutually recursive helpers behind `isEven` are private. For a polymorphic example, switch back to **Numbers**, remove only the `square : number -> number` line and recompile. Both square exports still work.

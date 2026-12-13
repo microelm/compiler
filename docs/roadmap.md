@@ -7,7 +7,7 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Current focus: 4. Structural polymorphism.** Explicit extensible record updates and patterns preserve extra fields. Next, infer row constraints and broaden built-in constraints.
+**Current focus: 4. Structural polymorphism.** Explicit and inferred extensible record updates and patterns preserve extra fields. Try [[index#Update two record layouts|one helper with two record layouts]]. Next, broaden built-in constraints.
 
 The [[index#Try inference without annotations|inference examples]] cover concrete exports, independent let functions and lambdas, fresh local annotation variables, inferred numeric helpers and top-level mutual recursion. These are not full Elm inference: local mutual recursion is still unsupported, and complex captured or recursive helpers can require annotations. The [[compatibility|executable scorecard]] tracks individual programs and includes an [[compatibility#Pure core inventory|inventory of all 11 pure core modules]].
 

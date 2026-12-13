@@ -35,6 +35,8 @@ module.exports = [
         ['Open record update', '(inc { x = 1, y = True }).y', 'inc : { r | x : Int } -> { r | x : Int }\ninc m = { m | x = m.x + 1 }'],
         ['Open record pattern', 'get { x = 1, y = True } == 1', 'get : { r | x : Int } -> Int\nget { x } = x'],
         ['Inferred row', 'get { x = 1 } + get { x = 2, y = True } == 3', 'get m = m.x'],
+        ['Inferred update preserves extra fields', 'let old = { count = 1, bonus = 3 } in (inc old).bonus == 3 && old.count == 1 && (inc { count = 4 }).count == 5', 'inc m = { m | count = m.count + 1 }'],
+        ['Inferred record pattern', 'get { x = True } && get { y = False, x = 2 } == 2', 'get { x } = x'],
         ['Appendable constraint', 'cat "a" "b" == "ab" && cat [ 1 ] [ 2 ] == [ 1, 2 ]', 'cat : appendable -> appendable -> appendable\ncat x y = x ++ y'],
     ]],
     ['5. Syntax and application', [

@@ -2146,6 +2146,23 @@ test('String.fromList, uncons, foldl and repeat validate their projection and lo
     }
 });
 
+test('inferred extensible updates and patterns preserve both layouts in the workbench', async () => {
+    const { exports } = await instantiate(read('workbench/rows.txt'));
+    assert.equal(exports.score(15), 42);
+    assert.equal(exports.score(-6), 0);
+});
+
+test('inferred row projections share repeated fields and accept independent types', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+get m = m.value
+choose m = if m.ok then m.value else m.value
+answer = if get { value = True } then choose { ok = True, value = 42, z = 1 } else 0
+`);
+    assert.equal(exports.answer(), 42);
+    const bad = await compile('module Demo exposing (answer)\nget m = m.value\nanswer = get { other = 1 }');
+    assert.equal(bad.error?.stage, 'Compile');
+});
+
 test('extensible record reads work across different field offsets and preserve extra fields', async () => {
     const source = `module Demo exposing (answer)
 

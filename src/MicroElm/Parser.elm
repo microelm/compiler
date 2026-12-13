@@ -731,6 +731,21 @@ action source lines event value offset state =
         name =
             { text = value, span = token }
 
+        -- Unannotated top-level helpers may acquire row constraints during
+        -- inference. Reserve only the keys they can project, not every literal.
+        projected : String -> State -> State
+        projected field next =
+            case state.signatures of
+                ( annotated, _ ) :: _ ->
+                    if annotated.text == state.name.text then
+                        next
+
+                    else
+                        { next | usesRows = True, recordKeys = field :: next.recordKeys }
+
+                [] ->
+                    { next | usesRows = True, recordKeys = field :: next.recordKeys }
+
         -- Give the core list constructors the same private names used by list syntax.
         usesImplicit qualifier =
             not (List.any (\item -> item.qualifier.text == qualifier) state.imports)
@@ -1176,7 +1191,7 @@ action source lines event value offset state =
         "fieldAccess" ->
             case state.expressions of
                 base :: rest ->
-                    push { start = base.span.start, end = offset } (FieldAccess base name) { state | expressions = rest }
+                    push { start = base.span.start, end = offset } (FieldAccess base name) (projected name.text { state | expressions = rest })
 
                 [] ->
                     Err "Missing record expression before field access"
@@ -1195,7 +1210,16 @@ action source lines event value offset state =
         "exprField" ->
             case ( state.records, state.fieldNames, state.expressions ) of
                 ( frame :: frames, field :: names, expr :: rest ) ->
-                    Ok { state | records = { frame | fields = ( field, expr ) :: frame.fields } :: frames, fieldNames = names, expressions = rest }
+                    let
+                        next =
+                            { state | records = { frame | fields = ( field, expr ) :: frame.fields } :: frames, fieldNames = names, expressions = rest }
+                    in
+                    case frame.base of
+                        Nothing ->
+                            Ok next
+
+                        Just _ ->
+                            Ok (projected field.text next)
 
                 _ ->
                     Err "Missing record field expression"
@@ -1451,7 +1475,7 @@ action source lines event value offset state =
             Ok { state | recordPattern = Just ( token.start, [] ) }
 
         "recordPatternField" ->
-            Ok { state | recordPattern = Maybe.map (Tuple.mapSecond ((::) name)) state.recordPattern }
+            Ok (projected name.text { state | recordPattern = Maybe.map (Tuple.mapSecond ((::) name)) state.recordPattern })
 
         "recordPatternEnd" ->
             case state.recordPattern of
