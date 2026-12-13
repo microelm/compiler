@@ -1,0 +1,36 @@
+---
+title: Language roadmap
+status: in-progress
+---
+
+# Language roadmap
+
+**Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
+
+**Current focus: 1. Compatibility inventory.** The first [[compatibility|executable scorecard]] is available. Next, expand the numeric cases before implementing decimal literals and arithmetic. The scorecard measures individual programs; the milestones below describe the larger outcomes.
+
+| Milestone | State | Completion criteria |
+| --- | --- | --- |
+| 1. Compatibility inventory | In progress | Track representative language cases, inventory the public pure APIs of pinned `elm/core` by module, and distinguish untested APIs from known gaps. |
+| 2. Numbers | Next | Decimal and exponent literals, negation, arithmetic, powers, equality, ordering and `number` work for both concrete and polymorphic code. Check precision and boundary cases against stock Elm. |
+| 3. Type inference | Planned | Infer concrete exports before ABI selection. Generalize local functions and lambdas, check polymorphic annotations, and infer mutually recursive groups. Reject ill-typed and ambiguous uses. |
+| 4. Structural polymorphism | Planned | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
+| 5. Syntax and application | Planned | Handle remaining operator values, multiline expressions, ignored bindings, function-valued definitions and package fixities. Check invalid layouts as well as valid ones. |
+| 6. Pure core APIs | Planned | Exercise the in-scope APIs from the inventory, implement missing native operations in Wasm and run unchanged packages against the stock Elm oracle. Document any remaining exceptions. |
+
+## How to track progress
+
+1. Add a small stock-valid example in [the probe list](https://github.com/microelm/compiler/blob/release/tests/compat/milestones.cjs). Keep existing passing cases when adding harder ones.
+2. Run `make doc-assets`. Review the diff in `docs/compatibility.md` and commit it with the change. A new gap in a previously passing case needs investigation. The generator records known gaps; it does not treat them as test failures.
+3. Run `make validate-docs` and preview with `make serve-docs`. Neither command rebuilds the scorecard.
+4. Change the milestone state here when its completion criteria are met. Passing every sample alone is not enough.
+
+## Checks for compiler changes
+
+- Add permanent regression tests for new behavior, including rejection of invalid Elm. Run `make test-compiler test-wasm`.
+- Run `make test-compat` for unchanged application and package fixtures. Preserve upstream sources rather than editing them to fit the compiler.
+- Run `make self-host`. Both compiler generations must pass the same fixtures and produce [[self-hosting|byte-identical compiler binaries]].
+
+## Outside this roadmap
+
+The host owns I/O, scheduling and application state. Ports, effect modules, TEA, persistent Wasm state, garbage collection and additional host types are separate design decisions, not requirements for these milestones.

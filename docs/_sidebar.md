@@ -1,3 +1,5 @@
 - [[index|Getting started]]
+- [[roadmap|Language roadmap]]
+- [[compatibility|Compatibility scorecard]]
 - [[host-abi|Host ABI v1]]
 - [[self-hosting|Self-hosting]]

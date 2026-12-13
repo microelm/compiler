@@ -28,6 +28,14 @@ $(WIKI_MAKEFILE):
 	$(CURL) -fsSL --retry 3 "$(WIKI_REPOSITORY)/raw/$(WIKI_VERSION)/Makefile" -o "$@.tmp"
 	mv "$@.tmp" "$@"
 
+.PHONY: doc-assets
+doc-assets: docs/compatibility.md
+
+docs/compatibility.md: tools/compatibility-report.cjs tests/compat/milestones.cjs tests/compat/elm.json tools/workbench.cjs $(wildcard $(SRC)/core/*.elm $(SRC)/core/*/*.elm) $(BUILD_DIR)/MicroElm/Workbench.js
+	@trap 'rm -f "$@.tmp"' EXIT
+	ELM="$(ELM)" node $< "$(BUILD_DIR)/MicroElm/Workbench.js" > "$@.tmp"
+	mv "$@.tmp" "$@"
+
 .PHONY: docs serve-docs validate-docs
 docs serve-docs validate-docs: $(WIKI_MAKEFILE)
 	$(MAKE) -f "$<" "$(if $(filter docs,$@),build,$(patsubst %-docs,%,$@))" \

@@ -7,6 +7,8 @@ status: reference
 
 MicroElm compiles pure Elm functions into standalone WebAssembly libraries. Your host calls the exported functions directly and owns the application lifecycle.
 
+See the [[roadmap|language roadmap]] for the current milestone and the [[compatibility|compatibility scorecard]] for examples checked against stock Elm.
+
 ## Try a function
 
 From the repository root, run `nix develop` to enter the development shell, then `make run`. Open the [workbench](http://127.0.0.1:8888/), paste this module, and select **Compile to Wasm**:
