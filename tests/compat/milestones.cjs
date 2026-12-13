@@ -48,6 +48,7 @@ module.exports = [
         ['Calling a returned function', 'choose True 42 == 42', 'choose : Bool -> (Int -> Int)\nchoose yes = if yes then identity else (\\x -> x + 1)'],
         ['Equality operator as a value', '((==) 1) 1'],
         ['Multiline arithmetic', '1\n        + 2 == 3'],
+        ['Top-level lambda', 'inc 41 == 42', 'inc : Int -> Int\ninc = \\x -> x + 1'],
         ['Ignored let binding', 'let\n        _ = 1\n    in\n    True'],
     ]],
     ['6. Pure core APIs', [

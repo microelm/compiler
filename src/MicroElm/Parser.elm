@@ -218,7 +218,7 @@ RecordPatField <- <Name> {recordPatternField} Gap
 PatternHead   <- BooleanLiteral / ConstructorRef / Name / '_' / '(' / '[' / '{' / '"' / "'" / '-' / [0-9]
 If            <- <'if'> !IdentTail {ifStart} Gap (Expr / {expectedCondition}) Gap ('then' !IdentTail / {expectedThen}) Branch {thenEnd} Gap (&('else' !IdentTail) / {expectedElse}) (&{elseIndent} / {expectedElseIndent}) 'else' Branch {ifEnd}
 Branch        <- {branchStart} Gap (&{branchIndent} / {expectedBranchIndent}) (Expr / {expectedBranch})
-Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
+Let           <- <'let'> !IdentTail {letStart} Gap (&{firstBindingIndent} / {expectedLetIndent}) LocalEntry (Gap &(Name / '(' / '{' / '_') (&{nextBindingIndent} / {expectedBindingAlignment}) LocalEntry)* Gap (&InKeyword / {expectedIn}) (&{inIndent} / {expectedInAlignment}) InKeyword {inStart} Gap (&{letBodyIndent} / {expectedLetBodyIndent}) (Expr / {expectedLetBody}) {letEnd}
 LocalEntry    <- LocalSignature / LocalBinding
 LocalSignature <- <Name> {localName} H ':' H LocalType (H '->' H LocalType)* {localSignatureEnd}
 LocalType     <- (TypeExpr / {expectedSignatureType}) {localType}
@@ -229,7 +229,7 @@ TypeAtom      <- UnitToken {unitType} / '(' Gap ArrowType Gap TypeTuple? ')' / R
 RecordType    <- <'{'> {recordTypeStart} Gap (<Name> Gap '|' {rowBase} Gap)? (TypeField (',' Gap TypeField)*)? '}' {recordTypeEnd}
 TypeField     <- <Name> {fieldName} Gap ':' Gap ArrowType {typeField} Gap
 TypeTuple     <- ',' Gap (ArrowType / {expectedTupleType}) Gap (',' Gap (ArrowType / {expectedTupleType}) Gap {typeTriple} / {typePair}) TupleEnd
-LocalBinding  <- (<Name> {localName} (H1 LocalParam)* / Destructured {localPattern} / {expectedBinding}) H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
+LocalBinding  <- (<Name> {localName} (H1 LocalParam)* / (Destructured / {patternArgumentStart} <'_'> !IdentTail {patternIgnore}) {localPattern} / {expectedBinding}) H ('=' !'=' / {expectedBindingEquals}) {localValueStart} Gap (&{localValueIndent} / {expectedLocalValueIndent}) (Expr / {expectedLocalValue}) {localValueEnd}
 LocalParam    <- <Name> {localParam} / <'_'> !IdentTail {ignoredLocalParam} / Destructured {localParamPattern}
 InKeyword     <- 'in' !IdentTail
 LogicalOr     <- LogicalAnd (OrOp H (LogicalOr / {expectedOperand}) {logicalOr})?
@@ -241,9 +241,10 @@ Compared      <- AppendOrCons / {expectedOperand}
 AppendOrCons  <- Sum (ConsOp Gap (AppendOrCons / {expectedListExpr}) {exprCons} / AppendOp Gap (AppendOrCons / {expectedOperand}) {append})?
 ConsOp        <- H '::' / Gap &{pipeIndent} '::'
 AppendOp      <- H '++' / Gap &{pipeIndent} '++'
-Sum           <- Product (H ('+' !'+' H (Product / {expectedOperand}) {add} / '-' !'-' H (Product / {expectedOperand}) {subtract}))*
-Product       <- Power (H ('*' H (Power / {expectedOperand}) {multiply} / '//' H (Power / {expectedOperand}) {divide} / '/' ![=/] H (Power / {expectedOperand}) {floatDivide}))*
-Power         <- Composition (H '^' H (Power / {expectedOperand}) {power})?
+OperatorGap   <- H (LineComment? Eol Gap &{operatorIndent})?
+Sum           <- Product (OperatorGap ('+' !'+' OperatorGap (Product / {expectedOperand}) {add} / '-' !'-' OperatorGap (Product / {expectedOperand}) {subtract}))*
+Product       <- Power (OperatorGap ('*' OperatorGap (Power / {expectedOperand}) {multiply} / '//' OperatorGap (Power / {expectedOperand}) {divide} / '/' ![=/] OperatorGap (Power / {expectedOperand}) {floatDivide}))*
+Power         <- Composition (OperatorGap '^' OperatorGap (Power / {expectedOperand}) {power})?
 Composition   <- Value (ComposeForward / (ComposeLeftOp Gap (Value / {expectedOperand}) {composeBackward})+)?
 ComposeForward <- ComposeRightOp Gap (Value / {expectedOperand}) ComposeForward? {composeForward}
 ComposeLeftOp <- H '<<' / Gap &{pipeIndent} '<<'
@@ -660,6 +661,9 @@ predicate lines event _ offset state =
 
         "logicalIndent" ->
             column > 0 && within state.pipeColumns (\base -> column >= base)
+
+        "operatorIndent" ->
+            column > (List.head state.argumentFloors |> Maybe.withDefault 0)
 
         "callArgIndent" ->
             within state.calls
@@ -1096,7 +1100,19 @@ action source lines event value offset state =
                 [ body ] ->
                     let
                         ( params, expanded ) =
-                            expandParameters (List.reverse state.params) body
+                            case ( state.params, body.node, state.signatures ) of
+                                ( [], Lambda _ names inner, ( annotated, [ _ ] ) :: _ ) ->
+                                    if annotated.text == state.name.text then
+                                        ( [], body )
+
+                                    else
+                                        ( names, inner )
+
+                                ( [], Lambda _ names inner, _ ) ->
+                                    ( names, inner )
+
+                                _ ->
+                                    expandParameters (List.reverse state.params) body
                     in
                     Ok { state | definitions = { name = state.name, params = params, body = expanded } :: state.definitions, expressions = [] }
 

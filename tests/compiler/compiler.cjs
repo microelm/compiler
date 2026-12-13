@@ -3176,6 +3176,55 @@ answer n =
     assert.equal(exports.answer(1), 1);
 });
 
+test('multiline arithmetic respects precedence, comments and sibling layout', async () => {
+    const { exports } = await instantiate(`module Demo exposing (answer)
+answer n =
+    let
+        a = n
+            + 2 -- multiply first
+            * 3
+            ^ 2
+        b = a //
+            2
+    in
+    case n of
+        0 -> b
+        -1 -> b - 1
+        _ -> b
+            + 2
+`);
+    assert.deepEqual([0, -1, 62].map(exports.answer), [9, 7, 42]);
+    for (const body of ['answer = 1\n+ 2', 'answer = 1 +\n2', 'answer = let\n    a = 1\n    + 2\nin a']) {
+        assert.equal((await compile('module Demo exposing (answer)\n' + body)).error?.stage, 'Parse');
+    }
+});
+
+test('ignored bindings stay distinct and their expressions are checked', async () => {
+    const source = `module Demo exposing (answer)
+answer n =
+    let
+        _ = n + 1
+        a = n * 2
+        _ = a == 0
+    in
+    a
+`;
+    const { exports } = await instantiate(source);
+    assert.equal(exports.answer(21), 42);
+    assert.match((await compile(source.replace('a == 0', 'a + True'))).error?.message, /Expected Int, got Bool/);
+});
+
+test('top-level lambdas expose their parameters to the library ABI', async () => {
+    const { exports, metadata } = await instantiate(String.raw`module Demo exposing (inc, half)
+inc : Int -> Int
+inc = \x -> x + 1
+half = \x -> x / 2
+`);
+    assert.deepEqual(metadata.map(item => item.inputs), [['Int'], ['Float']]);
+    assert.equal(exports.inc(41), 42);
+    assert.equal(exports.half(3), 1.5);
+});
+
 test('multiline calls accept grouped arguments, comments, and equal indentation', async () => {
     const source = `module Demo exposing (answer)
 answer n =
