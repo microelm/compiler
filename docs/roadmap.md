@@ -7,7 +7,7 @@ status: in-progress
 
 **Goal:** compile unchanged pure Elm 0.19.1 modules and packages into standalone WebAssembly libraries. Keep the [[host-abi|host ABI v1]] stable while improving what can run behind it.
 
-**Next: 4. Structural polymorphism.** Start with extensible record updates and patterns, then infer row constraints.
+**Current focus: 4. Structural polymorphism.** Explicit extensible record updates and patterns preserve extra fields. Next, infer row constraints and broaden built-in constraints.
 
 The [[index#Try inference without annotations|inference examples]] cover concrete exports, independent let functions and lambdas, fresh local annotation variables, inferred numeric helpers and top-level mutual recursion. These are not full Elm inference: local mutual recursion is still unsupported, and complex captured or recursive helpers can require annotations. The [[compatibility|executable scorecard]] tracks individual programs and includes an [[compatibility#Pure core inventory|inventory of all 11 pure core modules]].
 
@@ -18,7 +18,7 @@ The numeric probes cover explicit and inferred `number` signatures. Try the [[in
 | 1. Compatibility inventory | Complete | Track representative language cases, inventory the public pure APIs of pinned `elm/core` by module, and distinguish untested APIs from known gaps. |
 | 2. Numbers | Complete with documented differences | Decimal and exponent literals, negation, arithmetic, powers, equality, ordering and `number` work for both concrete and polymorphic code. Check precision and boundary cases against stock Elm. |
 | 3. Type inference | Core cases complete | Infer concrete exports before ABI selection. Generalize local functions and lambdas, check polymorphic annotations, and infer mutually recursive groups. Reject ill-typed and ambiguous uses. |
-| 4. Structural polymorphism | Next | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
+| 4. Structural polymorphism | In progress | Infer record fields, read, update and destructure extensible records without losing extra fields. Support Elm's built-in `appendable`, `compappend` and remaining `comparable` cases. |
 | 5. Syntax and application | Planned | Handle remaining operator values, multiline expressions, ignored bindings, function-valued definitions and package fixities. Check invalid layouts as well as valid ones. |
 | 6. Pure core APIs | Planned | Exercise the in-scope APIs from the inventory, implement missing native operations in Wasm and run unchanged packages against the stock Elm oracle. Document any remaining exceptions. |
 

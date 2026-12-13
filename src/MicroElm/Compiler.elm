@@ -2315,8 +2315,15 @@ assemble usesRecords dataContext staticBytes groups exportPlan =
         mod =
             Core.empty
 
+        fieldHelpers =
+            if Dict.isEmpty dataContext.recordKeys then
+                []
+
+            else
+                [ runtimeFunction (runtimeHelperKey dataContext 30) 2 Integer CustomRuntime.openRecordAddress ]
+
         ( generated, ordinary ) =
-            List.partition (\( index, _ ) -> index < 0) (List.concat groups)
+            List.partition (\( index, _ ) -> index < 0) (fieldHelpers ++ List.concat groups)
 
         -- Each function uses a type with the same index, including private lifts.
         functions =
@@ -3868,6 +3875,9 @@ recordFields span kind =
         Record fields ->
             Ok fields
 
+        OpenRecord _ fields ->
+            Ok fields
+
         _ ->
             Err (at span ("Expected a record, got " ++ Kind.text kind))
 
@@ -3878,38 +3888,35 @@ lookupField field fields =
         |> Result.fromMaybe (at field.span ("Record has no field: " ++ field.text))
 
 
+fieldAddress : DataContext -> Name -> Result Error (List Instruction)
+fieldAddress context field =
+    Dict.get field.text context.recordKeys
+        |> Result.fromMaybe (at field.span "Missing record field key")
+        |> Result.map (\id -> [ CustomRuntime.int id, Wasm.Call (runtimeHelperKey context 30) ])
+
+
+fieldRead : DataContext -> Kind -> Dict String Kind -> Name -> Result Error (List Instruction)
+fieldRead context kind fields field =
+    case kind of
+        OpenRecord _ _ ->
+            fieldAddress context field |> Result.map (\address -> address ++ CustomRuntime.loadField 0)
+
+        _ ->
+            Ok (CustomRuntime.loadField (fieldIndex field.text fields))
+
+
 lowerField : Functions -> Scope -> Expr -> Name -> Result Error Typed
 lowerField functions scope base field =
     lowerExpr functions scope base
         |> Result.andThen
             (\value ->
-                case value.kind of
-                    OpenRecord _ fields ->
-                        Result.map2
-                            (\kind id ->
-                                let
-                                    key =
-                                        runtimeHelperKey scope.dataContext 30
-
-                                    helper =
-                                        CustomRuntime.openRecordRead
-                                in
-                                { value
-                                    | kind = kind
-                                    , code = value.code ++ [ CustomRuntime.int id, Wasm.Call key ]
-                                    , lifted = indexedFunction key 2 { kind = kind, code = helper.body, localLimit = 2 + helper.locals, lifted = [] } :: value.lifted
-                                }
-                            )
-                            (lookupField field fields)
-                            (Dict.get field.text scope.dataContext.recordKeys |> Result.fromMaybe (at field.span "Missing record field key"))
-
-                    _ ->
-                        recordFields base.span value.kind
-                            |> Result.andThen
-                                (\fields ->
-                                    lookupField field fields
-                                        |> Result.map (\kind -> { value | kind = kind, code = value.code ++ CustomRuntime.loadField (fieldIndex field.text fields) })
-                                )
+                recordFields base.span value.kind
+                    |> Result.andThen
+                        (\fields ->
+                            Result.map2 (\kind read -> { value | kind = kind, code = value.code ++ read })
+                                (lookupField field fields)
+                                (fieldRead scope.dataContext value.kind fields field)
+                        )
             )
 
 
@@ -3959,8 +3966,8 @@ lowerRecord expected functions scope base fields =
                                             else
                                                 Just ( field, { kind = kind, code = Wasm.LocalGet slot :: CustomRuntime.loadField index, localLimit = slot + 2, lifted = [] } )
 
-                                        finish : List ( String, Typed ) -> Typed
-                                        finish changed =
+                                        finishClosed : List ( String, Typed ) -> Typed
+                                        finishClosed changed =
                                             let
                                                 unchanged =
                                                     List.indexedMap keep (Dict.toList kinds) |> List.filterMap identity
@@ -3974,7 +3981,14 @@ lowerRecord expected functions scope base fields =
                                                 , lifted = old.lifted ++ new.lifted
                                             }
                                     in
-                                    traverse replace fields |> Result.map finish
+                                    case old.kind of
+                                        OpenRecord _ _ ->
+                                            Result.map2 (emitOpenUpdate scope old)
+                                                (traverse replace fields)
+                                                (traverse (Tuple.first >> fieldAddress scope.dataContext) fields)
+
+                                        _ ->
+                                            traverse replace fields |> Result.map finishClosed
                                 )
                     )
     in
@@ -4027,6 +4041,31 @@ lowerRecordConstructor expected functions scope name args alias_ =
                         values
                         |> emitRecord scope
                 )
+
+
+emitOpenUpdate : Scope -> Typed -> List ( String, Typed ) -> List (List Instruction) -> Typed
+emitOpenUpdate scope old changes addresses =
+    let
+        slot =
+            scope.nextSlot
+
+        key =
+            runtimeHelperKey scope.dataContext 79
+
+        helper =
+            runtimeFunction key 1 old.kind (CustomRuntime.copyRecord scope.dataContext.allocatorIndex)
+
+        store address ( _, value ) =
+            [ Wasm.LocalGet slot ] ++ address ++ [ Wasm.I32WrapI64 ] ++ value.code ++ [ CustomRuntime.storeField 0 ]
+    in
+    { kind = old.kind
+    , code =
+        old.code ++ [ Wasm.Call key, Wasm.LocalSet slot ]
+            ++ List.concat (List.map2 store addresses changes)
+            ++ [ Wasm.LocalGet slot ]
+    , localLimit = List.foldl (\( _, value ) limit -> max value.localLimit limit) (max old.localLimit (slot + 1)) changes
+    , lifted = helper :: old.lifted ++ List.concatMap (Tuple.second >> .lifted) changes
+    }
 
 
 emitRecord : Scope -> List ( String, Typed ) -> Typed
@@ -4088,7 +4127,7 @@ emitRecord scope items =
                     packed =
                         List.indexedMap position sorted |> List.foldl (+) 0
                 in
-                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int packed, CustomRuntime.storeTag ]
+                [ Wasm.LocalGet slot, Wasm.I32WrapI64, CustomRuntime.int width, CustomRuntime.int 48, Wasm.I64Shl, CustomRuntime.int packed, Wasm.I64Or, CustomRuntime.storeTag ]
 
             else
                 []
@@ -4343,7 +4382,11 @@ resolvePattern dataContext kind pattern =
                 |> Result.andThen
                     (\fields ->
                         traverse
-                            (\name -> lookupField name fields |> Result.map (\fieldKind -> ( fieldIndex name.text fields, name, fieldKind )))
+                            (\name ->
+                                Result.map2 (\fieldKind read -> ( read, name, fieldKind ))
+                                    (lookupField name fields)
+                                    (fieldRead dataContext kind fields name)
+                            )
                             names
                     )
                 |> Result.map Fields
@@ -4423,7 +4466,7 @@ planPattern access pattern plan =
 
         Fields fields ->
             List.foldr
-                (\( index, name, kind ) -> planPattern (access ++ CustomRuntime.loadField index) (Bind name kind))
+                (\( read, name, kind ) -> planPattern (access ++ read) (Bind name kind))
                 plan
                 fields
 

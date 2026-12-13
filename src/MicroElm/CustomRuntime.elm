@@ -1,4 +1,4 @@
-module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordRead, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
+module MicroElm.CustomRuntime exposing (BootstrapEntry, appendStrings, appendStringsCached, arrayAppend, arrayFold, arrayMap, arrayUpdate, attach, attachBootstrap, charFromCode, charToCode, charToLower, clearAppendCache, compareValues, comparisonDescriptor, compactCacheFloor, floatPower, formatInt, initializeArray, initializeArrayFromList, int, intPower, listMap2, listSortBy, loadField, loadTag, naturalLog, openRecordAddress, copyRecord, staticStringBase, staticStringBytes, storeField, storeTag, stringChars, stringCons, stringContains, stringFoldl, stringFromList, stringIndexes, stringJoin, stringLines, stringLiteral, stringPattern, stringSplit, stringStartsWith, stringStartsWithAt, stringTrimLeft, stringUncons, stringWhitespace, stringWords, utf16CharAt, valueSignature, vectorSlice)
 
 {-| Custom values are private pointers to a tag followed by zero or more
 64-bit fields. Open-record layouts use the tag for field offsets; closures store their table index there.
@@ -2576,8 +2576,8 @@ field offset =
 {-| Open record offsets fit in the tag for narrow layouts. Negative tags mark
 a wide layout with a trailing field-ID table. Closed reads use static offsets.
 -}
-openRecordRead : { locals : Int, body : List Instruction }
-openRecordRead =
+openRecordAddress : { locals : Int, body : List Instruction }
+openRecordAddress =
     let
         width =
             2
@@ -2591,13 +2591,15 @@ openRecordRead =
         read slot =
             [ LocalGet slot, LocalGet cursor, int 8, I64Mul, I64Add ] ++ loadField 0
 
+        address =
+            [ LocalGet 0, LocalGet cursor, int 8, I64Mul, I64Add, Return ]
+
         packed =
             [ LocalGet width, LocalGet 1, int 1, I64Sub, int 8, I64Mul, I64ShrU, int 255, I64And
             , LocalTee cursor, I64Eqz, If Type.EmptyBlock [ Unreachable ] []
             , LocalGet cursor, int 1, I64Sub, LocalSet cursor
             ]
-                ++ read 0
-                ++ [ Return ]
+                ++ address
     in
     { locals = 3
     , body =
@@ -2608,11 +2610,31 @@ openRecordRead =
                , Loop Type.EmptyBlock
                     ([ LocalGet cursor, LocalGet width, I64GeU, If Type.EmptyBlock [ Unreachable ] [] ]
                         ++ read keys
-                        ++ [ LocalGet 1, I64Eq, If Type.EmptyBlock (read 0 ++ [ Return ]) []
+                        ++ [ LocalGet 1, I64Eq, If Type.EmptyBlock address []
                            , LocalGet cursor, int 1, I64Add, LocalSet cursor, Br 0
                            ]
                     )
                , Unreachable
+               ]
+    }
+
+
+-- Copy the entire layout, including fields unknown to the updating function.
+-- Packed tags store width above the six offset bytes; wide tags use -width.
+copyRecord : Int -> { locals : Int, body : List Instruction }
+copyRecord allocatorIndex =
+    { locals = 2
+    , body =
+        [ LocalGet 0 ]
+            ++ loadTag
+            ++ [ LocalTee 1, int 0, I64LtS
+               , If (Type.ResultBlock Type.I64)
+                    [ int 0, LocalGet 1, I64Sub, int 2, I64Mul ]
+                    [ LocalGet 1, int 48, I64ShrU ]
+               , int 1, I64Add, int 8, I64Mul, LocalTee 1
+               , Call allocatorIndex, LocalTee 2, I32WrapI64
+               , LocalGet 0, I32WrapI64, LocalGet 1, I32WrapI64, MemoryCopy 0 0
+               , LocalGet 2
                ]
     }
 

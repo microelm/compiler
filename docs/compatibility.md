@@ -13,7 +13,7 @@ All 54 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 | --- | ---: |
 | 2. Numbers | 18 / 18 |
 | 3. Type inference | 8 / 8 |
-| 4. Structural polymorphism | 1 / 5 |
+| 4. Structural polymorphism | 3 / 5 |
 | 5. Syntax and application | 2 / 5 |
 | 6. Pure core APIs | 14 / 18 |
 
@@ -58,8 +58,8 @@ All 54 examples compile and return True in Elm 0.19.1. A pass means MicroElm als
 | Probe | MicroElm |
 | --- | --- |
 | Open record read | Pass |
-| Open record update | Gap: inc: Expected a record, got { r \| x : Int } |
-| Open record pattern | Gap: get: Expected a record, got { r \| x : Int } |
+| Open record update | Pass |
+| Open record pattern | Pass |
 | Inferred row | Gap: get: Expected a record, got Int |
 | Appendable constraint | Gap: Unknown type: appendable |
 

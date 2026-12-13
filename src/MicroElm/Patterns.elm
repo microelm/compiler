@@ -3,13 +3,14 @@ module MicroElm.Patterns exposing (Constructor, Pattern(..), useful)
 import MicroElm.Kind exposing (Kind)
 import MicroElm.Parser exposing (Name)
 import Set
+import Wasm.Core.Instruction exposing (Instruction)
 
 
 type Pattern
     = Ignore
     | Bind Name Kind
     | Alias Pattern Name Kind
-    | Fields (List ( Int, Name, Kind ))
+    | Fields (List ( List Instruction, Name, Kind ))
     | Number Int
     | Chars String
     | Flag Int

@@ -2166,6 +2166,39 @@ answer n =
     }
 });
 
+test('extensible updates copy packed and wide layouts, including unknown fields', async () => {
+    for (const wide of [false, true]) {
+        const source = `module Demo exposing (answer)
+${wide ? 'wide : { r | a : Int, b : Int, c : Int, d : Int, e : Int } -> Int\nwide r = r.a' : ''}
+swap : { r | left : Int, right : Int } -> { r | left : Int, right : Int }
+swap m = { m | left = m.right, right = m.left }
+score : { r | left : Int, right : Int } -> Int
+score { right, left } = left * 10 + right
+answer n =
+    let
+        original = { a = "hello", left = n, right = 3, z = 5 }
+        updated = swap original
+    in
+    if updated.a == "hello" then
+        score original + score updated + updated.z + score (swap { left = 2, right = 1 })
+    else
+        0
+`;
+        const { exports } = await instantiate(source);
+        assert.equal(exports.answer(4), 43 + 34 + 5 + 12);
+    }
+});
+
+test('extensible patterns and updates reject missing fields and incompatible replacements', async () => {
+    for (const body of ['{ m | missing = 1 }', '{ m | x = False }', 'let { missing } = m in m']) {
+        const { error } = await compile(`module Demo exposing (answer)
+change : { r | x : Int } -> { r | x : Int }
+change m = ${body}
+answer = (change { x = 1, missing = 2 }).x`);
+        assert.match(error?.message, /Record has no field: missing|Expected Int, got Bool/);
+    }
+});
+
 test('extensible record reads also work with more keys than fit in a packed tag', async () => {
     const { exports } = await instantiate(`module Demo exposing (answer)
 
